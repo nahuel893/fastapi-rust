@@ -1,7 +1,10 @@
 //! How a Rust type describes itself as JSON Schema.
 //!
-//! [`Schema`] is implemented for the primitive types, `String`, `Option<T>`
-//! and `Vec<T>`. Its result, a [`JsonSchema`], is a plain value: building and
+//! [`Schema`] is implemented for `bool`; the integer types `i8`, `i16`,
+//! `i32`, `i64`, `isize`, `u8`, `u16`, `u32`, `u64` and `usize`; the
+//! floating point types `f32` and `f64`; `String`; and `Option<T>` and
+//! `Vec<T>` for any `T` that implements it. It is not implemented for `i128`,
+//! `u128`, `char`, `str` or `()`. Its result, a [`JsonSchema`], is a plain value: building and
 //! rendering it does no I/O, so the OpenAPI document can be assembled once at
 //! startup.
 
@@ -39,6 +42,14 @@ pub enum JsonSchema {
     /// A whole number, optionally with an OpenAPI format and inclusive bounds.
     ///
     /// The bounds are `i128` so that both `i64::MIN` and `u64::MAX` fit.
+    /// `format` is only an annotation for JSON Schema validators, so the
+    /// integer types of this crate always publish their range as bounds too.
+    ///
+    /// A bound below `i64::MIN` or above `u64::MAX` cannot be written exactly
+    /// by `serde_json`, so [`to_value`](JsonSchema::to_value) omits it. A
+    /// rounded bound could reject a valid value; an omitted one only makes the
+    /// schema accept more. The fields are not checked against each other: a
+    /// `minimum` above `maximum` or an unknown `format` is rendered as given.
     ///
     /// # Examples
     ///
@@ -60,6 +71,10 @@ pub enum JsonSchema {
         maximum: Option<i128>,
     },
     /// A number that may have a fractional part.
+    ///
+    /// Only finite numbers have a JSON representation: `serde_json` writes
+    /// `NaN` and the infinities of `f32` and `f64` as `null`, which this
+    /// schema does not accept.
     ///
     /// # Examples
     ///
@@ -118,9 +133,9 @@ pub enum JsonSchema {
 impl JsonSchema {
     /// Wraps `inner` so that `null` is also accepted.
     ///
-    /// A schema that already accepts `null` is returned unchanged, so
-    /// `Option<Option<T>>` describes the same values as `Option<T>`: JSON has
-    /// only one `null`.
+    /// The result is always a single `Nullable` layer: any `Nullable` layers
+    /// already around `inner` are removed first. So `Option<Option<T>>`
+    /// describes the same values as `Option<T>`: JSON has only one `null`.
     ///
     /// # Examples
     ///
@@ -135,10 +150,11 @@ impl JsonSchema {
     /// ```
     #[must_use]
     pub fn nullable(inner: JsonSchema) -> JsonSchema {
-        match inner {
-            JsonSchema::Nullable(_) => inner,
-            other => JsonSchema::Nullable(Box::new(other)),
+        let mut inner = inner;
+        while let JsonSchema::Nullable(next) = inner {
+            inner = *next;
         }
+        JsonSchema::Nullable(Box::new(inner))
     }
 
     /// Renders the schema as a JSON value, ready to be placed in an OpenAPI
@@ -154,11 +170,11 @@ impl JsonSchema {
     /// ```
     /// use rastapi::Schema;
     ///
-    /// let value = <Option<i32>>::schema().to_value();
+    /// let value = <Option<String>>::schema().to_value();
     ///
     /// assert_eq!(
     ///     value.to_string(),
-    ///     r#"{"anyOf":[{"type":"integer","format":"int32"},{"type":"null"}]}"#,
+    ///     r#"{"anyOf":[{"type":"string"},{"type":"null"}]}"#,
     /// );
     /// ```
     #[must_use]
@@ -175,11 +191,11 @@ impl JsonSchema {
                 if let Some(format) = format {
                     object.insert("format".to_owned(), Value::from(*format));
                 }
-                if let Some(minimum) = minimum {
-                    object.insert("minimum".to_owned(), integer_value(*minimum));
+                if let Some(minimum) = minimum.and_then(exact_integer) {
+                    object.insert("minimum".to_owned(), minimum);
                 }
-                if let Some(maximum) = maximum {
-                    object.insert("maximum".to_owned(), integer_value(*maximum));
+                if let Some(maximum) = maximum.and_then(exact_integer) {
+                    object.insert("maximum".to_owned(), maximum);
                 }
                 Value::Object(object)
             }
@@ -207,19 +223,11 @@ impl JsonSchema {
     }
 }
 
-/// Renders an integer bound as a JSON number.
-///
-/// Every bound that fits in `i64` or `u64` (all the bounds this crate
-/// produces) is written exactly. `serde_json` cannot write a larger integer,
-/// so such a bound is written as the nearest floating point number rather than
-/// dropped: a schema with a slightly rounded bound is closer to the truth than
-/// one with no bound.
-fn integer_value(bound: i128) -> Value {
-    #[allow(
-        clippy::cast_precision_loss,
-        reason = "only reached for bounds no 64-bit integer can hold, where rounding is the documented behavior"
-    )]
-    Number::from_i128(bound).map_or_else(|| Value::from(bound as f64), Value::Number)
+/// Writes an integer bound as an exact JSON number, or returns `None` when
+/// `serde_json` cannot write it exactly (below `i64::MIN` or above
+/// `u64::MAX`).
+fn exact_integer(bound: i128) -> Option<Value> {
+    Number::from_i128(bound).map(Value::Number)
 }
 
 /// A type that can describe itself as JSON Schema.
@@ -251,7 +259,12 @@ fn integer_value(bound: i128) -> Value {
 /// );
 /// ```
 pub trait Schema {
-    /// Returns the JSON Schema that every value of this type matches.
+    /// Returns the JSON Schema of this type.
+    ///
+    /// The schema matches the JSON form of every value of the type that has
+    /// one. Some values have none: `serde_json` writes `NaN` and the
+    /// infinities of `f32` and `f64` as `null`, which their schema does not
+    /// accept.
     ///
     /// # Examples
     ///
@@ -270,88 +283,102 @@ impl Schema for bool {
     }
 }
 
-/// Builds the schema of an integer type from its OpenAPI format and bounds.
+/// Builds the schema of an integer type from its OpenAPI format and range.
 ///
-/// `i32` and `i64` have a standard OpenAPI format, which already implies their
-/// range. The other integer types have no format, so their range is written as
-/// bounds instead, where JSON Schema can express it.
-const fn integer(
-    format: Option<&'static str>,
-    minimum: Option<i128>,
-    maximum: Option<i128>,
-) -> JsonSchema {
+/// JSON Schema validators treat `format` as an annotation, not a constraint,
+/// so the range is always published as `minimum` and `maximum`; `format` is
+/// added where OpenAPI defines one (`int32`, `int64`) for the tools that read
+/// it.
+const fn integer(format: Option<&'static str>, minimum: i128, maximum: i128) -> JsonSchema {
     JsonSchema::Integer {
         format,
-        minimum,
-        maximum,
+        minimum: Some(minimum),
+        maximum: Some(maximum),
+    }
+}
+
+/// Builds the schema of a pointer-sized integer type, whose range depends on
+/// the platform the program is compiled for.
+///
+/// `TryFrom` instead of `as` makes the conversion checked; a bound that does
+/// not fit in `i128` (no platform today) would be omitted, which keeps the
+/// schema truthful.
+fn platform_integer<T: TryInto<i128>>(minimum: T, maximum: T) -> JsonSchema {
+    JsonSchema::Integer {
+        format: None,
+        minimum: minimum.try_into().ok(),
+        maximum: maximum.try_into().ok(),
     }
 }
 
 impl Schema for i8 {
     fn schema() -> JsonSchema {
-        integer(None, Some(-128), Some(127))
+        integer(None, i8::MIN.into(), i8::MAX.into())
     }
 }
 
 impl Schema for i16 {
     fn schema() -> JsonSchema {
-        integer(None, Some(-32_768), Some(32_767))
+        integer(None, i16::MIN.into(), i16::MAX.into())
     }
 }
 
 impl Schema for i32 {
     fn schema() -> JsonSchema {
-        integer(Some("int32"), None, None)
+        integer(Some("int32"), i32::MIN.into(), i32::MAX.into())
     }
 }
 
 impl Schema for i64 {
     fn schema() -> JsonSchema {
-        integer(Some("int64"), None, None)
+        integer(Some("int64"), i64::MIN.into(), i64::MAX.into())
     }
 }
 
-// The width of `isize` depends on the target, so neither a format nor bounds
-// would be true everywhere.
+// The width of `isize` depends on the target, so its schema does too: it
+// publishes the range of the platform the program is compiled for.
 impl Schema for isize {
     fn schema() -> JsonSchema {
-        integer(None, None, None)
+        platform_integer(isize::MIN, isize::MAX)
     }
 }
 
 impl Schema for u8 {
     fn schema() -> JsonSchema {
-        integer(None, Some(0), Some(255))
+        integer(None, u8::MIN.into(), u8::MAX.into())
     }
 }
 
 impl Schema for u16 {
     fn schema() -> JsonSchema {
-        integer(None, Some(0), Some(65_535))
+        integer(None, u16::MIN.into(), u16::MAX.into())
     }
 }
 
 impl Schema for u32 {
     fn schema() -> JsonSchema {
-        integer(None, Some(0), Some(4_294_967_295))
+        integer(None, u32::MIN.into(), u32::MAX.into())
     }
 }
 
-// OpenAPI has no unsigned 64-bit format, and the upper bound is above what
-// many JSON tools can represent exactly, so only the lower bound is written.
+// OpenAPI has no unsigned 64-bit format, so the range is only given as bounds.
+// JSON tools that read numbers as `f64` (JavaScript among them) cannot hold
+// the upper bound exactly; the schema still states it exactly.
 impl Schema for u64 {
     fn schema() -> JsonSchema {
-        integer(None, Some(0), None)
+        integer(None, u64::MIN.into(), u64::MAX.into())
     }
 }
 
-// Same as `u64`; the width of `usize` also depends on the target.
+// Like `isize`, the schema of `usize` depends on the platform.
 impl Schema for usize {
     fn schema() -> JsonSchema {
-        integer(None, Some(0), None)
+        platform_integer(usize::MIN, usize::MAX)
     }
 }
 
+// Non-finite values (`NaN`, the infinities) are written as `null` by
+// `serde_json`, which this schema does not accept; see `JsonSchema::Number`.
 impl Schema for f32 {
     fn schema() -> JsonSchema {
         JsonSchema::Number {
@@ -360,6 +387,7 @@ impl Schema for f32 {
     }
 }
 
+// Same note on non-finite values as for `f32`.
 impl Schema for f64 {
     fn schema() -> JsonSchema {
         JsonSchema::Number {

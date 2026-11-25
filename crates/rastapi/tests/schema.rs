@@ -16,13 +16,19 @@ fn bool_is_a_boolean() {
 }
 
 #[test]
-fn i32_is_an_integer_with_int32_format() {
-    assert_eq!(render::<i32>(), r#"{"type":"integer","format":"int32"}"#);
+fn i32_is_an_integer_with_int32_format_and_its_range() {
+    assert_eq!(
+        render::<i32>(),
+        r#"{"type":"integer","format":"int32","minimum":-2147483648,"maximum":2147483647}"#
+    );
 }
 
 #[test]
-fn i64_is_an_integer_with_int64_format() {
-    assert_eq!(render::<i64>(), r#"{"type":"integer","format":"int64"}"#);
+fn i64_is_an_integer_with_int64_format_and_its_range() {
+    assert_eq!(
+        render::<i64>(),
+        r#"{"type":"integer","format":"int64","minimum":-9223372036854775808,"maximum":9223372036854775807}"#
+    );
 }
 
 #[test]
@@ -66,18 +72,32 @@ fn u32_is_an_integer_with_its_range() {
 }
 
 #[test]
-fn u64_is_a_non_negative_integer() {
-    assert_eq!(render::<u64>(), r#"{"type":"integer","minimum":0}"#);
+fn u64_is_an_integer_with_its_range() {
+    assert_eq!(
+        render::<u64>(),
+        r#"{"type":"integer","minimum":0,"maximum":18446744073709551615}"#
+    );
 }
 
 #[test]
-fn usize_is_a_non_negative_integer() {
-    assert_eq!(render::<usize>(), r#"{"type":"integer","minimum":0}"#);
+fn usize_is_an_integer_with_the_range_of_this_platform() {
+    let expected = format!(
+        r#"{{"type":"integer","minimum":0,"maximum":{}}}"#,
+        usize::MAX
+    );
+
+    assert_eq!(render::<usize>(), expected);
 }
 
 #[test]
-fn isize_is_an_integer_without_format_or_range() {
-    assert_eq!(render::<isize>(), r#"{"type":"integer"}"#);
+fn isize_is_an_integer_with_the_range_of_this_platform() {
+    let expected = format!(
+        r#"{{"type":"integer","minimum":{},"maximum":{}}}"#,
+        isize::MIN,
+        isize::MAX
+    );
+
+    assert_eq!(render::<isize>(), expected);
 }
 
 #[test]
@@ -115,7 +135,7 @@ fn option_is_any_of_its_inner_schema_or_null() {
 fn vec_of_vec_nests_arrays() {
     assert_eq!(
         render::<Vec<Vec<i32>>>(),
-        r#"{"type":"array","items":{"type":"array","items":{"type":"integer","format":"int32"}}}"#
+        r#"{"type":"array","items":{"type":"array","items":{"type":"integer","format":"int32","minimum":-2147483648,"maximum":2147483647}}}"#
     );
 }
 
@@ -171,18 +191,88 @@ fn nested_nullable_built_by_hand_renders_null_once() {
 }
 
 #[test]
-fn integer_bounds_outside_64_bits_still_render_as_numbers() {
-    // `i128` bounds exist so that both `i64::MIN` and `u64::MAX` fit. A bound
-    // outside both ranges cannot be written as a JSON integer by `serde_json`,
-    // so it is rendered as the nearest floating point number instead.
+fn nullable_normalizes_a_nested_nullable_built_by_hand() {
+    let nested = JsonSchema::Nullable(Box::new(JsonSchema::Nullable(Box::new(
+        JsonSchema::Boolean,
+    ))));
+
+    assert_eq!(
+        JsonSchema::nullable(nested),
+        JsonSchema::nullable(JsonSchema::Boolean)
+    );
+}
+
+#[test]
+fn integer_renders_format_before_bounds() {
+    let schema = JsonSchema::Integer {
+        format: Some("int32"),
+        minimum: Some(-1),
+        maximum: Some(1),
+    };
+
+    assert_eq!(
+        schema.to_value().to_string(),
+        r#"{"type":"integer","format":"int32","minimum":-1,"maximum":1}"#
+    );
+}
+
+#[test]
+fn number_without_format_is_a_plain_number() {
+    let schema = JsonSchema::Number { format: None };
+
+    assert_eq!(schema.to_value().to_string(), r#"{"type":"number"}"#);
+}
+
+#[test]
+fn minimum_below_64_bits_is_omitted_and_maximum_is_kept() {
+    // `serde_json` cannot write this bound exactly. Omitting it keeps the
+    // schema truthful: it may accept more, but never rejects a valid value.
     let schema = JsonSchema::Integer {
         format: None,
-        minimum: Some(i128::MIN),
+        minimum: Some(i128::from(i64::MIN) - 1),
+        maximum: Some(5),
+    };
+
+    assert_eq!(
+        schema.to_value().to_string(),
+        r#"{"type":"integer","maximum":5}"#
+    );
+}
+
+#[test]
+fn maximum_above_64_bits_is_omitted_and_minimum_is_kept() {
+    let schema = JsonSchema::Integer {
+        format: None,
+        minimum: Some(0),
+        maximum: Some(i128::from(u64::MAX) + 1),
+    };
+
+    assert_eq!(
+        schema.to_value().to_string(),
+        r#"{"type":"integer","minimum":0}"#
+    );
+}
+
+#[test]
+fn bounds_at_the_edges_of_64_bits_are_written_exactly() {
+    let schema = JsonSchema::Integer {
+        format: None,
+        minimum: Some(i128::from(i64::MIN)),
         maximum: Some(i128::from(u64::MAX)),
     };
 
     assert_eq!(
         schema.to_value().to_string(),
-        r#"{"type":"integer","minimum":-1.7014118346046923e+38,"maximum":18446744073709551615}"#
+        r#"{"type":"integer","minimum":-9223372036854775808,"maximum":18446744073709551615}"#
     );
+}
+
+#[test]
+fn non_finite_floats_serialize_as_null() {
+    // Pins the `serde_json` behavior the "Known gaps" note in the docs relies
+    // on: these values have no JSON number, so `{"type":"number"}` does not
+    // describe them.
+    assert_eq!(serde_json::to_string(&f64::NAN).unwrap(), "null");
+    assert_eq!(serde_json::to_string(&f64::INFINITY).unwrap(), "null");
+    assert_eq!(serde_json::to_string(&f32::NEG_INFINITY).unwrap(), "null");
 }

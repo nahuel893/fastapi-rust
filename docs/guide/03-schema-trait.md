@@ -8,8 +8,10 @@ uses it yet: from step 4 on, every parameter and response type asks its
 
 JSON Schema is a JSON document that describes other JSON documents: which
 type a value has, which range a number may take, what the elements of a list
-look like. OpenAPI 3.1 uses it, unchanged, for every request and response
-body and every parameter.
+look like. OpenAPI 3.1 describes every request and response body and every
+parameter with it: it takes JSON Schema 2020-12 as its base dialect and adds
+a few keywords of its own, plus a registry of `format` names such as `int32`,
+`int64`, `float` and `double`.
 
 ```json
 {"type": "integer", "minimum": 0, "maximum": 255}
@@ -134,15 +136,16 @@ always in the same order, so the same type always produces the same text.
 | Rust type | JSON Schema |
 |-----------|-------------|
 | `bool` | `{"type":"boolean"}` |
-| `i32` | `{"type":"integer","format":"int32"}` |
-| `i64` | `{"type":"integer","format":"int64"}` |
+| `i32` | `{"type":"integer","format":"int32","minimum":-2147483648,"maximum":2147483647}` |
+| `i64` | `{"type":"integer","format":"int64","minimum":-9223372036854775808,"maximum":9223372036854775807}` |
 | `i8` | `{"type":"integer","minimum":-128,"maximum":127}` |
 | `i16` | `{"type":"integer","minimum":-32768,"maximum":32767}` |
 | `u8` | `{"type":"integer","minimum":0,"maximum":255}` |
 | `u16` | `{"type":"integer","minimum":0,"maximum":65535}` |
 | `u32` | `{"type":"integer","minimum":0,"maximum":4294967295}` |
-| `u64`, `usize` | `{"type":"integer","minimum":0}` |
-| `isize` | `{"type":"integer"}` |
+| `u64` | `{"type":"integer","minimum":0,"maximum":18446744073709551615}` |
+| `isize` | `{"type":"integer","minimum":<isize::MIN>,"maximum":<isize::MAX>}` |
+| `usize` | `{"type":"integer","minimum":0,"maximum":<usize::MAX>}` |
 | `f32` | `{"type":"number","format":"float"}` |
 | `f64` | `{"type":"number","format":"double"}` |
 | `String` | `{"type":"string"}` |
@@ -151,26 +154,37 @@ always in the same order, so the same type always produces the same text.
 
 Some choices in it:
 
-- **`int32` and `int64` are OpenAPI formats**, so they say the range in one
-  word. The smaller integers have no format, so their range is written as
-  `minimum` and `maximum`. This is stricter than Pydantic, which documents
-  every `int` as `{"type": "integer"}` because Python integers have no size.
-- **`u64` and `usize` have no upper bound** in the schema: OpenAPI has no
-  unsigned 64-bit format, and `18446744073709551615` is too large for many
-  JSON tools (JavaScript among them) to read exactly.
-- **`isize` has neither**: its width depends on the machine the program is
-  compiled for, so no single range would be true everywhere.
+- **Every integer type publishes its exact range** as `minimum` and
+  `maximum`. `int32` and `int64` are OpenAPI formats, and `i32` and `i64`
+  keep them for the tools that read them, but JSON Schema validators treat
+  `format` as an annotation, not a constraint:
+  `{"type":"integer","format":"int32"}` alone accepts `2147483648`, which
+  `serde` then rejects for an `i32`. The bounds make the schema say what the
+  type really accepts. This is stricter than Pydantic, which documents every
+  `int` as `{"type": "integer"}` because Python integers have no size.
+- **`u64`'s upper bound, `18446744073709551615`, is written exactly**, even
+  though JSON tools that read every number as a 64-bit float (JavaScript
+  among them) cannot hold it exactly.
+- **`isize` and `usize` depend on the platform**: their width is that of the
+  machine the program is compiled for, so their schema publishes that
+  machine's range (`isize::MIN` to `isize::MAX`, `0` to `usize::MAX`). The
+  same program compiled for a 32-bit target publishes smaller bounds.
+- **A bound that cannot be written exactly is left out.** The bounds of
+  `JsonSchema::Integer` are `i128`, but `serde_json` can only write integers
+  from `i64::MIN` to `u64::MAX`. Rounding a larger bound to a float could make
+  the schema reject a valid value, so such a bound is omitted instead: the
+  schema may then accept more than the type, but never less.
 
 ## `Option<Option<T>>` is the same as `Option<T>`
 
-In Rust, `Option<Option<bool>>` has three states besides the boolean: `None`,
-`Some(None)` and `Some(Some(_))`. JSON has only one `null`, so both `None` and
+In Rust, `Option<Option<bool>>` has two states besides the boolean: `None`
+and `Some(None)`; `Some(Some(_))` holds the boolean. JSON has only one `null`, so both `None` and
 `Some(None)` arrive as `null`, and the schema cannot tell them apart. Writing
 `{"anyOf":[{"anyOf":[...,{"type":"null"}]},{"type":"null"}]}` would be valid
 but redundant.
 
-`JsonSchema::nullable` avoids it: wrapping a schema that already accepts
-`null` returns it unchanged. `Option<T>` uses it, so
+`JsonSchema::nullable` avoids it: it removes any `Nullable` layers already
+around its argument and adds exactly one, so the result never nests. `Option<T>` uses it, so
 `<Option<Option<bool>>>::schema()` equals `<Option<bool>>::schema()`. As a
 second line of defense, rendering also lists `null` only once when a nested
 `Nullable` was built by hand.
@@ -189,11 +203,31 @@ them. `#[non_exhaustive]` tells code outside the crate that more variants may
 appear, so a `match` on it must have a `_ =>` arm. Adding a variant later is
 then not a breaking change.
 
+## Known gaps
+
+These are cases where the published schema and the real behavior do not match
+exactly yet. Each one is owned by a later roadmap step.
+
+- **Non-finite floats.** `serde_json` writes `NaN`, `inf` and `-inf` as
+  `null`, which `{"type":"number"}` does not accept. A response that returns
+  such a value therefore sends JSON its own schema rejects. The schema of a
+  type describes every value that has a JSON form; these values have none.
+  Step 9 (responses) decides what to do about them.
+- **Integers written as decimals.** For JSON Schema, `1.0` and `1e2` are
+  integers, because their value is whole. `serde` rejects both spellings for
+  an integer type. The schema is therefore slightly wider than the
+  deserializer for these spellings. Step 8 (validation) owns the agreement
+  between validator and schema, critical algorithm C5.
+- **Unchecked fields.** The fields of `JsonSchema::Integer` and
+  `JsonSchema::Number` are public, so a caller can build a schema that means
+  nothing: a `minimum` above its `maximum`, or a `format` OpenAPI does not
+  know. `to_value` renders it as given; nothing checks it.
+
 ## Known differences from Pydantic
 
 | Case | Pydantic | RastApi today |
 |------|----------|---------------|
-| `int` / `i8`..`u32` | `{"type":"integer"}` | Adds a format or bounds that match the Rust type |
+| `int` / any integer type | `{"type":"integer"}` | Adds the exact range of the Rust type as bounds, and the OpenAPI format for `i32` and `i64` |
 | `float` / `f64` | `{"type":"number"}` | Adds `"format":"double"` (`"float"` for `f32`) |
 | `Optional[Optional[str]]` | One `anyOf` with `null` | Same |
 | `list[str]` / `Vec<String>` | `{"type":"array","items":{"type":"string"}}` | Same |
