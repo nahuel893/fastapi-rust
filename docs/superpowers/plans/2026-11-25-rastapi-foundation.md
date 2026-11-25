@@ -173,3 +173,19 @@ Per the spec's "Adversarial verification" section: Gemini 4 Neon (high) through 
 git add -A
 git commit -m "feat: add RastApi app with basic routes"
 ```
+
+---
+
+## Inputs for the step 2 plan (from the adversarial verification of step 1)
+
+The path template parser (critical algorithm C1) and the route registry (C2) must decide each of these cases, which today are forwarded unchecked to `axum`:
+
+| Case | Today | Step 2 must |
+|------|-------|-------------|
+| Path without leading `/` | `axum` panics | Typed error |
+| Same method and path twice | `axum` panics | Typed error |
+| Same path shape, different parameter names (`/items/{id}`, `/items/{item_id}`) | `axum` panics | Typed error, or support it |
+| More than one parameter in a segment (`/items/{a}-{b}`) | `axum` panics | Typed error |
+| Segment starting with `:` or `*` | `axum` panics | Support it as a literal, or typed error |
+| `?` or `#` in a route path | Registers, never matches | Typed error |
+| FastAPI converter (`/files/{file_path:path}`) | Registers, name is `file_path:path`, matches one segment | Typed error, until catch-all parameters are designed |

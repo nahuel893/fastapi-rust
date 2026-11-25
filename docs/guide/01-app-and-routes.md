@@ -40,15 +40,17 @@ and forwards every registration to it.
    (a tree where routes that share a prefix share a branch), so the lookup
    cost depends on the length of the path, not on how many routes exist.
 3. The path gives a *method router*: one slot per HTTP method. `axum` picks
-   the slot for the request's method.
+   the slot for the request's method. A `HEAD` request with no slot of its own
+   uses the `GET` slot.
 4. The handler in that slot runs and its return value becomes the response.
+   For `HEAD`, the body is dropped before sending.
 
 Steps 2 and 3 explain two responses you get for free:
 
 | Situation | Response | Why |
 |-----------|----------|-----|
 | No route has this path | 404 | The tree lookup found nothing |
-| The path exists, the method does not | 405 with an `Allow` header | The path matched, but its slot for this method is empty; `Allow` lists the filled ones |
+| The path exists, the method does not | 405 with an `Allow` header | The path matched, but its slot for this method is empty; `Allow` lists the methods that would work (`GET,HEAD` for a `get` route) |
 
 ## What "a handler" means to the compiler
 
@@ -93,16 +95,29 @@ method router; the second call does not replace the first.
 | Case | FastAPI | RastApi today |
 |------|---------|---------------|
 | `/items/` requested, `/items` registered | Redirects (307) to `/items` | 404 |
+| `HEAD` on a `get` route | 405 | 200 without body, as HTTP recommends |
 | Same method and path registered twice | The first one wins silently | Panics when the app is built |
 | Path without a leading `/` | Fails when the app is built | Panics when the app is built |
+| `/items/{id}` and `/items/{item_id}` on different methods | Allowed | Panics when the app is built |
+| Two parameters in one segment: `/items/{a}-{b}` | Allowed | Panics when the app is built |
+| A segment starting with `:` or `*` | Allowed | Panics when the app is built |
+| Converter: `/files/{file_path:path}` | Matches the rest of the path | Accepted, but matches one segment only |
+| `?` or `#` inside a route path | Accepted, never matches | Accepted, never matches |
 
-The two panics happen at startup, never while serving a request. Step 2
-replaces them with typed errors: it introduces the route registry and the path
-template parser, the first two algorithms proven in Lean.
+The panics happen at startup, never while serving a request, and they come
+from `axum`, which RastApi does not check before forwarding. Step 2 puts
+RastApi's own path template parser and route registry in front of it (the
+first two algorithms proven in Lean), so that every case in this table is
+either supported or rejected with a typed error that says what is wrong.
 
 ## Testing without a network
 
-The tests never open a socket. `into_router()` returns the `axum` router, and
-a router is a function from request to response, so a test builds a request,
-calls the router once and inspects the response. This is the same idea as
-FastAPI's `TestClient`, and it keeps the tests fast and free of port clashes.
+The routing tests never open a socket. `into_router()` returns the `axum`
+router, and a router is a function from request to response, so a test builds
+a request, calls the router once and inspects the response. This is the same
+idea as FastAPI's `TestClient`, and it keeps the tests fast and free of port
+clashes.
+
+Only the two tests of `serve` use the network, because binding and listening
+are exactly what `serve` adds: one checks the error when the port is taken,
+the other sends a real request over TCP.

@@ -42,13 +42,29 @@ impl RastApi {
 
     /// Registers a handler for `GET` requests to `path`.
     ///
-    /// Path parameters are written in braces, as in FastAPI: `/items/{id}`.
+    /// A path parameter is a whole segment written in braces, as in FastAPI:
+    /// `/items/{id}`.
+    ///
+    /// The route also answers `HEAD` requests: the handler runs and the
+    /// response is sent without its body.
     ///
     /// # Panics
     ///
-    /// Panics if `path` does not start with `/`, or if a `GET` handler is
-    /// already registered for it. Both are mistakes in the program, caught
-    /// when the app is built, before it serves any request.
+    /// Panics if `axum` rejects the route. That happens when:
+    ///
+    /// - `path` does not start with `/`;
+    /// - this method is already registered for `path`;
+    /// - `path` has the same shape as a registered path but names a parameter
+    ///   differently (`/items/{id}` and `/items/{item_id}`);
+    /// - a segment holds more than a single parameter (`/items/{a}-{b}`);
+    /// - a segment starts with `:` or `*`.
+    ///
+    /// All of these are mistakes in the program, caught when the app is built,
+    /// before it serves any request.
+    ///
+    /// A path is matched literally against the request path, so a `?` or `#`
+    /// in it never matches, and FastAPI's converters (`{name:path}`) are not
+    /// supported: the text between the braces is taken whole as the name.
     ///
     /// # Examples
     ///

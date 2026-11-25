@@ -29,10 +29,22 @@ async fn send(app: RastApi, method: &str, path: &str) -> (StatusCode, HeaderMap,
 async fn get_route_returns_handler_output() {
     let app = RastApi::new().get("/", || async { "hello" });
 
-    let (status, _, body) = send(app, "GET", "/").await;
+    let (status, headers, body) = send(app, "GET", "/").await;
 
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_TYPE], "text/plain; charset=utf-8");
     assert_eq!(body, "hello");
+}
+
+#[tokio::test]
+async fn head_runs_the_get_handler_and_drops_the_body() {
+    let app = RastApi::new().get("/", || async { "hello" });
+
+    let (status, headers, body) = send(app, "HEAD", "/").await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_TYPE], "text/plain; charset=utf-8");
+    assert_eq!(body, "");
 }
 
 #[tokio::test]
@@ -69,20 +81,33 @@ async fn json_response_has_json_content_type() {
 async fn unknown_path_is_404() {
     let app = RastApi::new().get("/", || async { "hello" });
 
-    let (status, _, _) = send(app, "GET", "/missing").await;
+    let (status, _, body) = send(app, "GET", "/missing").await;
 
     assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body, "");
 }
 
 #[tokio::test]
 async fn wrong_method_is_405_with_allow() {
     let app = RastApi::new().get("/items", || async { "items" });
 
-    let (status, headers, _) = send(app, "POST", "/items").await;
+    let (status, headers, body) = send(app, "POST", "/items").await;
 
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
-    let allow = headers[header::ALLOW].to_str().unwrap();
-    assert!(allow.contains("GET"), "allow header was {allow:?}");
+    assert_eq!(headers[header::ALLOW], "GET,HEAD");
+    assert_eq!(body, "");
+}
+
+#[tokio::test]
+async fn allow_lists_every_registered_method() {
+    let app = RastApi::new()
+        .post("/items", || async { "created" })
+        .delete("/items", || async { "deleted" });
+
+    let (status, headers, _) = send(app, "GET", "/items").await;
+
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(headers[header::ALLOW], "POST,DELETE");
 }
 
 #[tokio::test]
@@ -109,4 +134,35 @@ async fn serve_returns_error_when_address_is_taken() {
     let result = RastApi::new().serve(address).await;
 
     assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::AddrInUse);
+}
+
+#[tokio::test]
+async fn serve_answers_a_request_over_tcp() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    // Ask the system for a free port, then release it for the app to bind.
+    let address = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let server = tokio::spawn(RastApi::new().get("/", || async { "hello" }).serve(address));
+
+    let mut stream = loop {
+        if let Ok(stream) = TcpStream::connect(address).await {
+            break stream;
+        }
+        assert!(!server.is_finished(), "server stopped before accepting");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    };
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).await.unwrap();
+    server.abort();
+
+    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+    assert!(response.ends_with("\r\n\r\nhello"), "{response}");
 }
