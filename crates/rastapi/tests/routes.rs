@@ -532,3 +532,156 @@ fn serve_errors_show_the_underlying_error() {
     assert_eq!(ServeError::Io(io).to_string(), "address in use");
 }
 
+// Defense in depth: RastApi's path grammar must never be looser than what
+// `axum` accepts and can match. This property registers random routes and
+// checks that building the router never panics and that every route RastApi
+// accepted answers a request built from its own template.
+
+mod reachability {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use http_body_util::BodyExt;
+    use proptest::prelude::*;
+    use rastapi::{Method, PathTemplate, RastApi, RouteRegistry, Segment};
+    use tower::ServiceExt;
+
+    fn method() -> impl Strategy<Value = Method> {
+        prop_oneof![
+            Just(Method::Get),
+            Just(Method::Put),
+            Just(Method::Post),
+            Just(Method::Delete),
+            Just(Method::Patch),
+        ]
+    }
+
+    /// One segment's text: a literal from `literal` or a `{name}` from `name`,
+    /// a parameter with probability `param_weight` in 10.
+    fn segment(
+        literal: &'static str,
+        name: &'static str,
+        param_weight: u32,
+    ) -> impl Strategy<Value = String> {
+        prop_oneof![
+            10 - param_weight => literal.prop_map(|text: String| text),
+            param_weight => name.prop_map(|name: String| format!("{{{name}}}")),
+        ]
+    }
+
+    /// Template texts of three kinds: short ones over a tiny alphabet, so
+    /// that static and parameter segments overlap often; general ones over the
+    /// whole allowed literal alphabet with long names; and long ones made
+    /// mostly of parameters, around the router's parameter limit.
+    fn template_text() -> impl Strategy<Value = String> {
+        let pieces = prop_oneof![
+            prop::collection::vec(segment("[ab]?", "[ab]", 5), 1..4),
+            prop::collection::vec(
+                segment(
+                    "[a-zA-Z0-9._~!$&'()*+,;=:@-]{0,6}",
+                    "[A-Za-z_][A-Za-z0-9_]{0,40}",
+                    4
+                ),
+                1..10
+            ),
+            prop::collection::vec(
+                segment("[a-z]{1,3}", "[A-Za-z_][A-Za-z0-9_]{0,12}", 9),
+                20..32
+            ),
+        ];
+        pieces.prop_map(|pieces| format!("/{}", pieces.join("/")))
+    }
+
+    fn routes() -> impl Strategy<Value = Vec<(Method, String)>> {
+        prop::collection::vec((method(), template_text()), 1..12)
+    }
+
+    /// Registers every route; the handler of route `index` answers `route
+    /// {index}`.
+    fn register_all(routes: &[(Method, String)]) -> RastApi {
+        let mut app = RastApi::new();
+        for (index, (method, path)) in routes.iter().enumerate() {
+            let body = format!("route {index}");
+            let handler = move || {
+                let body = body.clone();
+                async move { body }
+            };
+            app = match method {
+                Method::Get => app.get(path, handler),
+                Method::Put => app.put(path, handler),
+                Method::Post => app.post(path, handler),
+                Method::Delete => app.delete(path, handler),
+                Method::Patch => app.patch(path, handler),
+            };
+        }
+        app
+    }
+
+    /// The routes RastApi accepts, in order, worked out with its public pure
+    /// core: the template parses, is not the reserved document path, and the
+    /// registry takes it.
+    fn accepted(routes: &[(Method, String)]) -> Vec<(Method, String)> {
+        let mut registry = RouteRegistry::new();
+        routes
+            .iter()
+            .filter(|(method, path)| {
+                path != "/openapi.json"
+                    && PathTemplate::parse(path)
+                        .is_ok_and(|template| registry.register(*method, template).is_ok())
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// A request path for `template`: literals as written, each parameter
+    /// replaced by a value longer than any generated literal, so the request
+    /// cannot match a more specific route by accident.
+    fn request_path(template: &PathTemplate) -> String {
+        let pieces: Vec<String> = template
+            .segments()
+            .iter()
+            .enumerate()
+            .map(|(index, segment)| match segment {
+                Segment::Literal(text) => text.clone(),
+                Segment::Param(_) => format!("value{index:02}xyz"),
+            })
+            .collect();
+        format!("/{}", pieces.join("/"))
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(1024))]
+
+        #[test]
+        fn every_accepted_route_builds_and_is_reachable(routes in routes()) {
+            // Building an app from all the routes, accepted or not, must not
+            // panic, whatever it returns.
+            let _ = register_all(&routes).into_router();
+
+            let accepted = accepted(&routes);
+            let router = register_all(&accepted).into_router();
+            prop_assert!(router.is_ok(), "{:?}", router.err());
+            let router = router.unwrap();
+
+            let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+            for (index, (method, path)) in accepted.iter().enumerate() {
+                let template = PathTemplate::parse(path).unwrap();
+                let uri = request_path(&template);
+                let request = Request::builder()
+                    .method(method.to_string().as_str())
+                    .uri(uri.as_str())
+                    .body(Body::empty());
+                prop_assert!(request.is_ok(), "{method} {path}: invalid request URI {uri}");
+                let response = runtime.block_on(router.clone().oneshot(request.unwrap())).unwrap();
+                let status = response.status();
+                let bytes = runtime
+                    .block_on(response.into_body().collect())
+                    .unwrap()
+                    .to_bytes();
+
+                prop_assert_eq!(status, StatusCode::OK, "{} {} via {}", method, path, uri);
+                let expected = format!("route {index}");
+                prop_assert_eq!(bytes.as_ref(), expected.as_bytes());
+            }
+        }
+    }
+}
