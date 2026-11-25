@@ -33,7 +33,8 @@ Two differences are visible already:
 ## What happens when a request arrives
 
 RastApi does not parse HTTP or match paths itself. It owns an `axum::Router`
-and forwards every registration to it.
+and forwards each registration to it, once RastApi's own checks have accepted
+the route (since step 2; a rejected route never reaches `axum`).
 
 1. `hyper` reads the bytes from the socket and parses them into a request.
 2. `axum`'s router looks up the path. It stores all paths in a *radix tree*
@@ -100,16 +101,18 @@ method router; the second call does not replace the first.
 | Path without a leading `/` | Fails when the app is built | `RouteError::InvalidPath` (`MissingLeadingSlash`) |
 | `/items/{id}` and `/items/{item_id}` on different methods | Allowed | `RouteError::ConflictingParamNames` |
 | Two parameters in one segment: `/items/{a}-{b}` | Allowed | `RouteError::InvalidPath` (`MixedSegment`) |
-| A segment starting with `:` or `*` | Allowed | `RouteError::InvalidPath` (`ReservedPrefix`) |
+| A segment starting with `:` or `*`, without braces | Allowed | `RouteError::InvalidPath` (`ReservedPrefix`); with braces, as in `/:{a}`, the brace error comes first (`MixedSegment`), following the order of errors described in [step 2](02-openapi.md#path-templates) |
 | Converter: `/files/{file_path:path}` | Matches the rest of the path | `RouteError::InvalidPath` (`InvalidParamName`) |
 | `?` or `#` inside a route path | Accepted, never matches | `RouteError::InvalidPath` (`ForbiddenChar`) |
 | `%`, a space or non-ASCII text in a route path | Matches the percent-decoded request path | `RouteError::InvalidPath` (`ForbiddenChar`) |
 | A user route at `/openapi.json` | Never reached: the document's route comes first | `RouteError::ReservedPath` |
+| More than 25 parameters in one path | Allowed | `RouteError::InvalidPath` (`TooManyParams`) |
 
-In step 1 the cases from "registered twice" down to "`?` or `#`" either made
-`axum` panic or registered a route that could never match. Step 2 put
-RastApi's own path template parser and route registry in front of `axum` (the
-first two algorithms proven in Lean), so each of them is now a typed error.
+In step 1 the cases from "registered twice" down to "`?` or `#`", and a path
+with more than 25 parameters, either made `axum` panic or registered a route
+that could never match. Step 2 put RastApi's own path template parser and
+route registry in front of `axum` (the first two algorithms with Lean models
+and proofs), so each of them is now a typed error.
 The route methods record these errors and keep chaining; `into_router` and
 `serve` report all of them at once. See [step 2](02-openapi.md).
 
@@ -117,11 +120,13 @@ The route methods record these errors and keep chaining; `into_router` and
 
 The routing tests never open a socket. `into_router()` returns the `axum`
 router (or the route errors, since step 2), and a router is a function from
-request to response, so a test builds
-a request, calls the router once and inspects the response. This is the same
+request to response, so a test builds a request, calls the router once and
+inspects the response. This is the same
 idea as FastAPI's `TestClient`, and it keeps the tests fast and free of port
 clashes.
 
-Only the two tests of `serve` use the network, because binding and listening
-are exactly what `serve` adds: one checks the error when the port is taken,
-the other sends a real request over TCP.
+Only the three tests of `serve` use the network, because binding and
+listening are exactly what `serve` adds: one checks the error when the port is
+taken, one sends a real request over TCP, and one (added in step 2) checks
+that invalid routes are reported before anything is bound, by passing an
+address that is already taken.

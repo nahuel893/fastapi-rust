@@ -68,14 +68,21 @@ in RastApi it is `"RastApi"`.
 FastAPI registers its `/openapi.json` route when the app is created, before
 any user route, so a user route at the same path is silently never reached.
 RastApi reports it instead: registering `/openapi.json` gives
-`RouteError::ReservedPath`.
+`RouteError::ReservedPath`, whatever the method.
+
+The path stays reserved for every method even when a parameter route could
+match it. With `post("/{name}", ..)` registered, `POST /other.json` reaches
+that handler, but `POST /openapi.json` gets `405 Method Not Allowed` with
+`Allow: GET,HEAD`: `axum` prefers the literal path `/openapi.json` over the
+parameter, and the document's route only answers `GET` and `HEAD`.
 
 ## Path templates
 
 A template starts with `/` and is split on `/` into segments. A segment is
-either a parameter, `{name}`, filling the whole segment, or a literal. This
-grammar is a little stricter than what `axum` accepts, on purpose: it covers
-everything `axum` would panic on, everything that would register but never
+either a parameter, `{name}`, filling the whole segment, or a literal. A
+template has at most 25 parameters (`PathTemplate::MAX_PARAMS`). This grammar
+is a little stricter than what `axum` accepts, on purpose: it rejects every
+path that `axum` 0.8 would panic on, every path that would register but never
 match, and it leaves the door open for catch-all parameters later.
 
 | Path | Result |
@@ -89,11 +96,32 @@ match, and it leaves the door open for catch-all parameters later.
 | `/{id}/items/{id}` | `DuplicateParamName` |
 | `/x?y`, `/x#y`, `/a%20b`, `/a b`, `/café` | `ForbiddenChar` |
 | `/:id`, `/files/*rest` | `ReservedPrefix` |
+| `/{p0}/{p1}/.../{p25}` (26 parameters) | `TooManyParams` |
 
 A name is an ASCII letter or `_` followed by ASCII letters, digits or `_`. A
 literal may hold ASCII letters, digits and `-._~!$&'()*+,;=:@`: the
 characters a URL path segment may contain without percent-encoding, except `%`
 itself.
+
+When a path breaks several rules, the error reported is the first one found
+in this order:
+
+1. the leading `/`;
+2. each segment from left to right, checked completely before the next one:
+   its braces first (`UnbalancedBrace`, `MixedSegment`), then the parameter
+   name (`EmptyParamName`, `InvalidParamName`) or the literal's first
+   character and then its characters (`ReservedPrefix`, `ForbiddenChar`),
+   then the name against the names before it (`DuplicateParamName`);
+3. the number of parameters (`TooManyParams`).
+
+So `/:{a}` is a `MixedSegment`, not a `ReservedPrefix`, and `/x?y/{a` is a
+`ForbiddenChar`, because its first segment is wrong before the second one is
+read.
+
+Why at most 25 parameters? The router inside `axum` (`matchit` 0.8) renames
+the parameters of each route to the letters `a` to `z` before storing it, and
+panics when it would need a 26th letter. The limit applies to each route on
+its own, whatever other routes exist. FastAPI has no such limit.
 
 Why reject `%`, spaces and non-ASCII text? A request path arrives
 percent-encoded (`/café` is sent as `/caf%C3%A9`), and `axum` compares literal
@@ -148,8 +176,13 @@ There are three reasons for this design:
    with `assert_eq!`, and a program can decide what to do with it. A panic
    message is only text.
 
-Because a route reaches `axum` only after RastApi accepted it, no path you
-pass can make `axum` panic any more.
+A route reaches `axum` only after RastApi accepted it, and RastApi's rules
+cover every case in which `axum` 0.8 panics on a route path. That claim rests
+on reading `axum`'s and `matchit`'s source and on tests, not on a proof: a
+property test registers about a thousand random route sets on every run (long names, many
+segments, parameters up to and past the limit, overlapping literal and
+parameter segments) and checks that building the router never panics and that
+every accepted route answers a request built from its own template.
 
 `serve` checks the routes before binding the address, so `ServeError::Build`
 always means "nothing was started", and `ServeError::Io` means binding or
@@ -158,33 +191,50 @@ serving failed.
 ## What the Lean proofs guarantee
 
 The parser and the registry have models in `proofs/`, a Lean 4 project with
-no dependencies. A model is the same algorithm written as a Lean function, one
-function per Rust function, so the two can be read side by side. Six
-theorems are proven about the models:
+no dependencies. A model is the same algorithm written as Lean functions that
+follow the Rust functions one by one (the table at the top of each Lean file
+pairs them), so the two can be read side by side. Six theorems are proven
+about the models:
 
 | Theorem | In plain words |
 |---------|----------------|
 | `parse_print` | If a text parses, printing the result gives exactly that text back. |
-| `print_parse` | Printing a well-formed template and parsing it gives the same template back. |
+| `print_parse` | Printing a well-formed template and parsing it gives the same template back. *Well formed* means: at least one segment, valid literals and names, no repeated name, at most 25 parameters. |
 | `parse_params_nodup` | A parsed template never has two parameters with the same name. |
-| `register_unique` | However routes are registered, the registry never holds two routes with the same method and shape. |
-| `register_error_unchanged` | A failed `register` leaves the registry as it was. |
-| `routes_order_independent` | If a list of routes registers without errors, any reordering of it also registers without errors and gives the same sorted listing. |
+| `register_unique` | After any sequence of `register` calls on an empty registry, successful or not, no two of its routes have the same method and shape. |
+| `register_error_unchanged` | A `register` call that returns an error, whichever error it is, leaves the registry as it was. |
+| `routes_order_independent` | If a list of routes whose templates came from `parse` registers without any error, every reordering of it also registers without any error and gives the same sorted listing. |
 
-The last one is why the OpenAPI document does not depend on registration
-order.
+A supporting lemma, `parse_wellFormed`, is also proven: every template
+`parse` returns is well formed. Together with `parse_print`, it says that
+`parse` accepts exactly the texts that are printed well-formed templates.
+Every other text is rejected; but no theorem says *which* error it gets.
 
-What the proofs do **not** guarantee:
+The OpenAPI document is built from the registry's sorted listing, so
+`routes_order_independent` is the proven half of "the document does not
+depend on registration order". The other half, turning the listing into JSON,
+is not modelled; a test checks that two apps registering the same routes in
+different orders serve byte-identical documents.
 
+What the proofs do **not** cover:
+
+- **Which error is returned.** All six theorems describe successful results,
+  except `register_error_unchanged`, which holds for any error without naming
+  one. That `/items/{a}-{b}` gives `MixedSegment`, that `/:{a}` gives
+  `MixedSegment` rather than `ReservedPrefix`, that 26 parameters give
+  `TooManyParams { count: 26, max: 25 }`, or that a clash gives
+  `ConflictingParamNames` rather than `DuplicateRoute`, is checked only by
+  examples: `#guard` lines in Lean and unit tests in Rust.
+- **The error messages.** Their wording is checked by Rust unit tests only.
 - **That the Rust code equals the model.** Lean checks the model, not the Rust
   source. The link is kept in two other ways: every theorem has a `proptest`
   test of the same name in `crates/rastapi/tests/` that checks the same
   statement on thousands of random inputs, and the same example paths are
-  checked on both sides (`#guard` lines in Lean, unit tests in Rust).
-- **That `axum` matches requests the way we expect.** Route matching is
-  `axum`'s job and is not modelled. The HTTP tests cover it.
-- **Anything about the error messages.** The theorems talk about which error
-  is returned, not about how it is worded.
+  checked on both sides. Tests can miss cases; this link is evidence, not
+  proof.
+- **That `axum` matches requests the way we expect, or never panics.** Route
+  matching is `axum`'s job and is not modelled. The HTTP tests and the
+  reachability property test above cover it.
 
 `lake build` in `proofs/` checks every proof. CI runs it, and fails if a file
 contains `sorry` (Lean's "trust me, this is proven"), `admit`, a new `axiom`
@@ -253,10 +303,13 @@ Read it line by line:
     for any `current`, thanks to `generalizing`) says joining it gives
     `(current ++ [c]) ++ cs`, which `simp` shows equals `current ++ c :: cs`.
 
-With this lemma, `parse_print` is short: `parse` strips the first `/`, splits
-the rest and parses each piece; a second lemma says each parsed segment prints
-back to its piece; so printing the template is `/` followed by joining the
-pieces, which this lemma turns back into the original text.
+With this lemma, `parse_print` is short. A first lemma, `parse_eq_ok`, unpacks
+a successful `parse`: the text is `/` followed by some `rest`, and the pieces
+of `rest` parsed to the template (the parameter count only decides between
+success and `TooManyParams`, so it plays no part here). A second lemma says
+each parsed segment prints back to its piece. So printing the template is `/`
+followed by joining the pieces, which this lemma turns back into the original
+text.
 
 If any step were wrong, `lake build` would stop with the goal it could not
 close. That is the whole value of the exercise: the checker does not accept

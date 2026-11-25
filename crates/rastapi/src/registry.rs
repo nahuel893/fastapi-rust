@@ -44,9 +44,10 @@ pub enum Method {
 
 /// The routes of an app, without their handlers.
 ///
-/// It guarantees that a (method, shape) pair is registered at most once and
-/// that a shape has a single set of parameter names. Its listing is sorted,
-/// so it does not depend on the order routes were registered in.
+/// It accepts a (method, shape) pair at most once and keeps a single set of
+/// parameter names per shape. Its listing is sorted by path text and then by
+/// method, so a set of routes that registers without errors gives the same
+/// listing whatever order it was registered in.
 ///
 /// # Examples
 ///
