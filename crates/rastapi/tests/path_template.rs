@@ -308,3 +308,106 @@ fn every_error_explains_itself() {
         assert_eq!(error.to_string(), message);
     }
 }
+
+// Property tests. Each one checks, on random inputs, the statement of the Lean
+// theorem of the same name in `proofs/RastapiProofs/PathTemplate.lean`.
+
+mod properties {
+    use proptest::prelude::*;
+    use rastapi::{PathTemplate, Segment};
+
+    /// A valid literal: allowed characters only, not starting with `:` or
+    /// `*`; may be empty.
+    fn literal() -> impl Strategy<Value = String> {
+        "[a-zA-Z0-9._~!$&'()*+,;=:@-]{0,6}".prop_filter("reserved prefix", |text| {
+            !text.starts_with(':') && !text.starts_with('*')
+        })
+    }
+
+    fn segment() -> impl Strategy<Value = Segment> {
+        prop_oneof![
+            literal().prop_map(Segment::Literal),
+            "[A-Za-z_][A-Za-z0-9_]{0,5}".prop_map(Segment::Param),
+        ]
+    }
+
+    /// A well-formed template, as segments: at least one segment, valid
+    /// literals and names, no repeated name.
+    fn well_formed() -> impl Strategy<Value = Vec<Segment>> {
+        prop::collection::vec(segment(), 1..7).prop_map(|segments| {
+            let mut seen: Vec<String> = Vec::new();
+            segments
+                .into_iter()
+                .map(|segment| match segment {
+                    Segment::Param(mut name) => {
+                        while seen.contains(&name) {
+                            name.push('_');
+                        }
+                        seen.push(name.clone());
+                        Segment::Param(name)
+                    }
+                    literal @ Segment::Literal(_) => literal,
+                })
+                .collect()
+        })
+    }
+
+    /// Prints segments the way the Lean `print` does.
+    fn print(segments: &[Segment]) -> String {
+        let pieces: Vec<String> = segments
+            .iter()
+            .map(|segment| match segment {
+                Segment::Literal(text) => text.clone(),
+                Segment::Param(name) => format!("{{{name}}}"),
+            })
+            .collect();
+        format!("/{}", pieces.join("/"))
+    }
+
+    /// Any text, text made of the grammar's special characters, and valid
+    /// templates, so that both outcomes of `parse` are exercised.
+    fn any_template_text() -> impl Strategy<Value = String> {
+        prop_oneof![
+            any::<String>(),
+            "[/a-z_{}:*?#% é0-9]{0,24}",
+            well_formed().prop_map(|segments| print(&segments)),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(4096))]
+
+        /// Mirrors the Lean theorem `parse_print`: if `parse s = .ok t` then
+        /// `print t = s`.
+        #[test]
+        fn parse_print(text in any_template_text()) {
+            if let Ok(template) = PathTemplate::parse(&text) {
+                prop_assert_eq!(template.to_string(), text);
+            }
+        }
+
+        /// Mirrors the Lean theorem `print_parse`: if `t` is well formed then
+        /// `parse (print t) = .ok t`.
+        #[test]
+        fn print_parse(segments in well_formed()) {
+            let text = print(&segments);
+            let template = PathTemplate::parse(&text);
+
+            prop_assert_eq!(template.as_ref().map(PathTemplate::segments), Ok(segments.as_slice()));
+            // The reference printer above is the one `Display` implements.
+            prop_assert_eq!(template.map(|template| template.to_string()), Ok(text));
+        }
+
+        /// Mirrors the Lean theorem `parse_params_nodup`: if `parse s = .ok t`
+        /// then the parameter names of `t` have no duplicates.
+        #[test]
+        fn parse_params_nodup(text in "(/(\\{[ab]\\}|[ab]?)){1,6}") {
+            if let Ok(template) = PathTemplate::parse(&text) {
+                let names: Vec<&str> = template.param_names().collect();
+                for (index, name) in names.iter().enumerate() {
+                    prop_assert!(!names[index + 1..].contains(name), "{text}");
+                }
+            }
+        }
+    }
+}

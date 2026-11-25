@@ -17,5 +17,6 @@ serde_json = { version = "1", features = ["preserve_order"] }
 [dev-dependencies]
 tokio = { version = "1", features = ["io-util", "macros", "rt-multi-thread", "time"] }
 http-body-util = "0.1"
+proptest = "1"
 serde_json = "1"
 tower = { version = "0.5", features = ["util"] }

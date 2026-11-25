@@ -27,3 +27,22 @@ jobs:
         run: cargo doc --workspace --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
+
+  proofs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reject unfinished or assumed proofs
+        run: |
+          if grep -rnwE 'sorry|admit|axiom|native_decide' proofs --include='*.lean'; then
+            echo "proofs must not use sorry, admit, axiom or native_decide" >&2
+            exit 1
+          fi
+      - name: Install elan
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Build proofs
+        working-directory: proofs
+        run: lake build

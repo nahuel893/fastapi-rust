@@ -1,0 +1,5 @@
+name = "RastapiProofs"
+defaultTargets = ["RastapiProofs"]
+
+[[lean_lib]]
+name = "RastapiProofs"

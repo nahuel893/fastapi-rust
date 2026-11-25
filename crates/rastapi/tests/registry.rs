@@ -211,3 +211,133 @@ fn every_error_explains_itself() {
          /items/{id}; use the same names"
     );
 }
+
+// Shared vectors: the same examples are `#guard` checks at the end of
+// `proofs/RastapiProofs/Registry.lean`. The cases they cover are the unit
+// tests above: `the_same_path_with_different_methods_is_allowed`,
+// `the_same_method_and_path_twice_is_a_duplicate`,
+// `the_same_shape_with_other_parameter_names_conflicts_under_any_method`,
+// `a_parameter_and_a_literal_at_the_same_place_are_different_shapes` and
+// `routes_are_sorted_by_path_text_then_by_method`.
+
+// Property tests. Each one checks, on random inputs, the statement of the Lean
+// theorem of the same name in `proofs/RastapiProofs/Registry.lean`.
+
+mod properties {
+    use proptest::prelude::*;
+    use rastapi::{Method, PathTemplate, RouteRegistry, Segment};
+
+    fn method() -> impl Strategy<Value = Method> {
+        prop_oneof![
+            Just(Method::Get),
+            Just(Method::Put),
+            Just(Method::Post),
+            Just(Method::Delete),
+            Just(Method::Patch),
+        ]
+    }
+
+    /// Templates from a small alphabet, so that equal shapes, duplicates and
+    /// conflicting names are frequent.
+    fn template() -> impl Strategy<Value = PathTemplate> {
+        "(/(\\{[ab]\\}|[ab]?)){1,3}".prop_filter_map("not a valid template", |text| {
+            PathTemplate::parse(&text).ok()
+        })
+    }
+
+    fn routes() -> impl Strategy<Value = Vec<(Method, PathTemplate)>> {
+        prop::collection::vec((method(), template()), 0..16)
+    }
+
+    /// The template with its parameter names erased.
+    fn shape(template: &PathTemplate) -> Vec<Option<&str>> {
+        template
+            .segments()
+            .iter()
+            .map(|segment| match segment {
+                Segment::Literal(text) => Some(text.as_str()),
+                Segment::Param(_) => None,
+            })
+            .collect()
+    }
+
+    fn listing(registry: &RouteRegistry) -> Vec<(String, Method)> {
+        registry
+            .routes()
+            .map(|(path, method)| (path.to_string(), method))
+            .collect()
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(4096))]
+
+        /// Mirrors the Lean theorem `register_unique`: in any registry
+        /// reachable from the empty one, no two entries share a method and a
+        /// shape.
+        #[test]
+        fn register_unique(routes in routes()) {
+            let mut registry = RouteRegistry::new();
+            for (method, template) in routes {
+                // Failed calls are part of the sequence too.
+                let _ = registry.register(method, template);
+            }
+
+            let entries: Vec<_> = registry.routes().collect();
+            for (index, (path, method)) in entries.iter().enumerate() {
+                for (other_path, other_method) in &entries[index + 1..] {
+                    prop_assert!(
+                        !(method == other_method && shape(path) == shape(other_path)),
+                        "{} {} and {} {}", method, path, other_method, other_path
+                    );
+                }
+            }
+        }
+
+        /// Mirrors the Lean theorem `register_error_unchanged`: a failed
+        /// `register` leaves the registry as it was.
+        #[test]
+        fn register_error_unchanged(routes in routes()) {
+            let mut registry = RouteRegistry::new();
+            for (method, template) in routes {
+                let before = listing(&registry);
+                if registry.register(method, template).is_err() {
+                    prop_assert_eq!(listing(&registry), before);
+                }
+            }
+        }
+
+        /// Mirrors the Lean theorem `routes_order_independent`: if registering
+        /// a list of routes one by one never fails, registering any
+        /// permutation of it never fails either and gives the same listing.
+        #[test]
+        fn routes_order_independent(
+            (accepted, shuffled) in routes()
+                .prop_map(|routes| {
+                    // Keep the routes a registry accepts, in order: registering
+                    // exactly these one by one never fails.
+                    let mut registry = RouteRegistry::new();
+                    routes
+                        .into_iter()
+                        .filter(|(method, template)| {
+                            registry.register(*method, template.clone()).is_ok()
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .prop_flat_map(|accepted| {
+                    (Just(accepted.clone()), Just(accepted).prop_shuffle())
+                })
+        ) {
+            let mut original = RouteRegistry::new();
+            for (method, template) in accepted {
+                prop_assert_eq!(original.register(method, template), Ok(()));
+            }
+
+            let mut permuted = RouteRegistry::new();
+            for (method, template) in shuffled {
+                prop_assert_eq!(permuted.register(method, template), Ok(()));
+            }
+
+            prop_assert_eq!(listing(&permuted), listing(&original));
+        }
+    }
+}
