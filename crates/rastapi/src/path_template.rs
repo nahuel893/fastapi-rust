@@ -14,6 +14,15 @@
 //!   does not start with `:` or `*`. It may be empty, so `/`, `/items/` and
 //!   `/a//b` are valid.
 //! - Parameter names are unique within a template.
+//! - A template has at most [`PathTemplate::MAX_PARAMS`] parameters.
+//!
+//! When a template breaks several rules, the error reported is the first one
+//! found in this order: the leading `/`; then each segment from left to right,
+//! checked completely before the next one (braces first, then the parameter
+//! name or the literal's prefix and characters), followed by the check of its
+//! name against the names before it; finally the number of parameters. So
+//! `/:{a}` is a [`MixedSegment`](PathTemplateError::MixedSegment), not a
+//! [`ReservedPrefix`](PathTemplateError::ReservedPrefix).
 
 use std::fmt;
 
@@ -65,6 +74,22 @@ pub struct PathTemplate {
 }
 
 /// Why a path template was rejected.
+///
+/// When a template breaks several rules, the error is the first one found in
+/// this order:
+///
+/// 1. the leading `/` ([`MissingLeadingSlash`](Self::MissingLeadingSlash));
+/// 2. each segment from left to right, checked completely before the next
+///    one: braces first ([`UnbalancedBrace`](Self::UnbalancedBrace),
+///    [`MixedSegment`](Self::MixedSegment)), then the parameter name
+///    ([`EmptyParamName`](Self::EmptyParamName),
+///    [`InvalidParamName`](Self::InvalidParamName)) or the literal's prefix
+///    and characters ([`ReservedPrefix`](Self::ReservedPrefix),
+///    [`ForbiddenChar`](Self::ForbiddenChar)), then the name against the
+///    names before it ([`DuplicateParamName`](Self::DuplicateParamName));
+/// 3. the number of parameters ([`TooManyParams`](Self::TooManyParams)).
+///
+/// So `/:{a}` is a `MixedSegment`, not a `ReservedPrefix`.
 ///
 /// # Examples
 ///
@@ -120,13 +145,44 @@ pub enum PathTemplateError {
         /// The segment, without the slashes around it.
         segment: String,
     },
+    /// The template has more parameters than the router supports
+    /// ([`PathTemplate::MAX_PARAMS`]).
+    TooManyParams {
+        /// How many parameters the template has.
+        count: usize,
+        /// The maximum, [`PathTemplate::MAX_PARAMS`].
+        max: usize,
+    },
 }
 
 impl PathTemplate {
+    /// The most parameters a template may have.
+    ///
+    /// The limit comes from the router underneath `axum` (`matchit` 0.8),
+    /// which renames the parameters of each route to the letters `a` to `z`
+    /// and panics when it would need a 26th letter. It applies to each route
+    /// on its own, whatever other routes are registered.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{PathTemplate, PathTemplateError};
+    ///
+    /// let too_many: String = (0..=PathTemplate::MAX_PARAMS)
+    ///     .map(|index| format!("/{{p{index}}}"))
+    ///     .collect();
+    ///
+    /// assert_eq!(
+    ///     PathTemplate::parse(&too_many),
+    ///     Err(PathTemplateError::TooManyParams { count: 26, max: 25 })
+    /// );
+    /// ```
+    pub const MAX_PARAMS: usize = 25;
+
     /// Parses a route path such as `/items/{id}`.
     ///
-    /// Segments are checked from left to right; the first problem found is
-    /// returned.
+    /// The first problem found is returned, in the order described on
+    /// [`PathTemplateError`].
     ///
     /// # Errors
     ///
@@ -160,6 +216,12 @@ impl PathTemplate {
                 seen.push(name.clone());
             }
             segments.push(segment);
+        }
+        if seen.len() > Self::MAX_PARAMS {
+            return Err(PathTemplateError::TooManyParams {
+                count: seen.len(),
+                max: Self::MAX_PARAMS,
+            });
         }
         Ok(Self { segments })
     }
@@ -244,6 +306,10 @@ impl fmt::Display for PathTemplateError {
                 f,
                 "character {character:?} is not allowed in a path; use ASCII letters, \
                  digits or {LITERAL_PUNCTUATION}"
+            ),
+            Self::TooManyParams { count, max } => write!(
+                f,
+                "the path has {count} parameters; the router supports at most {max}"
             ),
             Self::ReservedPrefix { segment } => write!(
                 f,

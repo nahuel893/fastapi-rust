@@ -7,7 +7,7 @@
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use http_body_util::BodyExt;
-use rastapi::{Json, Method, PathTemplateError, RastApi, RouteError, ServeError};
+use rastapi::{Json, Method, PathTemplate, PathTemplateError, RastApi, RouteError, ServeError};
 use serde_json::json;
 use tower::ServiceExt;
 
@@ -334,6 +334,47 @@ fn percent_space_and_non_ascii_are_rejected_without_panicking() {
     );
 }
 
+/// A path of `count` parameter segments, `/{p0}/{p1}/...`, and a request
+/// path that fills them.
+fn many_params(count: usize) -> (String, String) {
+    let mut template = String::new();
+    let mut request = String::new();
+    for index in 0..count {
+        template.push_str("/{p");
+        template.push_str(&index.to_string());
+        template.push('}');
+        request.push_str("/v");
+        request.push_str(&index.to_string());
+    }
+    (template, request)
+}
+
+#[tokio::test]
+async fn a_route_with_the_maximum_number_of_parameters_is_served() {
+    let (path, request) = many_params(PathTemplate::MAX_PARAMS);
+    let app = RastApi::new().get(&path, || async { "many" });
+
+    let (status, _, body) = send(app, "GET", &request).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "many");
+}
+
+#[test]
+fn a_route_with_too_many_parameters_is_an_invalid_path_not_a_panic() {
+    let (path, _) = many_params(PathTemplate::MAX_PARAMS + 1);
+    let app = RastApi::new().get(&path, || async { "too many" });
+
+    assert_eq!(
+        build_errors(app),
+        [RouteError::InvalidPath {
+            method: Method::Get,
+            path,
+            error: PathTemplateError::TooManyParams { count: 26, max: 25 },
+        }]
+    );
+}
+
 #[test]
 fn every_invalid_route_is_reported_in_registration_order() {
     let app = RastApi::new()
@@ -490,3 +531,4 @@ fn serve_errors_show_the_underlying_error() {
     );
     assert_eq!(ServeError::Io(io).to_string(), "address in use");
 }
+

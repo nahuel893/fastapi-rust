@@ -7,6 +7,7 @@ Lean function of the same role, written to follow it step by step:
 | Rust                        | Lean                  |
 |-----------------------------|-----------------------|
 | `PathTemplate::parse`       | `parse`               |
+| `PathTemplate::MAX_PARAMS`  | `maxParams`           |
 | `rest.split('/')`           | `splitSlash`          |
 | the loop over segments      | `parseSegments`       |
 | `parse_segment`             | `parseSegment`        |
@@ -43,10 +44,15 @@ inductive PathError where
   | duplicateParamName (name : List Char)
   | forbiddenChar (character : Char)
   | reservedPrefix (segment : List Char)
+  | tooManyParams (count max : Nat)
   deriving DecidableEq, Repr
 
 -- Lets `#guard` compare parse results below.
 deriving instance DecidableEq for Except
+
+/-- Rust: `PathTemplate::MAX_PARAMS`, the most parameters the router under
+`axum` supports in one route. -/
+def maxParams : Nat := 25
 
 /-! ## Character classes -/
 
@@ -142,10 +148,25 @@ def splitFrom : List Char → List Char → List (List Char)
 
 def splitSlash (s : List Char) : List (List Char) := splitFrom [] s
 
+/-- The parameter names of a template, in order (Rust: `param_names`). -/
+def paramNames : List Segment → List (List Char)
+  | [] => []
+  | .param name :: rest => name :: paramNames rest
+  | .literal _ :: rest => paramNames rest
+
 /-- Rust: `PathTemplate::parse`. -/
 def parse : List Char → Except PathError (List Segment)
   | [] => .error .missingLeadingSlash
-  | c :: rest => if c = '/' then parseSegments (splitSlash rest) [] else .error .missingLeadingSlash
+  | c :: rest =>
+    if c = '/' then
+      match parseSegments (splitSlash rest) [] with
+      | .error e => .error e
+      | .ok segments =>
+        -- Rust counts `seen`, which holds exactly `paramNames segments`.
+        if (paramNames segments).length > maxParams then
+          .error (.tooManyParams (paramNames segments).length maxParams)
+        else .ok segments
+    else .error .missingLeadingSlash
 
 /-! ## Printing -/
 
@@ -162,11 +183,6 @@ def joinSlash : List (List Char) → List Char
 /-- Rust: `impl Display for PathTemplate`. -/
 def print (t : List Segment) : List Char := '/' :: joinSlash (t.map printSegment)
 
-def paramNames : List Segment → List (List Char)
-  | [] => []
-  | .param name :: rest => name :: paramNames rest
-  | .literal _ :: rest => paramNames rest
-
 /-! ## Well-formed templates
 
 The values Rust's `PathTemplate` can hold: what `parse` produces. -/
@@ -179,9 +195,11 @@ def validSegment : Segment → Prop
   | .param name => validName name = true
 
 /-- A template is well formed when it has at least one segment, every segment
-is valid, and no parameter name repeats. -/
+is valid, no parameter name repeats, and it has at most `maxParams`
+parameters. -/
 def WellFormed (t : List Segment) : Prop :=
-  t ≠ [] ∧ (∀ s ∈ t, validSegment s) ∧ (paramNames t).Nodup
+  t ≠ [] ∧ (∀ s ∈ t, validSegment s) ∧ (paramNames t).Nodup ∧
+    (paramNames t).length ≤ maxParams
 
 /-! ## Facts about characters -/
 
@@ -483,23 +501,39 @@ theorem parseSegments_printSegment (segments : List Segment) (seen : List (List 
       simp only [List.map_cons, parseSegments, hs, hnotin, ite_false]
       rw [ih (seen ++ [name]) hrest hnodup.2 hfresh']
 
-/-! ## Theorems -/
-
-/-- Parsing then printing gives the original text back. -/
-theorem parse_print {s : List Char} {t : List Segment} (h : parse s = .ok t) : print t = s := by
+/-- What a successful `parse` tells: the text is `/` followed by `rest`, the
+segments of `rest` parse to `t`, and `t` has at most `maxParams` parameters. -/
+theorem parse_eq_ok {s : List Char} {t : List Segment} (h : parse s = .ok t) :
+    ∃ rest, s = '/' :: rest ∧ parseSegments (splitSlash rest) [] = .ok t ∧
+      (paramNames t).length ≤ maxParams := by
   cases s with
   | nil => simp [parse] at h
   | cons c rest =>
     simp only [parse] at h
     split at h
     · next hc =>
-      obtain ⟨hmap, -⟩ := parseSegments_ok h
-      simp [print, hmap, splitSlash, joinSlash_splitFrom, hc]
+      split at h
+      · simp at h
+      · next segments hseg =>
+        split at h
+        · simp at h
+        · next hle =>
+          simp only [Except.ok.injEq] at h
+          subst h
+          exact ⟨rest, by rw [hc], hseg, by omega⟩
     · simp at h
+
+/-! ## Theorems -/
+
+/-- Parsing then printing gives the original text back. -/
+theorem parse_print {s : List Char} {t : List Segment} (h : parse s = .ok t) : print t = s := by
+  obtain ⟨rest, rfl, hseg, -⟩ := parse_eq_ok h
+  obtain ⟨hmap, -⟩ := parseSegments_ok hseg
+  simp [print, hmap, splitSlash, joinSlash_splitFrom]
 
 /-- Printing a well-formed template then parsing it gives the template back. -/
 theorem print_parse {t : List Segment} (h : WellFormed t) : parse (print t) = .ok t := by
-  obtain ⟨hne, hvalid, hnodup⟩ := h
+  obtain ⟨hne, hvalid, hnodup, hcount⟩ := h
   cases t with
   | nil => contradiction
   | cons s rest =>
@@ -519,36 +553,26 @@ theorem print_parse {t : List Segment} (h : WellFormed t) : parse (print t) = .o
     simp only [print, parse, ite_true, splitSlash, List.map_cons]
     rw [splitFrom_joinSlash [] _ _ (by simpa using hnoslash)]
     simp only [List.nil_append]
-    rw [← List.map_cons]
-    exact parseSegments_printSegment _ [] hvalid hnodup (by simp)
+    rw [← List.map_cons, parseSegments_printSegment _ [] hvalid hnodup (by simp)]
+    simp only [show ¬(paramNames (s :: rest)).length > maxParams by omega, ite_false]
 
 /-- The parameter names of a parsed template are unique. -/
 theorem parse_params_nodup {s : List Char} {t : List Segment} (h : parse s = .ok t) :
     (paramNames t).Nodup := by
-  cases s with
-  | nil => simp [parse] at h
-  | cons c rest =>
-    simp only [parse] at h
-    split at h
-    · exact (parseSegments_ok h).2.2.1
-    · simp at h
+  obtain ⟨rest, -, hseg, -⟩ := parse_eq_ok h
+  exact (parseSegments_ok hseg).2.2.1
 
 /-- Every parsed template is well formed. Used by the registry proofs: Rust's
 `PathTemplate` can only be built by `parse`. -/
 theorem parse_wellFormed {s : List Char} {t : List Segment} (h : parse s = .ok t) :
     WellFormed t := by
-  cases s with
-  | nil => simp [parse] at h
-  | cons c rest =>
-    simp only [parse] at h
-    split at h
-    · obtain ⟨hmap, hvalid, hnodup, -⟩ := parseSegments_ok h
-      refine ⟨?_, hvalid, hnodup⟩
-      intro ht
-      subst ht
-      simp only [List.map_nil, splitSlash] at hmap
-      exact splitFrom_ne_nil [] rest hmap.symm
-    · simp at h
+  obtain ⟨rest, -, hseg, hcount⟩ := parse_eq_ok h
+  obtain ⟨hmap, hvalid, hnodup, -⟩ := parseSegments_ok hseg
+  refine ⟨?_, hvalid, hnodup, hcount⟩
+  intro ht
+  subst ht
+  simp only [List.map_nil, splitSlash] at hmap
+  exact splitFrom_ne_nil [] rest hmap.symm
 
 /-- `print` is one-to-one on well-formed templates. -/
 theorem print_injective {t u : List Segment} (ht : WellFormed t) (hu : WellFormed u)
@@ -576,6 +600,24 @@ The same examples are unit tests in `crates/rastapi/tests/path_template.rs`. -/
 #guard parse "/{id}/items/{id}".toList == .error (.duplicateParamName "id".toList)
 #guard parse "/a%20b".toList == .error (.forbiddenChar '%')
 #guard parse "/café".toList == .error (.forbiddenChar 'é')
+-- Precedence: braces are checked before the reserved prefix.
+#guard parse "/:{a}".toList == .error (.mixedSegment ":{a}".toList)
+#guard parse "/*{a}".toList == .error (.mixedSegment "*{a}".toList)
+#guard parse "/:{a".toList == .error (.unbalancedBrace ":{a".toList)
+
+/-- `/{p0}/{p1}/.../{p(n-1)}`. -/
+def manyParams (n : Nat) : String :=
+  String.join ((List.range n).map fun i => "/{p" ++ toString i ++ "}")
+
+-- The boundary: `maxParams` parameters are accepted, one more is rejected.
+#guard (parse (manyParams 25).toList).toBool
+#guard (match parse (manyParams 25).toList with
+  | .ok t => (paramNames t).length == 25
+  | .error _ => false)
+#guard parse (manyParams 26).toList == .error (.tooManyParams 26 25)
+-- A bad segment and a repeated name are reported before the count.
+#guard parse ((manyParams 26) ++ "/x?y").toList == .error (.forbiddenChar '?')
+#guard parse ((manyParams 26) ++ "/{p0}").toList == .error (.duplicateParamName "p0".toList)
 
 example : print [.literal "items".toList, .param "id".toList] = "/items/{id}".toList := by decide
 

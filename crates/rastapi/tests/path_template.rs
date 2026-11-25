@@ -254,6 +254,104 @@ fn the_first_bad_segment_decides_the_error() {
     );
 }
 
+/// A template of `count` parameter segments: `/{p0}/{p1}/...`.
+fn params(count: usize) -> String {
+    let mut text = String::new();
+    for index in 0..count {
+        text.push_str("/{p");
+        text.push_str(&index.to_string());
+        text.push('}');
+    }
+    text
+}
+
+#[test]
+fn the_router_supports_twenty_five_parameters() {
+    assert_eq!(PathTemplate::MAX_PARAMS, 25);
+}
+
+#[test]
+fn the_maximum_number_of_parameters_is_accepted() {
+    // shared vector (the boundary)
+    let text = params(PathTemplate::MAX_PARAMS);
+    let template = PathTemplate::parse(&text).unwrap();
+
+    assert_eq!(template.param_names().count(), 25);
+    assert_eq!(template.to_string(), text);
+}
+
+#[test]
+fn one_parameter_more_than_the_maximum_is_rejected() {
+    // shared vector (one past the boundary)
+    assert_rejects(
+        &params(PathTemplate::MAX_PARAMS + 1),
+        &PathTemplateError::TooManyParams { count: 26, max: 25 },
+    );
+}
+
+#[test]
+fn literal_segments_do_not_count_towards_the_maximum() {
+    let text = format!("{}/a/b/c", params(25));
+
+    assert!(PathTemplate::parse(&text).is_ok());
+}
+
+// Precedence: the template's leading slash is checked first; then segments
+// from left to right, each one completely (braces before anything else, then
+// the name or the literal's characters) and then its name against earlier
+// names; the parameter count is checked last.
+
+#[test]
+fn braces_take_precedence_over_a_reserved_prefix() {
+    // shared vector
+    assert_rejects(
+        "/:{a}",
+        &PathTemplateError::MixedSegment {
+            segment: ":{a}".to_owned(),
+        },
+    );
+    assert_rejects(
+        "/*{a}",
+        &PathTemplateError::MixedSegment {
+            segment: "*{a}".to_owned(),
+        },
+    );
+    assert_rejects(
+        "/:{a",
+        &PathTemplateError::UnbalancedBrace {
+            segment: ":{a".to_owned(),
+        },
+    );
+}
+
+#[test]
+fn a_reserved_prefix_takes_precedence_over_a_forbidden_character() {
+    assert_rejects(
+        "/:a?",
+        &PathTemplateError::ReservedPrefix {
+            segment: ":a?".to_owned(),
+        },
+    );
+}
+
+#[test]
+fn a_bad_segment_takes_precedence_over_too_many_parameters() {
+    assert_rejects(
+        &format!("{}/x?y", params(26)),
+        &PathTemplateError::ForbiddenChar { character: '?' },
+    );
+}
+
+#[test]
+fn a_repeated_name_takes_precedence_over_too_many_parameters() {
+    assert_rejects(
+        &format!("{}/{{p0}}", params(26)),
+        &PathTemplateError::DuplicateParamName {
+            name: "p0".to_owned(),
+        },
+    );
+}
+
 #[test]
 fn every_error_explains_itself() {
     let cases = [
@@ -302,6 +400,10 @@ fn every_error_explains_itself() {
             },
             "segment `:id` starts with `:` or `*`; write a parameter as `{name}`",
         ),
+        (
+            PathTemplateError::TooManyParams { count: 26, max: 25 },
+            "the path has 26 parameters; the router supports at most 25",
+        ),
     ];
 
     for (error, message) in cases {
@@ -332,24 +434,35 @@ mod properties {
     }
 
     /// A well-formed template, as segments: at least one segment, valid
-    /// literals and names, no repeated name.
+    /// literals and names, no repeated name, at most
+    /// `PathTemplate::MAX_PARAMS` parameters. Long ones reach that limit.
     fn well_formed() -> impl Strategy<Value = Vec<Segment>> {
-        prop::collection::vec(segment(), 1..7).prop_map(|segments| {
-            let mut seen: Vec<String> = Vec::new();
-            segments
-                .into_iter()
-                .map(|segment| match segment {
-                    Segment::Param(mut name) => {
-                        while seen.contains(&name) {
-                            name.push('_');
+        let lengths = prop_oneof![1..7_usize, 20..40_usize];
+        lengths
+            .prop_flat_map(|length| prop::collection::vec(segment(), length))
+            .prop_map(|segments| {
+                let mut seen: Vec<String> = Vec::new();
+                segments
+                    .into_iter()
+                    .map(|segment| match segment {
+                        Segment::Param(mut name) => {
+                            while seen.contains(&name) {
+                                name.push('_');
+                            }
+                            seen.push(name.clone());
+                            Segment::Param(name)
                         }
-                        seen.push(name.clone());
-                        Segment::Param(name)
-                    }
-                    literal @ Segment::Literal(_) => literal,
-                })
-                .collect()
-        })
+                        literal @ Segment::Literal(_) => literal,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .prop_filter("too many parameters", |segments| {
+                let count = segments
+                    .iter()
+                    .filter(|segment| matches!(segment, Segment::Param(_)))
+                    .count();
+                count <= PathTemplate::MAX_PARAMS
+            })
     }
 
     /// Prints segments the way the Lean `print` does.
