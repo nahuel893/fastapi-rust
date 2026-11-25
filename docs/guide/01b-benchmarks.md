@@ -28,10 +28,18 @@ The first scenario, `plain-json`, is FastAPI's first-steps app: `GET /`
 returning `{"message":"Hello World"}`.
 
 "Identical" is checked, not assumed. Before measuring anything, the script
-starts each app, sends the scenario's request once, and compares the status
-code and the parsed JSON value. If one app answers differently, the run stops
-and prints the three answers side by side. A benchmark that compares two
-programs doing different work measures nothing.
+starts each app, sends the scenario's request once, and compares three things:
+the status code, the media type of the `Content-Type` header (which must be
+`application/json`), and the JSON value of the body. If one app answers
+differently, the run stops and prints the three answers side by side. A
+benchmark that compares two programs doing different work measures nothing.
+
+The JSON comparison is strict about types. Python's `==` says
+`True == 1 == 1.0`, so a plain comparison would let an app answering `true`
+pass for one answering `1`. The script pairs every value with its JSON type
+and tells integers apart from numbers with a fraction, as the JSON text does.
+Only the formatting and the order of object keys are ignored. A body that is
+not valid JSON fails the check, even when all three apps send the same one.
 
 `benchmarks/` is its own Cargo workspace. The benchmark-only code and its
 lockfile stay out of the framework's workspace, so the framework's build and
@@ -58,7 +66,8 @@ Each run follows the same steps:
    connections and, for Python, code paths that have never run.
 4. Measure for 10 seconds with [`oha`](https://github.com/hatoo/oha) at 64
    connections, sampling the memory of the server every 100 ms.
-5. Stop the server and every process it started.
+5. Stop the server and every process it started: `SIGTERM` first, so it can
+   shut down cleanly, then `SIGKILL` to its whole process group.
 
 The durations and the connection count are constants at the top of
 `benchmarks/run.py`. For a quick smoke run, override them:
@@ -69,7 +78,14 @@ BENCH_WARMUP_SECONDS=1 BENCH_DURATION_SECONDS=2 \
 ```
 
 `BENCH_CONNECTIONS` and `BENCH_FIRST_PORT` (the first of the ports the servers
-use, 18000 by default) can be overridden the same way.
+use, 18000 by default) can be overridden the same way. `BENCH_REPORT_PATH`
+writes the report somewhere else, so that a smoke run does not overwrite the
+committed `docs/benchmarks.md`.
+
+The Rust servers are run from wherever cargo built them. The script reads the
+paths from cargo's build messages, so `CARGO_TARGET_DIR` and other cargo
+settings are followed, and a stale binary in another directory is never
+measured by mistake.
 
 ## How to read p99
 
@@ -137,13 +153,39 @@ stops, prints why, and leaves `docs/benchmarks.md` unchanged when:
   place of the server under test);
 - a server exits, or does not answer within 30 seconds (its last lines of
   output are printed);
-- the three apps answer a scenario differently;
-- `oha` reports any connection error, or any response whose status is not the
-  one the scenario expects. This check reads `oha`'s JSON report, because
-  `oha` exits successfully even when every request failed.
+- the three apps answer a scenario differently, or an answer is not JSON;
+- `oha` reports any connection error, any request that timed out, or any
+  response whose status is not the one the scenario expects. This check reads
+  `oha`'s JSON report, because `oha` exits successfully even when every
+  request failed;
+- `oha` itself does not finish in time.
+
+The last two items matter for a server that accepts connections and then
+stops answering. `oha` waits for a response forever by default, so the script
+gives it a timeout of 5 seconds per connection and per request; a request
+that times out counts as an error and fails the run. On top of that, `oha`
+gets an overall deadline (the measurement, plus both timeouts, plus 10
+seconds to write its report); past it, the script kills `oha`, stops the
+server and fails.
+
+Interrupting the run with Ctrl-C (or `SIGTERM`) stops every server and every
+`oha` process it started. The final `SIGKILL` of each server's process group
+is sent even when the server ignores `SIGTERM` and a second Ctrl-C arrives
+while the script is waiting for it to exit: the script holds further
+interrupts back until the cleanup is done.
 
 Each server's output is kept in `benchmarks/results/<run>.log`, next to the raw
 `oha` reports. That directory is not committed.
+
+The harness has its own tests in `benchmarks/test_run.py`: the strict JSON
+comparison, the reading of `oha` reports and cargo messages, a server that
+never answers, an `oha` that never finishes, and a server that ignores
+`SIGTERM` while the script receives two interrupts. They start small fake
+servers and need no Rust build:
+
+```sh
+uv run --project benchmarks/fastapi python -m unittest discover -s benchmarks -v
+```
 
 ## Why FastAPI is not "pure Python"
 

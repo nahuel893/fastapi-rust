@@ -10,8 +10,11 @@ rewrites ``docs/benchmarks.md``. Raw ``oha`` output goes to
 ``benchmarks/results/``. Any failure stops the run with a message and leaves
 ``docs/benchmarks.md`` untouched; a partial or zero result is never written.
 
-Only the Python standard library is used, and the memory sampling reads
-``/proc``, so the harness runs on Linux.
+Only the Python standard library is used, and the memory sampling and the
+process cleanup read ``/proc``, so the harness runs on Linux. Its own tests
+are in ``test_run.py``:
+
+    uv run --project benchmarks/fastapi python -m unittest discover -s benchmarks -v
 
 Adding a scenario: append one ``Scenario`` to ``SCENARIOS`` and add one route
 with the same behavior to ``src/bin/bench_rastapi.rs``,
@@ -20,6 +23,7 @@ with the same behavior to ``src/bin/bench_rastapi.rs``,
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import http.client
 import importlib.metadata
@@ -33,7 +37,7 @@ import subprocess
 import sys
 import time
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -62,6 +66,13 @@ FIRST_PORT = _env_number("BENCH_FIRST_PORT", 18000)
 
 STARTUP_TIMEOUT_SECONDS = 30.0
 STOP_TIMEOUT_SECONDS = 10.0
+# How long `oha` waits for one connection, and then for one response, before
+# counting it as an error. Without it a server that stops answering makes
+# `oha` wait forever.
+REQUEST_TIMEOUT_SECONDS = 5
+# Extra time `oha` gets, beyond the run and the two timeouts above, to write
+# its report and exit; past it, `oha` is killed and the run fails.
+OHA_EXIT_GRACE_SECONDS = 10
 MEMORY_SAMPLE_INTERVAL_SECONDS = 0.1
 HOST = "127.0.0.1"
 
@@ -69,8 +80,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 BENCH_DIR = REPO_ROOT / "benchmarks"
 FASTAPI_DIR = BENCH_DIR / "fastapi"
 RESULTS_DIR = BENCH_DIR / "results"
-RELEASE_DIR = BENCH_DIR / "target" / "release"
-REPORT_PATH = REPO_ROOT / "docs" / "benchmarks.md"
+DEFAULT_REPORT = Path("docs") / "benchmarks.md"
+# BENCH_REPORT_PATH sends the report elsewhere, so that a smoke run does not
+# overwrite the committed results.
+REPORT_PATH = Path(os.environ.get("BENCH_REPORT_PATH") or REPO_ROOT / DEFAULT_REPORT).resolve()
 
 
 class BenchmarkError(Exception):
@@ -130,8 +143,13 @@ class App:
 
     name: str
 
-    def command(self, port: int, parallelism: int) -> tuple[list[str], Path]:
-        """Returns the command line and working directory of the server."""
+    def command(
+        self, port: int, parallelism: int, binaries: dict[str, Path]
+    ) -> tuple[list[str], Path]:
+        """Returns the command line and working directory of the server.
+
+        `binaries` maps each Rust binary name to the path cargo built it at.
+        """
         if self.name == "FastAPI":
             # `sys.executable` is the Python of the `uv` project this script
             # runs in, so `uvicorn` comes from the same locked environment.
@@ -155,7 +173,7 @@ class App:
                 ],
                 FASTAPI_DIR,
             )
-        binary = RELEASE_DIR / ("bench-rastapi" if self.name == "RastApi" else "bench-axum")
+        binary = binaries[RUST_BINARIES[self.name]]
         return (
             [str(binary), "--port", str(port), "--threads", str(parallelism)],
             BENCH_DIR,
@@ -164,14 +182,35 @@ class App:
 
 APPS = [App("RastApi"), App("axum"), App("FastAPI")]
 BASELINE_APP = "FastAPI"
+RUST_BINARIES = {"RastApi": "bench-rastapi", "axum": "bench-axum"}
+# Every scenario answers JSON, error scenarios included (FastAPI's 422 body
+# is JSON too).
+JSON_MEDIA_TYPE = "application/json"
 
 
 @dataclass(frozen=True)
 class Response:
-    """What the equality check compares: the status and the JSON value."""
+    """One answer as received: the status, the media type of its
+    `Content-Type` header (without parameters such as `charset`), the body."""
 
     status: int
+    media_type: str
+    body: bytes
+
+
+@dataclass(frozen=True)
+class Answer:
+    """What the equality check compares: the status, the media type and the
+    JSON body in the type-strict form of `strict_json`."""
+
+    status: int
+    media_type: str
     json: object
+    # The body as text, for error messages only.
+    text: str = field(compare=False)
+
+    def describe(self) -> str:
+        return f"status {self.status}, {self.media_type}, body {self.text}"
 
 
 @dataclass(frozen=True)
@@ -193,12 +232,10 @@ class Server:
     """A running benchmark server, started in its own process group so that
     stopping it also stops every worker it forked."""
 
-    def __init__(self, app: App, parallelism: int, port: int, label: str) -> None:
-        self.app = app
+    def __init__(self, label: str, port: int, command: list[str], cwd: Path) -> None:
         self.port = port
         self.label = label
         self.log_path = RESULTS_DIR / f"{label}.log"
-        command, cwd = app.command(port, parallelism)
         ensure_port_free(port)
         self._log = self.log_path.open("wb")
         self.started_at = time.perf_counter()
@@ -214,6 +251,7 @@ class Server:
         except OSError as error:
             self._log.close()
             raise BenchmarkError(f"{label}: cannot start {command[0]}: {error}") from None
+        SERVER_GROUPS.add(self.process.pid)
 
     def wait_until_ready(self, scenario: Scenario) -> tuple[float, Response]:
         """Waits for the first answer and returns the startup time in
@@ -256,19 +294,28 @@ class Server:
         return f"Server output ({self.log_path}):\n{body}"
 
     def stop(self) -> None:
-        """Stops the whole process group: politely first, then by force."""
+        """Stops the whole process group: SIGTERM first, so that the server
+        can shut down cleanly, then SIGKILL.
+
+        The SIGKILL is sent in all cases: when the server ignores SIGTERM, and
+        when another interrupt (a second Ctrl-C, a SIGTERM to this script)
+        cuts the polite wait short.
+        """
         try:
             self._signal_group(signal.SIGTERM)
-            try:
-                self.process.wait(STOP_TIMEOUT_SECONDS)
-            except subprocess.TimeoutExpired:
-                self._signal_group(signal.SIGKILL)
-                self.process.wait(STOP_TIMEOUT_SECONDS)
-            # A worker can outlive the process that started it; the group id
-            # stays valid while any member is alive.
-            self._signal_group(signal.SIGKILL)
+            self.process.wait(STOP_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            pass
         finally:
-            self._log.close()
+            with interrupts_deferred():
+                # A worker can outlive the process that started it, and any
+                # of them can ignore SIGTERM; the group id stays valid while
+                # any member is alive.
+                self._signal_group(signal.SIGKILL)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    self.process.wait(STOP_TIMEOUT_SECONDS)
+                SERVER_GROUPS.discard(self.process.pid)
+                self._log.close()
 
     def _signal_group(self, sig: signal.Signals) -> None:
         try:
@@ -305,7 +352,7 @@ def ensure_port_free(port: int) -> None:
 
 
 def send(scenario: Scenario, port: int) -> Response:
-    """Sends the scenario's request once and parses the JSON answer."""
+    """Sends the scenario's request once and returns the answer as received."""
     connection = http.client.HTTPConnection(HOST, port, timeout=2)
     try:
         headers = {}
@@ -313,14 +360,71 @@ def send(scenario: Scenario, port: int) -> Response:
             headers["Content-Type"] = scenario.content_type
         connection.request(scenario.method, scenario.path, scenario.body, headers)
         answer = connection.getresponse()
-        raw = answer.read()
+        body = answer.read()
+        content_type = answer.getheader("Content-Type") or ""
     finally:
         connection.close()
+    media_type = content_type.split(";", 1)[0].strip().lower()
+    return Response(answer.status, media_type, body)
+
+
+def strict_json(raw: bytes) -> object:
+    """Parses a JSON body into a value whose `==` is type-strict.
+
+    Python's `==` says `True == 1 == 1.0`, which would let an app answering
+    `true` pass for one answering `1`. Here every value is paired with its
+    JSON type, and integers are told apart from numbers written with a
+    fraction or exponent, as they are in the text. `NaN` and `Infinity` are
+    not JSON and are rejected. Object key order does not matter.
+
+    Raises `ValueError` when `raw` is not valid JSON.
+    """
+
+    def reject(constant: str) -> object:
+        raise ValueError(f"{constant} is not valid JSON")
+
+    return _typed(json.loads(raw, parse_constant=reject))
+
+
+def _typed(value: object) -> object:
+    match value:
+        # `bool` first: in Python, `True` is also an `int`.
+        case bool():
+            return ("boolean", value)
+        case int():
+            return ("integer", value)
+        case float():
+            return ("float", value)
+        case str():
+            return ("string", value)
+        case None:
+            return ("null", None)
+        case list():
+            return ("array", [_typed(item) for item in value])
+        case dict():
+            return ("object", {key: _typed(item) for key, item in value.items()})
+    raise TypeError(f"not a JSON value: {value!r}")
+
+
+def json_answer(response: Response, label: str) -> Answer:
+    """Turns a response into the `Answer` the equality check compares.
+
+    Fails when the response is not JSON: a scenario that answers HTML from
+    all three apps must not pass as "identical JSON".
+    """
+    text = response.body.decode(errors="replace")
+    if response.media_type != JSON_MEDIA_TYPE:
+        raise BenchmarkError(
+            f"{label}: answered with Content-Type {response.media_type or '(none)'!r}, "
+            f"expected {JSON_MEDIA_TYPE!r}. Body: {text[:200]}"
+        )
     try:
-        value = json.loads(raw)
-    except ValueError:
-        value = {"<not JSON>": raw.decode(errors="replace")}
-    return Response(answer.status, value)
+        value = strict_json(response.body)
+    except ValueError as error:
+        raise BenchmarkError(
+            f"{label}: the body is not valid JSON ({error}). Body: {text[:200]}"
+        ) from None
+    return Answer(response.status, response.media_type, value, text)
 
 
 class PortAllocator:
@@ -337,12 +441,32 @@ class PortAllocator:
         return port
 
 
-# --- Memory --------------------------------------------------------------
+# --- Processes -----------------------------------------------------------
+
+# Process groups of the servers started and not yet stopped. Each server is
+# the leader of its own group, so the group id is the server's pid.
+SERVER_GROUPS: set[int] = set()
 
 
-def process_tree(root: int) -> list[int]:
-    """The pids of `root` and all of its descendants, read from /proc."""
-    children: dict[int, list[int]] = {}
+@contextlib.contextmanager
+def interrupts_deferred():
+    """Holds SIGINT and SIGTERM back until the block ends.
+
+    Cleanup code runs inside it so that a further Ctrl-C cannot stop it
+    halfway and leave processes behind; a signal that arrives meanwhile is
+    delivered when the block exits. Never start a process inside it: a child
+    inherits the blocked signals.
+    """
+    held = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, held)
+
+
+def all_processes() -> dict[int, tuple[int, int]]:
+    """Every process on the machine: pid to (parent pid, process group id)."""
+    processes = {}
     for entry in os.listdir("/proc"):
         if not entry.isdigit():
             continue
@@ -351,9 +475,45 @@ def process_tree(root: int) -> list[int]:
         except OSError:
             continue
         # The command name in field 2 may contain spaces and parentheses; the
-        # fields after its closing parenthesis are fixed: state, then ppid.
-        parent = int(stat.rsplit(")", 1)[1].split()[1])
-        children.setdefault(parent, []).append(int(entry))
+        # fields after its closing parenthesis are fixed: state, parent pid,
+        # process group.
+        fields = stat.rsplit(")", 1)[1].split()
+        processes[int(entry)] = (int(fields[1]), int(fields[2]))
+    return processes
+
+
+def kill_leftover_processes() -> None:
+    """Kills every process this script started that is still running.
+
+    `Server.stop` and `run_oha` already clean up after themselves; this is
+    the last line of defense when the script ends. It also covers a process
+    that an interrupt hit between its start and the moment the script kept
+    its pid.
+    """
+    targets = set(SERVER_GROUPS)
+    me = os.getpid()
+    for pid, (parent, group) in all_processes().items():
+        if parent == me:
+            # A server leads its own group; `oha` and `cargo` share ours.
+            if group == pid:
+                targets.add(pid)
+            else:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+    for group in targets:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(group, signal.SIGKILL)
+    SERVER_GROUPS.clear()
+
+
+# --- Memory --------------------------------------------------------------
+
+
+def process_tree(root: int) -> list[int]:
+    """The pids of `root` and all of its descendants, read from /proc."""
+    children: dict[int, list[int]] = {}
+    for pid, (parent, _) in all_processes().items():
+        children.setdefault(parent, []).append(pid)
     tree, stack = [], [root]
     while stack:
         pid = stack.pop()
@@ -401,6 +561,12 @@ def oha_command(oha: str, scenario: Scenario, port: int, seconds: int, output: P
         # Without -w, requests still in flight at the deadline are counted as
         # errors ("aborted due to deadline").
         "-w",
+        # A request that gets no response in time is reported as a "timeout"
+        # error, which fails the run; without -t, `oha` would wait forever.
+        "-t",
+        f"{REQUEST_TIMEOUT_SECONDS}s",
+        "--connect-timeout",
+        f"{REQUEST_TIMEOUT_SECONDS}s",
         "--no-tui",
         "--output-format",
         "json",
@@ -420,21 +586,36 @@ def run_oha(
     server: Server, scenario: Scenario, oha: str, seconds: int, output: Path
 ) -> tuple[dict, int]:
     """Runs `oha` against the server, sampling the server's memory while it
-    runs. Returns the parsed `oha` report and the peak memory in bytes."""
+    runs. Returns the parsed `oha` report and the peak memory in bytes.
+
+    `oha` gets a deadline: the run, a connection timeout and a request
+    timeout for the requests still in flight at the end, and a grace period.
+    Past it, `oha` is killed and the run fails.
+    """
+    limit = seconds + 2 * REQUEST_TIMEOUT_SECONDS + OHA_EXIT_GRACE_SECONDS
     process = subprocess.Popen(
         oha_command(oha, scenario, server.port, seconds, output),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
     )
+    deadline = time.monotonic() + limit
     peak = 0
+    stderr = b""
     try:
         while process.poll() is None:
+            if time.monotonic() > deadline:
+                raise BenchmarkError(
+                    f"{server.label}: oha did not finish a {seconds} s run within "
+                    f"{limit} s and was stopped; the server may have stopped answering."
+                )
             peak = max(peak, tree_resident_bytes(server.process.pid))
             time.sleep(MEMORY_SAMPLE_INTERVAL_SECONDS)
     finally:
-        if process.poll() is None:
-            process.kill()
-        _, stderr = process.communicate()
+        with interrupts_deferred():
+            if process.poll() is None:
+                process.kill()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                _, stderr = process.communicate(timeout=STOP_TIMEOUT_SECONDS)
     if process.returncode != 0:
         raise BenchmarkError(
             f"{server.label}: oha failed with exit code {process.returncode}: "
@@ -468,10 +649,27 @@ def check_oha_report(report: dict, scenario: Scenario, label: str) -> None:
 # --- Runs ----------------------------------------------------------------
 
 
-def build_rust_servers() -> None:
+def build_rust_servers() -> dict[str, Path]:
+    """Builds the Rust servers and returns where cargo put each binary.
+
+    The paths come from cargo's own build messages, so they follow
+    `CARGO_TARGET_DIR` and any other cargo configuration; a binary left over
+    in another directory is never run by mistake.
+    """
     print("Building the Rust servers (release)...", flush=True)
     result = subprocess.run(
-        ["cargo", "build", "--release", "--manifest-path", str(BENCH_DIR / "Cargo.toml")],
+        [
+            "cargo",
+            "build",
+            "--release",
+            "--manifest-path",
+            str(BENCH_DIR / "Cargo.toml"),
+            # JSON messages on stdout; compiler errors still go to the
+            # terminal as usual.
+            "--message-format=json-render-diagnostics",
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
         check=False,
     )
     if result.returncode != 0:
@@ -479,16 +677,42 @@ def build_rust_servers() -> None:
             f"`cargo build --release` failed with exit code {result.returncode}; "
             "see the compiler output above."
         )
+    binaries = built_binaries(result.stdout)
+    missing = sorted(set(RUST_BINARIES.values()) - binaries.keys())
+    if missing:
+        raise BenchmarkError(f"cargo did not report building {', '.join(missing)}")
+    return binaries
 
 
-def check_equivalence(scenario: Scenario, ports: PortAllocator) -> Response:
+def built_binaries(cargo_messages: str) -> dict[str, Path]:
+    """Binary name to path, from `cargo build --message-format=json` output.
+
+    Cargo reports every artifact, also the ones that were already up to date.
+    """
+    binaries = {}
+    for line in cargo_messages.splitlines():
+        try:
+            message = json.loads(line)
+        except ValueError:
+            continue
+        if message.get("reason") == "compiler-artifact" and message.get("executable"):
+            binaries[message["target"]["name"]] = Path(message["executable"])
+    return binaries
+
+
+def check_equivalence(
+    scenario: Scenario, ports: PortAllocator, binaries: dict[str, Path]
+) -> Answer:
     """Starts each app once and fails unless all answer the scenario with the
-    same status and the same JSON value. Returns that common answer."""
-    answers: dict[str, Response] = {}
+    same status, media type and JSON value. Returns that common answer."""
+    answers: dict[str, Answer] = {}
     for app in APPS:
         label = f"{scenario.name}-check-{app.name}"
-        with Server(app, 1, ports.take(), label) as server:
-            _, answers[app.name] = server.wait_until_ready(scenario)
+        port = ports.take()
+        command, cwd = app.command(port, 1, binaries)
+        with Server(label, port, command, cwd) as server:
+            _, response = server.wait_until_ready(scenario)
+            answers[app.name] = json_answer(response, label)
     reference = answers[BASELINE_APP]
     if reference.status != scenario.expected_status:
         raise BenchmarkError(
@@ -497,10 +721,7 @@ def check_equivalence(scenario: Scenario, ports: PortAllocator) -> Response:
         )
     mismatches = [name for name, answer in answers.items() if answer != reference]
     if mismatches:
-        lines = "\n".join(
-            f"    {name}: status {answer.status}, body {json.dumps(answer.json)}"
-            for name, answer in answers.items()
-        )
+        lines = "\n".join(f"    {name}: {answer.describe()}" for name, answer in answers.items())
         raise BenchmarkError(
             f"scenario {scenario.name}: the apps do not answer identically "
             f"({', '.join(mismatches)} differ from {BASELINE_APP}):\n{lines}"
@@ -510,16 +731,23 @@ def check_equivalence(scenario: Scenario, ports: PortAllocator) -> Response:
 
 
 def measure(
-    app: App, scenario: Scenario, mode: Mode, reference: Response, oha: str, ports: PortAllocator
+    app: App,
+    scenario: Scenario,
+    mode: Mode,
+    reference: Answer,
+    oha: str,
+    ports: PortAllocator,
+    binaries: dict[str, Path],
 ) -> Measurement:
     label = f"{scenario.name}-{mode.name}-{app.name}"
-    with Server(app, mode.parallelism, ports.take(), label) as server:
-        startup_ms, first = server.wait_until_ready(scenario)
+    port = ports.take()
+    command, cwd = app.command(port, mode.parallelism, binaries)
+    with Server(label, port, command, cwd) as server:
+        startup_ms, response = server.wait_until_ready(scenario)
+        first = json_answer(response, label)
         if first != reference:
             raise BenchmarkError(
-                f"{label}: answered status {first.status}, body "
-                f"{json.dumps(first.json)}; expected status {reference.status}, "
-                f"body {json.dumps(reference.json)}"
+                f"{label}: answered {first.describe()}; expected {reference.describe()}"
             )
         warmup_output = RESULTS_DIR / f"{label}-warmup.json"
         run_oha(server, scenario, oha, WARMUP_SECONDS, warmup_output)
@@ -592,9 +820,8 @@ def environment_tables(oha: str) -> str:
     commit = command_output(["git", "-C", str(REPO_ROOT), "rev-parse", "--short", "HEAD"])
     # The report itself is left out: it is this script's output, so a re-run
     # before committing it does not make the code under test "dirty".
-    report = str(REPORT_PATH.relative_to(REPO_ROOT))
     dirty = command_output(
-        ["git", "-C", str(REPO_ROOT), "status", "--porcelain", "--", ".", f":!{report}"]
+        ["git", "-C", str(REPO_ROOT), "status", "--porcelain", "--", ".", f":!{DEFAULT_REPORT}"]
     )
     if dirty and dirty != "unknown":
         commit += " (with uncommitted changes)"
@@ -686,18 +913,22 @@ def write_report(oha: str, results: dict[tuple[str, str], dict[str, Measurement]
 def run() -> None:
     oha = find_oha()
     RESULTS_DIR.mkdir(exist_ok=True)
-    build_rust_servers()
+    binaries = build_rust_servers()
     ports = PortAllocator(FIRST_PORT)
-    references = {scenario.name: check_equivalence(scenario, ports) for scenario in SCENARIOS}
+    references = {
+        scenario.name: check_equivalence(scenario, ports, binaries) for scenario in SCENARIOS
+    }
     results: dict[tuple[str, str], dict[str, Measurement]] = {}
     for scenario in SCENARIOS:
         for mode in MODES:
             results[(scenario.name, mode.name)] = {
-                app.name: measure(app, scenario, mode, references[scenario.name], oha, ports)
+                app.name: measure(
+                    app, scenario, mode, references[scenario.name], oha, ports, binaries
+                )
                 for app in APPS
             }
     write_report(oha, results)
-    print(f"Wrote {REPORT_PATH.relative_to(REPO_ROOT)}", flush=True)
+    print(f"Wrote {REPORT_PATH}", flush=True)
 
 
 def _stop_on_sigterm(signum: int, frame: object) -> None:
@@ -712,13 +943,16 @@ def main() -> int:
         run()
     except BenchmarkError as error:
         print(
-            f"\nerror: {error}\nThe run was stopped; docs/benchmarks.md was not changed.",
+            f"\nerror: {error}\nThe run was stopped; {REPORT_PATH} was not changed.",
             file=sys.stderr,
         )
         return 1
     except KeyboardInterrupt:
-        print("\ninterrupted; docs/benchmarks.md was not changed.", file=sys.stderr)
+        print(f"\ninterrupted; {REPORT_PATH} was not changed.", file=sys.stderr)
         return 130
+    finally:
+        with interrupts_deferred():
+            kill_leftover_processes()
     return 0
 
 
