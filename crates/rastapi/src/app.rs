@@ -1,15 +1,32 @@
 //! The application type: where routes are registered and served.
 
 use axum::Router;
+use axum::body::Bytes;
 use axum::handler::Handler;
+use axum::http::{HeaderValue, header};
 use axum::routing::{self, MethodRouter};
 use tokio::net::{TcpListener, ToSocketAddrs};
+
+use crate::error::{BuildError, RouteError, ServeError};
+use crate::openapi::{self, OPENAPI_PATH};
+use crate::path_template::PathTemplate;
+use crate::registry::{Method, RegistryError, RouteRegistry};
 
 /// A RastApi application: a set of routes that can be served over HTTP.
 ///
 /// Build one with [`RastApi::new`], add routes with the method named after the
 /// HTTP method ([`get`](RastApi::get), [`post`](RastApi::post), ...), then
 /// start it with [`serve`](RastApi::serve).
+///
+/// The app also serves its OpenAPI document at `/openapi.json`.
+///
+/// # Invalid routes
+///
+/// The route methods never panic and never fail. A route whose path is
+/// invalid, or that clashes with a route registered before it, is left out and
+/// its [`RouteError`] is recorded. [`into_router`](RastApi::into_router) and
+/// [`serve`](RastApi::serve) then report every recorded error at once, so one
+/// run shows all the mistakes. See [`PathTemplate`] for the path grammar.
 ///
 /// # Examples
 ///
@@ -20,14 +37,32 @@ use tokio::net::{TcpListener, ToSocketAddrs};
 ///     .get("/", || async { "Hello World" })
 ///     .post("/items", || async { "created" });
 /// ```
-#[derive(Debug, Default)]
+#[derive(Debug)]
 #[must_use = "an app does nothing until it is served or turned into a router"]
 pub struct RastApi {
+    /// Holds only the routes the registry accepted, so `axum` never sees a
+    /// route it would panic on.
     router: Router,
+    registry: RouteRegistry,
+    errors: Vec<RouteError>,
+    title: String,
+    version: String,
+}
+
+impl Default for RastApi {
+    fn default() -> Self {
+        Self {
+            router: Router::new(),
+            registry: RouteRegistry::new(),
+            errors: Vec::new(),
+            title: "RastApi".to_owned(),
+            version: "0.1.0".to_owned(),
+        }
+    }
 }
 
 impl RastApi {
-    /// Creates an app with no routes.
+    /// Creates an app with no routes, titled `RastApi`, version `0.1.0`.
     ///
     /// # Examples
     ///
@@ -40,31 +75,46 @@ impl RastApi {
         Self::default()
     }
 
+    /// Sets the title shown in the OpenAPI document. The default is
+    /// `RastApi`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::RastApi;
+    ///
+    /// let app = RastApi::new().title("Items API");
+    /// ```
+    pub fn title(mut self, title: &str) -> Self {
+        title.clone_into(&mut self.title);
+        self
+    }
+
+    /// Sets the API version shown in the OpenAPI document. The default is
+    /// `0.1.0`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::RastApi;
+    ///
+    /// let app = RastApi::new().version("2.1.0");
+    /// ```
+    pub fn version(mut self, version: &str) -> Self {
+        version.clone_into(&mut self.version);
+        self
+    }
+
     /// Registers a handler for `GET` requests to `path`.
     ///
     /// A path parameter is a whole segment written in braces, as in FastAPI:
-    /// `/items/{id}`.
+    /// `/items/{id}`. See [`PathTemplate`] for the full grammar.
     ///
     /// The route also answers `HEAD` requests: the handler runs and the
     /// response is sent without its body.
     ///
-    /// # Panics
-    ///
-    /// Panics if `axum` rejects the route. That happens when:
-    ///
-    /// - `path` does not start with `/`;
-    /// - this method is already registered for `path`;
-    /// - `path` has the same shape as a registered path but names a parameter
-    ///   differently (`/items/{id}` and `/items/{item_id}`);
-    /// - a segment holds more than a single parameter (`/items/{a}-{b}`);
-    /// - a segment starts with `:` or `*`.
-    ///
-    /// All of these are mistakes in the program, caught when the app is built,
-    /// before it serves any request.
-    ///
-    /// A path is matched literally against the request path, so a `?` or `#`
-    /// in it never matches, and FastAPI's converters (`{name:path}`) are not
-    /// supported: the text between the braces is taken whole as the name.
+    /// An invalid or clashing route is recorded as an error instead of being
+    /// registered; see [Invalid routes](RastApi#invalid-routes).
     ///
     /// # Examples
     ///
@@ -82,14 +132,12 @@ impl RastApi {
         H: Handler<T, ()>,
         T: 'static,
     {
-        self.route(path, routing::get(handler))
+        self.route(Method::Get, path, routing::get(handler))
     }
 
     /// Registers a handler for `POST` requests to `path`.
     ///
-    /// # Panics
-    ///
-    /// Same conditions as [`get`](RastApi::get).
+    /// Same path rules as [`get`](RastApi::get).
     ///
     /// # Examples
     ///
@@ -103,14 +151,12 @@ impl RastApi {
         H: Handler<T, ()>,
         T: 'static,
     {
-        self.route(path, routing::post(handler))
+        self.route(Method::Post, path, routing::post(handler))
     }
 
     /// Registers a handler for `PUT` requests to `path`.
     ///
-    /// # Panics
-    ///
-    /// Same conditions as [`get`](RastApi::get).
+    /// Same path rules as [`get`](RastApi::get).
     ///
     /// # Examples
     ///
@@ -124,14 +170,12 @@ impl RastApi {
         H: Handler<T, ()>,
         T: 'static,
     {
-        self.route(path, routing::put(handler))
+        self.route(Method::Put, path, routing::put(handler))
     }
 
     /// Registers a handler for `PATCH` requests to `path`.
     ///
-    /// # Panics
-    ///
-    /// Same conditions as [`get`](RastApi::get).
+    /// Same path rules as [`get`](RastApi::get).
     ///
     /// # Examples
     ///
@@ -145,14 +189,12 @@ impl RastApi {
         H: Handler<T, ()>,
         T: 'static,
     {
-        self.route(path, routing::patch(handler))
+        self.route(Method::Patch, path, routing::patch(handler))
     }
 
     /// Registers a handler for `DELETE` requests to `path`.
     ///
-    /// # Panics
-    ///
-    /// Same conditions as [`get`](RastApi::get).
+    /// Same path rules as [`get`](RastApi::get).
     ///
     /// # Examples
     ///
@@ -166,13 +208,22 @@ impl RastApi {
         H: Handler<T, ()>,
         T: 'static,
     {
-        self.route(path, routing::delete(handler))
+        self.route(Method::Delete, path, routing::delete(handler))
     }
 
-    /// Converts the app into the `axum` router it is built on.
+    /// Converts the app into the `axum` router it is built on, with
+    /// `/openapi.json` added.
+    ///
+    /// The OpenAPI document is built and serialized here, once; every request
+    /// to `/openapi.json` gets the same cached bytes.
     ///
     /// Use it to send requests to the app in tests without opening a socket,
     /// or to mount the app inside a larger `axum` application.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`BuildError`] holding every [`RouteError`] recorded while
+    /// routes were registered.
     ///
     /// # Examples
     ///
@@ -181,39 +232,99 @@ impl RastApi {
     ///
     /// let router: axum::Router = RastApi::new()
     ///     .get("/", || async { "Hello World" })
-    ///     .into_router();
+    ///     .into_router()?;
+    /// # Ok::<(), rastapi::BuildError>(())
     /// ```
-    pub fn into_router(self) -> Router {
-        self.router
+    pub fn into_router(self) -> Result<Router, BuildError> {
+        if !self.errors.is_empty() {
+            return Err(BuildError::new(self.errors));
+        }
+        let document = openapi::document(&self.title, &self.version, &self.registry);
+        let body = Bytes::from(document.to_string());
+        let serve_document = move || {
+            let body = body.clone();
+            async move {
+                (
+                    [(
+                        header::CONTENT_TYPE,
+                        HeaderValue::from_static("application/json"),
+                    )],
+                    body,
+                )
+            }
+        };
+        Ok(self
+            .router
+            .route(OPENAPI_PATH, routing::get(serve_document)))
     }
 
     /// Listens on `addr` and serves requests until the process stops.
     ///
     /// # Errors
     ///
-    /// Returns an error if `addr` cannot be bound (for example, when the port
-    /// is already in use) or if the server stops because of an I/O failure.
+    /// - [`ServeError::Build`] if the app has invalid routes. This is checked
+    ///   first, so nothing is bound.
+    /// - [`ServeError::Io`] if `addr` cannot be bound (for example, when the
+    ///   port is already in use) or if the server stops because of an I/O
+    ///   failure.
     ///
     /// # Examples
     ///
     /// ```no_run
-    /// use rastapi::RastApi;
+    /// use rastapi::{RastApi, ServeError};
     ///
     /// #[tokio::main]
-    /// async fn main() -> std::io::Result<()> {
+    /// async fn main() -> Result<(), ServeError> {
     ///     RastApi::new()
     ///         .get("/", || async { "Hello World" })
     ///         .serve("127.0.0.1:8000")
     ///         .await
     /// }
     /// ```
-    pub async fn serve(self, addr: impl ToSocketAddrs) -> std::io::Result<()> {
+    pub async fn serve(self, addr: impl ToSocketAddrs) -> Result<(), ServeError> {
+        let router = self.into_router()?;
         let listener = TcpListener::bind(addr).await?;
-        axum::serve(listener, self.router).await
+        axum::serve(listener, router).await?;
+        Ok(())
     }
 
-    fn route(mut self, path: &str, method_router: MethodRouter) -> Self {
-        self.router = self.router.route(path, method_router);
+    /// Forwards the route to `axum` if RastApi accepts it, otherwise records
+    /// why not.
+    fn route(mut self, method: Method, path: &str, method_router: MethodRouter) -> Self {
+        match self.accept(method, path) {
+            Ok(()) => self.router = self.router.route(path, method_router),
+            Err(error) => self.errors.push(error),
+        }
         self
+    }
+
+    /// Parses `path` and adds it to the registry, or says why it cannot be.
+    fn accept(&mut self, method: Method, path: &str) -> Result<(), RouteError> {
+        let template = PathTemplate::parse(path).map_err(|error| RouteError::InvalidPath {
+            method,
+            path: path.to_owned(),
+            error,
+        })?;
+        if path == OPENAPI_PATH {
+            return Err(RouteError::ReservedPath {
+                method,
+                path: path.to_owned(),
+            });
+        }
+        self.registry
+            .register(method, template)
+            .map_err(|error| match error {
+                RegistryError::DuplicateRoute { .. } => RouteError::DuplicateRoute {
+                    method,
+                    path: path.to_owned(),
+                },
+                RegistryError::ConflictingParamNames { existing, .. } => {
+                    RouteError::ConflictingParamNames {
+                        method,
+                        path: path.to_owned(),
+                        existing,
+                    }
+                }
+            })
     }
 }

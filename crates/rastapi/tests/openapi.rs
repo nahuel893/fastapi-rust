@@ -1,0 +1,194 @@
+//! The `/openapi.json` document, through the public API.
+
+// The helpers below are not `#[test]` functions, so clippy's test exemption
+// does not reach them. A failed `unwrap` there is a failed test.
+#![allow(clippy::unwrap_used)]
+
+use axum::body::Body;
+use axum::http::{HeaderMap, Request, StatusCode, header};
+use http_body_util::BodyExt;
+use rastapi::{Method, RastApi, RouteError};
+use tower::ServiceExt;
+
+/// Sends one request to the app in-process and returns what came back.
+async fn send(app: RastApi, method: &str, path: &str) -> (StatusCode, HeaderMap, String) {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .body(Body::empty())
+        .unwrap();
+    let response = app.into_router().unwrap().oneshot(request).await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, headers, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+/// Fetches `/openapi.json`, checks the status and headers, returns the body.
+async fn document(app: RastApi) -> String {
+    let (status, headers, body) = send(app, "GET", "/openapi.json").await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+    assert_eq!(headers[header::CONTENT_LENGTH], body.len().to_string());
+    assert_eq!(headers.len(), 2, "{headers:?}");
+    body
+}
+
+const OK: &str = r#"{"responses":{"200":{"description":"Successful Response"}}}"#;
+
+#[tokio::test]
+async fn an_empty_app_has_no_paths() {
+    let body = document(RastApi::new()).await;
+
+    assert_eq!(
+        body,
+        r#"{"openapi":"3.1.0","info":{"title":"RastApi","version":"0.1.0"},"paths":{}}"#
+    );
+}
+
+#[tokio::test]
+async fn one_route_is_one_path_with_one_operation() {
+    let app = RastApi::new().get("/items/{id}", || async { "item" });
+
+    let body = document(app).await;
+
+    assert_eq!(
+        body,
+        format!(
+            r#"{{"openapi":"3.1.0","info":{{"title":"RastApi","version":"0.1.0"}},"paths":{{"/items/{{id}}":{{"get":{OK}}}}}}}"#
+        )
+    );
+}
+
+#[tokio::test]
+async fn paths_are_sorted_and_operations_follow_method_order() {
+    let app = RastApi::new()
+        .patch("/items/{id}", || async { "updated" })
+        .post("/items", || async { "created" })
+        .get("/items/{id}", || async { "read" })
+        .delete("/items/{id}", || async { "deleted" })
+        .put("/items/{id}", || async { "replaced" })
+        .get("/", || async { "root" });
+
+    let body = document(app).await;
+
+    assert_eq!(
+        body,
+        format!(
+            concat!(
+                r#"{{"openapi":"3.1.0","info":{{"title":"RastApi","version":"0.1.0"}},"paths":{{"#,
+                r#""/":{{"get":{OK}}},"#,
+                r#""/items":{{"post":{OK}}},"#,
+                r#""/items/{{id}}":{{"get":{OK},"put":{OK},"delete":{OK},"patch":{OK}}}"#,
+                r#"}}}}"#
+            ),
+            OK = OK
+        )
+    );
+}
+
+#[tokio::test]
+async fn registration_order_does_not_change_the_document() {
+    let forward = RastApi::new()
+        .get("/b", || async { "b" })
+        .post("/a/{id}", || async { "a" })
+        .get("/a/{id}", || async { "a" })
+        .delete("/a", || async { "a" });
+    let backward = RastApi::new()
+        .delete("/a", || async { "a" })
+        .get("/a/{id}", || async { "a" })
+        .post("/a/{id}", || async { "a" })
+        .get("/b", || async { "b" });
+
+    let forward = document(forward).await;
+    let backward = document(backward).await;
+
+    assert_eq!(forward, backward);
+    assert_eq!(
+        forward,
+        format!(
+            concat!(
+                r#"{{"openapi":"3.1.0","info":{{"title":"RastApi","version":"0.1.0"}},"paths":{{"#,
+                r#""/a":{{"delete":{OK}}},"#,
+                r#""/a/{{id}}":{{"get":{OK},"post":{OK}}},"#,
+                r#""/b":{{"get":{OK}}}"#,
+                r#"}}}}"#
+            ),
+            OK = OK
+        )
+    );
+}
+
+#[tokio::test]
+async fn title_and_version_are_set_by_the_app() {
+    let app = RastApi::new().title("Items API").version("2.1.0");
+
+    let body = document(app).await;
+
+    assert_eq!(
+        body,
+        r#"{"openapi":"3.1.0","info":{"title":"Items API","version":"2.1.0"},"paths":{}}"#
+    );
+}
+
+#[tokio::test]
+async fn title_and_version_are_escaped_as_json() {
+    let app = RastApi::new().title("The \"best\" API").version("1.0");
+
+    let body = document(app).await;
+
+    assert_eq!(
+        body,
+        r#"{"openapi":"3.1.0","info":{"title":"The \"best\" API","version":"1.0"},"paths":{}}"#
+    );
+}
+
+#[test]
+fn the_openapi_path_is_reserved_for_every_method() {
+    let app = RastApi::new()
+        .get("/openapi.json", || async { "mine" })
+        .post("/openapi.json", || async { "mine" });
+
+    let error = app.into_router().unwrap_err();
+
+    assert_eq!(
+        error.errors(),
+        [
+            RouteError::ReservedPath {
+                method: Method::Get,
+                path: "/openapi.json".to_owned(),
+            },
+            RouteError::ReservedPath {
+                method: Method::Post,
+                path: "/openapi.json".to_owned(),
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_document_only_answers_get_and_head() {
+    let (status, headers, body) = send(RastApi::new(), "POST", "/openapi.json").await;
+
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(headers[header::ALLOW], "GET,HEAD");
+    assert_eq!(body, "");
+}
+
+#[tokio::test]
+async fn a_parameter_route_at_the_root_does_not_capture_the_document() {
+    let app = || RastApi::new().get("/{name}", || async { "user route" });
+
+    let body = document(app()).await;
+    let (status, _, other) = send(app(), "GET", "/other.json").await;
+
+    assert_eq!(
+        body,
+        format!(
+            r#"{{"openapi":"3.1.0","info":{{"title":"RastApi","version":"0.1.0"}},"paths":{{"/{{name}}":{{"get":{OK}}}}}}}"#
+        )
+    );
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(other, "user route");
+}
