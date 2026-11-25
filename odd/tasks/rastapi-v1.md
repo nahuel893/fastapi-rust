@@ -26,7 +26,7 @@ Acceptance criteria and checks for each step are in the design document (roadmap
 | ID | Step | Specs | Route | Status | Commit |
 |----|------|-------|-------|--------|--------|
 | T0 | 0 Skeleton | S4, S6, S9 | inline | done | 4d8ad85 |
-| T1 | 1 App and routes | S1, S2, S8, S9, S12 | inline | pending | |
+| T1 | 1 App and routes | S1, S2, S8, S9, S12 | inline | done | 6fcc4c4, 86dc7fe |
 | T1b | 1b Benchmark harness | S11 | inline | pending | |
 | T2 | 2 Minimal `/openapi.json` (C1, C2) | S3, S7, S8 | inline | pending | |
 | T3 | 3 `Schema` trait | S3, S8 | inline | pending | |
@@ -51,3 +51,5 @@ Every task from T1 on closes with adversarial verification (S12), its guide chap
 - L4 (2026-11-25): forecast is far above 400 changed lines in total; delivery is one pull request per step, as requested in S4.
 - L5 (2026-11-25): T0 done in 4d8ad85 on `feat/00-skeleton`. Gates observed passing: fmt, clippy -D warnings, test (0 tests), doc -D warnings. No red test: the step adds no behavior. Adversarial verification not run: nothing to attack yet; it starts at T1. Pull request pending: no GitHub repository yet.
 - L6 (2026-11-25, user): "desactiva la review de gentle-ai. Creo que ya te explique como seran las revisiones automaticas Gemini Neon y Opus 5.5. EN high ambos." Gentle AI review disabled for this clone. The one review already granted for T0 (risk lens) had returned `approved`; its acknowledgement was not run. Reviews are the adversarial verification of S12 only: Gemini 4 Neon high, fallback Opus 5.5 high.
+- L7 (2026-11-25, user): "Si hacelo y de momento privado. Arranca". Private GitHub repository created; PR #1 opened for T0. A local tooling file (`.atl/skill-registry.md`) had been committed by mistake in b13555b; it was untracked and ignored in a follow-up commit, but remains in that commit's history.
+- L8 (2026-11-25): T1 done on `feat/01-app-routes`. RED observed (unresolved imports `rastapi::Json`, `rastapi::RastApi`), then GREEN. Adversarial verification by Gemini 4 Neon (high): 3 blockers, 3 advisories, all confirmed and corrected in 86dc7fe; recheck limited to the blockers returned "resolved" for all three. The tests added in the correction pin behavior that already existed, so they had no RED. Gates observed passing: fmt, clippy -D warnings, test (11 integration + 10 doc tests), doc. Path-template cases found by the verifier are recorded as inputs for the step 2 plan. Decision by the assistant: keep `HEAD` answered on `get` routes (HTTP recommends it; FastAPI answers 405), documented as a known difference.
