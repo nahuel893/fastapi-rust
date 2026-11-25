@@ -203,7 +203,7 @@ about the models:
 | `parse_params_nodup` | A parsed template never has two parameters with the same name. |
 | `register_unique` | After any sequence of `register` calls on an empty registry, successful or not, no two of its routes have the same method and shape. |
 | `register_error_unchanged` | A `register` call that returns an error, whichever error it is, leaves the registry as it was. |
-| `routes_order_independent` | If a list of routes whose templates came from `parse` registers without any error, every reordering of it also registers without any error and gives the same sorted listing. |
+| `routes_order_independent` | If a list of routes whose templates came from `parse` registers without any error, every reordering of it also registers without any error and gives the same listing. That the listing is in sorted order is checked by tests, not proven. |
 
 A supporting lemma, `parse_wellFormed`, is also proven: every template
 `parse` returns is well formed. Together with `parse_print`, it says that

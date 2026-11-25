@@ -406,7 +406,8 @@ theorem register_error_unchanged {reg : List Route} {r : Route} {err : RegistryE
   · next hc => simp [hc] at h
 
 /-- If registering a list of parsed routes one by one never fails, registering
-any permutation of it never fails either and yields the same sorted listing.
+any permutation of it never fails either and yields the same listing. (That the
+listing is sorted is not proven here; the Rust tests check it.)
 "Parsed" is what Rust's `PathTemplate` type guarantees: `parse` is its only
 constructor. -/
 theorem routes_order_independent {l l' reg : List Route}
