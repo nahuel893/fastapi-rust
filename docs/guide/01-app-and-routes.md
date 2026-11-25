@@ -96,24 +96,28 @@ method router; the second call does not replace the first.
 |------|---------|---------------|
 | `/items/` requested, `/items` registered | Redirects (307) to `/items` | 404 |
 | `HEAD` on a `get` route | 405 | 200 without body, as HTTP recommends |
-| Same method and path registered twice | The first one wins silently | Panics when the app is built |
-| Path without a leading `/` | Fails when the app is built | Panics when the app is built |
-| `/items/{id}` and `/items/{item_id}` on different methods | Allowed | Panics when the app is built |
-| Two parameters in one segment: `/items/{a}-{b}` | Allowed | Panics when the app is built |
-| A segment starting with `:` or `*` | Allowed | Panics when the app is built |
-| Converter: `/files/{file_path:path}` | Matches the rest of the path | Accepted, but matches one segment only |
-| `?` or `#` inside a route path | Accepted, never matches | Accepted, never matches |
+| Same method and path registered twice | The first one wins silently | `RouteError::DuplicateRoute` |
+| Path without a leading `/` | Fails when the app is built | `RouteError::InvalidPath` (`MissingLeadingSlash`) |
+| `/items/{id}` and `/items/{item_id}` on different methods | Allowed | `RouteError::ConflictingParamNames` |
+| Two parameters in one segment: `/items/{a}-{b}` | Allowed | `RouteError::InvalidPath` (`MixedSegment`) |
+| A segment starting with `:` or `*` | Allowed | `RouteError::InvalidPath` (`ReservedPrefix`) |
+| Converter: `/files/{file_path:path}` | Matches the rest of the path | `RouteError::InvalidPath` (`InvalidParamName`) |
+| `?` or `#` inside a route path | Accepted, never matches | `RouteError::InvalidPath` (`ForbiddenChar`) |
+| `%`, a space or non-ASCII text in a route path | Matches the percent-decoded request path | `RouteError::InvalidPath` (`ForbiddenChar`) |
+| A user route at `/openapi.json` | Never reached: the document's route comes first | `RouteError::ReservedPath` |
 
-The panics happen at startup, never while serving a request, and they come
-from `axum`, which RastApi does not check before forwarding. Step 2 puts
-RastApi's own path template parser and route registry in front of it (the
-first two algorithms proven in Lean), so that every case in this table is
-either supported or rejected with a typed error that says what is wrong.
+In step 1 the cases from "registered twice" down to "`?` or `#`" either made
+`axum` panic or registered a route that could never match. Step 2 put
+RastApi's own path template parser and route registry in front of `axum` (the
+first two algorithms proven in Lean), so each of them is now a typed error.
+The route methods record these errors and keep chaining; `into_router` and
+`serve` report all of them at once. See [step 2](02-openapi.md).
 
 ## Testing without a network
 
 The routing tests never open a socket. `into_router()` returns the `axum`
-router, and a router is a function from request to response, so a test builds
+router (or the route errors, since step 2), and a router is a function from
+request to response, so a test builds
 a request, calls the router once and inspects the response. This is the same
 idea as FastAPI's `TestClient`, and it keeps the tests fast and free of port
 clashes.

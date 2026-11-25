@@ -8,13 +8,15 @@ types.
 
 ## Status
 
-Pre-release. The app registers routes and serves them; typed parameters,
-validation and OpenAPI are the next steps of the roadmap.
+Pre-release. The app checks and registers routes, serves them, and publishes
+an OpenAPI 3.1 document listing them at `/openapi.json`. A malformed or
+clashing route is a typed error reported when the app is built, never a panic.
+Typed parameters and validation are the next steps of the roadmap.
 
 ## Quick start
 
 ```rust
-use rastapi::{Json, RastApi};
+use rastapi::{Json, RastApi, ServeError};
 use serde_json::{Value, json};
 
 async fn root() -> Json<Value> {
@@ -22,7 +24,7 @@ async fn root() -> Json<Value> {
 }
 
 #[tokio::main]
-async fn main() -> std::io::Result<()> {
+async fn main() -> Result<(), ServeError> {
     RastApi::new().get("/", root).serve("127.0.0.1:8000").await
 }
 ```
@@ -31,6 +33,8 @@ async fn main() -> std::io::Result<()> {
 cargo run -p rastapi --example hello
 curl http://127.0.0.1:8000/
 # {"message":"Hello World"}
+curl http://127.0.0.1:8000/openapi.json
+# {"openapi":"3.1.0","info":{"title":"RastApi","version":"0.1.0"},"paths":{"/":{"get":{"responses":{"200":{"description":"Successful Response"}}}}}}
 ```
 
 ## Documentation
@@ -38,6 +42,9 @@ curl http://127.0.0.1:8000/
 - [Design and roadmap](docs/superpowers/specs/2026-11-25-rastapi-v1-design.md)
 - [Guide](docs/guide/): one chapter per roadmap step, explaining what was built
   and the concept behind it.
+- [Proofs](proofs/): Lean 4 models of the critical algorithms and their
+  theorems. See [step 2 of the guide](docs/guide/02-openapi.md) for what they
+  guarantee.
 
 ## Development
 
@@ -48,4 +55,12 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+```
+
+The proofs need [Lean 4](https://lean-lang.org/) through `elan`; the
+toolchain is pinned in `proofs/lean-toolchain`. They must build with no
+`sorry`:
+
+```bash
+cd proofs && lake build
 ```
