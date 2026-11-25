@@ -25,7 +25,7 @@ Acceptance criteria and checks for each step are in the design document (roadmap
 
 | ID | Step | Specs | Route | Status | Commit |
 |----|------|-------|-------|--------|--------|
-| T0 | 0 Skeleton | S4, S6, S9 | inline | pending | |
+| T0 | 0 Skeleton | S4, S6, S9 | inline | done | 4d8ad85 |
 | T1 | 1 App and routes | S1, S2, S8, S9, S12 | inline | pending | |
 | T1b | 1b Benchmark harness | S11 | inline | pending | |
 | T2 | 2 Minimal `/openapi.json` (C1, C2) | S3, S7, S8 | inline | pending | |
@@ -49,3 +49,4 @@ Every task from T1 on closes with adversarial verification (S12), its guide chap
 - L2 (2026-11-25): design approved ("Aprobado."), critical algorithm list approved ("Okey la lista. Arranca.").
 - L3 (2026-11-25): environment: Rust 1.99, git, gh, python 3.14, uv, agy 1.5.15 present; Lean, FastAPI and a load generator are not installed. Directory was not a git repository; initialized locally. No GitHub repository yet.
 - L4 (2026-11-25): forecast is far above 400 changed lines in total; delivery is one pull request per step, as requested in S4.
+- L5 (2026-11-25): T0 done in 4d8ad85 on `feat/00-skeleton`. Gates observed passing: fmt, clippy -D warnings, test (0 tests), doc -D warnings. No red test: the step adds no behavior. Adversarial verification not run: nothing to attack yet; it starts at T1. Pull request pending: no GitHub repository yet.
