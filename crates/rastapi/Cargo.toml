@@ -1,0 +1,9 @@
+[package]
+name = "rastapi"
+description = "A FastAPI-like web framework for Rust, built on axum."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true

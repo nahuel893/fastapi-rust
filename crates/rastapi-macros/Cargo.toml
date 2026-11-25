@@ -1,0 +1,12 @@
+[package]
+name = "rastapi-macros"
+description = "Procedural macros for RastApi."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+proc-macro = true
+
+[lints]
+workspace = true
