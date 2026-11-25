@@ -22,6 +22,8 @@
 //! ```
 
 mod app;
+mod schema;
 
 pub use app::RastApi;
 pub use axum::Json;
+pub use schema::{JsonSchema, Schema};
