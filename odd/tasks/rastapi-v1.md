@@ -1,0 +1,51 @@
+# rastapi-v1
+
+Objective: RastApi v1, a FastAPI-like web framework for Rust built on `axum`.
+Branches: one per roadmap step (`feat/NN-name`). Delivery: `feature-branch-chain` of small pull requests, one per step. Test runner: `cargo test --workspace`.
+Design: `docs/superpowers/specs/2026-11-25-rastapi-v1-design.md`. Plans: `docs/superpowers/plans/`.
+
+## Specs
+
+- S1. "la idea es tener un fastapi en rust", built on `axum` ("Opcion 2"), and "todo lo que esconde FastApi estaria bueno aprenderlo. Y tambien lo superficial que ofrece".
+- S2. API shape: "Si me gustaria C. Primero B y despues agregamos A, para los decoradores."
+- S3. Scope of v1: FastAPI points 1 to 7 plus 9 ("Perfecto me gusta el corte").
+- S4. "arma un path que sea atomico, asi vas trabajando punto por punto. En PR's chicas."
+- S5. "un arbol de dependencias de cada feature. Asi tenemos cual depende de cada una. Y cual se puede hacer en paralelo. Ideal para delegar a subagentes (Opus 5.5)"
+- S6. "importante que el codigo sea limpio, escalable y optimizado."
+- S7. "Usar Lean para demostrar algoritmos criticos. IMPORTANTE. Tambien tener un listado de algoritmos criticos."
+- S8. "Usar TDD."
+- S9. "Generar documentacion."
+- S10. "Esta disponible antigravity cli (agy --dangerously-skip-permisions) para que le deleges trabajo a gemini Neon, en high."
+- S11. "tener medidas de rendimiento en comparacion a FastAPI."
+- S12. "gemini Neon estaria genial como agente verificador. Es decir, antes de cerrar una feature. este modelo intenta romperla o buscarle un bug. Cuando sea acabe la cuota de gemini Neon, usas opus 5.5 nomas"
+
+Acceptance criteria and checks for each step are in the design document (roadmap, engineering standards, critical algorithms C1-C7, benchmarks, adversarial verification).
+
+## Tasks
+
+| ID | Step | Specs | Route | Status | Commit |
+|----|------|-------|-------|--------|--------|
+| T0 | 0 Skeleton | S4, S6, S9 | inline | pending | |
+| T1 | 1 App and routes | S1, S2, S8, S9, S12 | inline | pending | |
+| T1b | 1b Benchmark harness | S11 | inline | pending | |
+| T2 | 2 Minimal `/openapi.json` (C1, C2) | S3, S7, S8 | inline | pending | |
+| T3 | 3 `Schema` trait | S3, S8 | inline | pending | |
+| T4 | 4 Path parameters (C6) | S3, S7, S8 | inline | pending | |
+| T5 | 5 Query parameters | S3, S8 | to decide at wave 5 | pending | |
+| T6 | 6 JSON body (C3) | S3, S7, S8 | to decide at wave 5 | pending | |
+| T7 | 7 `#[derive(Schema)]` (C3) | S3, S7, S8 | inline | pending | |
+| T8 | 8 Validation (C4, C5, C6) | S3, S7, S8 | inline | pending | |
+| T9 | 9 Responses | S3, S8 | to decide at wave 5 | pending | |
+| T10 | 10 Errors | S3, S8 | inline | pending | |
+| T11 | 11 Headers and cookies (C7) | S3, S7, S8 | to decide at wave 5 | pending | |
+| T12 | 12 `/docs` | S3, S8 | inline | pending | |
+| T13 | 13 Route macros | S2, S8 | inline | pending | |
+
+Every task from T1 on closes with adversarial verification (S12), its guide chapter (S9) and, when it touches the request path, its benchmark scenario (S11).
+
+## Log
+
+- L1 (2026-11-25, original request): "Hola Claude, este proyecto será para crear una versión de RastApi pero escrita en Rust. ¿Qué te parece?" Correction: "Perdon quice decir \"FastAPI\"".
+- L2 (2026-11-25): design approved ("Aprobado."), critical algorithm list approved ("Okey la lista. Arranca.").
+- L3 (2026-11-25): environment: Rust 1.99, git, gh, python 3.14, uv, agy 1.5.15 present; Lean, FastAPI and a load generator are not installed. Directory was not a git repository; initialized locally. No GitHub repository yet.
+- L4 (2026-11-25): forecast is far above 400 changed lines in total; delivery is one pull request per step, as requested in S4.
