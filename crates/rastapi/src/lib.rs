@@ -27,3 +27,7 @@ mod schema;
 pub use app::RastApi;
 pub use axum::Json;
 pub use schema::{JsonSchema, Schema};
+
+mod path_template;
+
+pub use path_template::{PathTemplate, PathTemplateError, Segment};
