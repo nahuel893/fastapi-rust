@@ -192,3 +192,27 @@ async fn a_parameter_route_at_the_root_does_not_capture_the_document() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(other, "user route");
 }
+
+#[tokio::test]
+async fn the_document_path_is_reserved_for_every_method_of_a_parameter_route() {
+    // `/{name}` is accepted and listed, but `/openapi.json` stays the
+    // document's path for every method: a POST there is not routed to it.
+    let app = || RastApi::new().post("/{name}", || async { "user route" });
+
+    let body = document(app()).await;
+    let (reserved_status, reserved_headers, reserved_body) =
+        send(app(), "POST", "/openapi.json").await;
+    let (other_status, _, other_body) = send(app(), "POST", "/other.json").await;
+
+    assert_eq!(
+        body,
+        format!(
+            r#"{{"openapi":"3.1.0","info":{{"title":"RastApi","version":"0.1.0"}},"paths":{{"/{{name}}":{{"post":{OK}}}}}}}"#
+        )
+    );
+    assert_eq!(reserved_status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(reserved_headers[header::ALLOW], "GET,HEAD");
+    assert_eq!(reserved_body, "");
+    assert_eq!(other_status, StatusCode::OK);
+    assert_eq!(other_body, "user route");
+}
