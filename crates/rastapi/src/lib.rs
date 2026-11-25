@@ -23,21 +23,15 @@
 //! ```
 
 mod app;
+mod error;
+mod openapi;
+mod path_template;
+mod registry;
 mod schema;
 
 pub use app::RastApi;
 pub use axum::Json;
-pub use schema::{JsonSchema, Schema};
-
-mod path_template;
-
-pub use path_template::{PathTemplate, PathTemplateError, Segment};
-
-mod registry;
-
-pub use registry::{Method, RegistryError, RouteRegistry};
-
-mod error;
-mod openapi;
-
 pub use error::{BuildError, RouteError, ServeError};
+pub use path_template::{PathTemplate, PathTemplateError, Segment};
+pub use registry::{Method, RegistryError, RouteRegistry};
+pub use schema::{JsonSchema, Schema};

@@ -12,7 +12,6 @@ workspace = true
 axum = "0.8"
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["net"] }
-serde_json = { version = "1", features = ["preserve_order"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["io-util", "macros", "rt-multi-thread", "time"] }
