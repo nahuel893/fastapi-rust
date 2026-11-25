@@ -220,6 +220,7 @@ Decisions:
 | `Option<T>` | `{"anyOf":[<T>,{"type":"null"}]}` (the shape Pydantic produces) |
 
 - `Option<Option<T>>` renders the same as `Option<T>`.
+- **Amendment after adversarial verification (2026-11-25).** The integer rows of the table above were replaced: `format` is only an annotation in JSON Schema 2020-12, so a schema with `int32` alone accepted values `serde` rejects. Every fixed-width integer now publishes its exact `minimum` and `maximum`; `i32` and `i64` keep their `format` before the bounds; `isize` and `usize` publish the bounds of the platform. A bound that does not fit in `i64`/`u64` is omitted, never rounded. `JsonSchema::nullable` removes every existing `Nullable` layer. The guide chapter holds the current table and a "Known gaps" section (non-finite floats, owned by step 9; `1.0` accepted as integer by JSON Schema, owned by step 8).
 - Dependency: `serde_json = { version = "1", features = ["preserve_order"] }` in `[dependencies]`, written exactly like this (Task 2 adds the same line).
 - `JsonSchema` is `#[non_exhaustive]` because steps 6 and 7 add objects and references.
 
