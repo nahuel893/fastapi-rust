@@ -452,7 +452,8 @@ against the standards before it is merged.
 No feature is closed until an independent verifier has tried to break it.
 
 - **Who.** Gemini 4 Neon at high effort, through the Antigravity CLI. When its
-  quota is exhausted, the verifier is a Claude subagent on Opus 5.5 instead.
+  quota is exhausted, the verifier is a Claude subagent on Opus 5.5, also at
+  high effort.
   The verifier is never the worker that wrote the feature.
 - **When.** After the feature's own tests pass and before its pull request is
   closed.
