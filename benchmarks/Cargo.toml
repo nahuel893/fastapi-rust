@@ -1,0 +1,40 @@
+# The benchmark apps live in their own workspace so that the root workspace,
+# its lockfile and CI are not affected by benchmark-only dependencies.
+[workspace]
+resolver = "3"
+members = ["."]
+
+[package]
+name = "rastapi-bench"
+description = "Benchmark servers comparing RastApi with plain axum and FastAPI."
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[[bin]]
+name = "bench-rastapi"
+path = "src/bin/bench_rastapi.rs"
+
+[[bin]]
+name = "bench-axum"
+path = "src/bin/bench_axum.rs"
+
+[dependencies]
+rastapi = { path = "../crates/rastapi" }
+axum = "0.8"
+serde_json = "1"
+tokio = { version = "1", features = ["net", "rt", "rt-multi-thread"] }
+
+# The same lints as the root workspace.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
