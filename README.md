@@ -8,7 +8,30 @@ types.
 
 ## Status
 
-Pre-release. The project skeleton exists; there is nothing usable yet.
+Pre-release. The app registers routes and serves them; typed parameters,
+validation and OpenAPI are the next steps of the roadmap.
+
+## Quick start
+
+```rust
+use rastapi::{Json, RastApi};
+use serde_json::{Value, json};
+
+async fn root() -> Json<Value> {
+    Json(json!({"message": "Hello World"}))
+}
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    RastApi::new().get("/", root).serve("127.0.0.1:8000").await
+}
+```
+
+```bash
+cargo run -p rastapi --example hello
+curl http://127.0.0.1:8000/
+# {"message":"Hello World"}
+```
 
 ## Documentation
 
