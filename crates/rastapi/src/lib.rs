@@ -31,3 +31,7 @@ pub use schema::{JsonSchema, Schema};
 mod path_template;
 
 pub use path_template::{PathTemplate, PathTemplateError, Segment};
+
+mod registry;
+
+pub use registry::{Method, RegistryError, RouteRegistry};
