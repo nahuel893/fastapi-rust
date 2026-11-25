@@ -1,7 +1,7 @@
 # rastapi-v1
 
 Objective: RastApi v1, a FastAPI-like web framework for Rust built on `axum`.
-Branches: one per roadmap step (`feat/NN-name`). Delivery: `feature-branch-chain` of small pull requests, one per step. Test runner: `cargo test --workspace`.
+Branches: one per roadmap step (`feat/NN-name`). Delivery: small pull requests stacked to `main`, one per step; each targets its parent branch until the parent merges. Test runner: `cargo test --workspace`.
 Design: `docs/superpowers/specs/2026-11-25-rastapi-v1-design.md`. Plans: `docs/superpowers/plans/`.
 
 ## Specs
