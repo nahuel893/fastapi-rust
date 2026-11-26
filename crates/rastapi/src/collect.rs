@@ -196,6 +196,8 @@ mod tests {
             3 => Just(Outcome::Ok),
             3 => proptest::collection::vec("[a-c]", 1..3).prop_map(Outcome::Invalid),
             1 => (400u16..=403).prop_map(Outcome::Other),
+            // A `422` that carries no error is another rejection too.
+            1 => Just(Outcome::Other(422)),
         ];
         proptest::collection::vec(outcome, 0..8)
     }

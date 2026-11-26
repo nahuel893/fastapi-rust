@@ -320,3 +320,30 @@ async fn a_handler_that_returns_a_validation_error_is_answered_as_before() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(locs(&body), [json!(["header", "x-key"])]);
 }
+
+#[tokio::test]
+async fn a_handler_without_arguments_does_not_hold_the_request_while_it_runs() {
+    /// Tells when it is dropped.
+    #[derive(Clone)]
+    struct Tracker(Arc<AtomicUsize>);
+
+    impl Drop for Tracker {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let drops = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&drops);
+    let app = RastApi::new().get("/", move || async move {
+        // The request, and the tracker in its extensions, are gone.
+        seen.load(Ordering::SeqCst).to_string()
+    });
+    let mut request = Request::builder().uri("/").body(Body::empty()).unwrap();
+    request.extensions_mut().insert(Tracker(Arc::clone(&drops)));
+
+    let (status, body) = send(app, request).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "1");
+}

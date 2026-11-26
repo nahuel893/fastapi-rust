@@ -136,8 +136,11 @@ where
         <Fut::Output as OperationOutput>::describe(route, operation)
     }
 
-    async fn call(self, _request: Request) -> Response {
-        self().await.into_response()
+    fn call(self, request: Request) -> impl Future<Output = Response> + Send {
+        // Dropped before the handler runs, as `axum` does: the future does
+        // not hold the request.
+        drop(request);
+        async move { self().await.into_response() }
     }
 }
 
@@ -195,14 +198,16 @@ macro_rules! impl_endpoint {
                         None
                     }
                 };
-                match ($($ty,)* $last,) {
-                    ($(Some($ty),)* Some($last),) => self($($ty,)* $last).await.into_response(),
-                    // An argument is `None` only after `reject` kept its
-                    // error, so there is an answer; the `500` is never sent.
-                    _ => rejections
+                // An argument is `None` only after `reject` kept its error,
+                // so there is an answer; the `500` is never sent.
+                let ($(Some($ty),)* Some($last),) = ($($ty,)* $last,) else {
+                    return rejections
                         .finish()
-                        .unwrap_or_else(|| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
-                }
+                        .unwrap_or_else(|| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+                };
+                // Not held by the future while the handler runs.
+                drop(rejections);
+                self($($ty,)* $last).await.into_response()
             }
         }
     };

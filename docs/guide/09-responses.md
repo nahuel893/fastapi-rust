@@ -241,6 +241,9 @@ where
 }
 ```
 
+(Since [step 14](14-error-collection.md) the `Handler` bound is replaced by
+the bounds `axum` uses, written out, and the implementation also has `call`.)
+
 The arguments are described first, then the return type. A handler whose
 return type does not implement `OperationOutput` no longer compiles as a
 RastApi handler, exactly as for arguments in step 4.

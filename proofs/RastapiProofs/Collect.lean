@@ -22,6 +22,11 @@ response of a single rejected argument as its extractor built it and
 `Rejections::Many` the joined errors; both hold the errors found so far, which
 is all the model keeps. `Answer.run` is the handler's own response.
 
+Not modelled: how a response is classified (`invalid` when it is a `422` that
+carries its `ValidationError`, `other` otherwise; unit and property tests in
+`collect.rs` cover it, a `422` without the error included), and that a
+`ValidationError` is never empty (the theorems hold for empty lists too).
+
 Theorems:
 
 - `collect_first_other`: the first rejection that is not a validation error is

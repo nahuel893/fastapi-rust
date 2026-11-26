@@ -112,6 +112,10 @@ pub trait Endpoint<T>: Handler<T, ()> {
 }
 ```
 
+Since [step 14](14-error-collection.md) `Endpoint` no longer builds on
+`Handler`: it reads the arguments itself, with a second method, `call`, and
+the bounds `axum` uses are written out in its implementations.
+
 `axum` implements `Handler` once per number of arguments, with a macro, and
 uses `T` to tell those implementations apart: `((),)` for no arguments,
 `(M, T1, T2)` for two, and so on. RastApi does the same, with the same
