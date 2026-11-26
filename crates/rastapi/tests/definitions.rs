@@ -618,7 +618,8 @@ mod app {
     use http_body_util::BodyExt;
     use rastapi::{
         Definitions, JsonSchema, Method, ObjectSchema, Operation, OperationError, OperationInput,
-        RastApi, RequestBody, RouteError, RouteInfo, Schema, SchemaError,
+        Parameter, ParameterLocation, RastApi, RequestBody, RouteError, RouteInfo, Schema,
+        SchemaError,
     };
     use tower::ServiceExt;
 
@@ -888,5 +889,83 @@ mod app {
             T::definitions(definitions);
             U::definitions(definitions);
         }
+    }
+
+    #[test]
+    fn a_name_conflict_inside_a_route_and_with_an_earlier_route_is_reported_once() {
+        let error = RastApi::new()
+            .post("/a", handler::<Item>)
+            .post("/b", handler::<Both<OtherItem, Item>>)
+            .into_router()
+            .unwrap_err();
+
+        assert_eq!(
+            error.errors(),
+            [RouteError::InvalidSchema {
+                method: Method::Post,
+                path: "/b".to_owned(),
+                error: SchemaError::NameConflict {
+                    name: "Item".to_owned()
+                },
+            }]
+        );
+    }
+
+    /// Declares a query parameter whose default is a JSON object that looks
+    /// like a reference.
+    struct RefLikeDefault;
+
+    impl OperationInput for RefLikeDefault {
+        fn describe(_: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
+            operation.add_parameter(
+                Parameter::new(ParameterLocation::Query, "cfg", false, JsonSchema::String)
+                    .with_default(serde_json::json!({"$ref": "#/components/schemas/NotASchema"})),
+            )
+        }
+    }
+
+    impl<S: Send + Sync> FromRequestParts<S> for RefLikeDefault {
+        type Rejection = Infallible;
+
+        async fn from_request_parts(_: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+            Ok(RefLikeDefault)
+        }
+    }
+
+    #[test]
+    fn a_default_is_data_not_a_reference() {
+        let app = RastApi::new().get("/weird", |_: RefLikeDefault| async { "" });
+
+        assert!(app.into_router().is_ok());
+    }
+
+    /// An object with a property named `default`, which is a schema.
+    struct DefaultProperty;
+
+    impl Schema for DefaultProperty {
+        fn schema() -> JsonSchema {
+            JsonSchema::Object(
+                ObjectSchema::new().required("default", JsonSchema::reference("Nowhere")),
+            )
+        }
+    }
+
+    #[test]
+    fn a_property_named_default_is_still_a_schema() {
+        let error = RastApi::new()
+            .post("/d", handler::<DefaultProperty>)
+            .into_router()
+            .unwrap_err();
+
+        assert_eq!(
+            error.errors(),
+            [RouteError::InvalidSchema {
+                method: Method::Post,
+                path: "/d".to_owned(),
+                error: SchemaError::DanglingReference {
+                    name: "Nowhere".to_owned()
+                },
+            }]
+        );
     }
 }

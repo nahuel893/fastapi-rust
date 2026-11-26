@@ -397,7 +397,13 @@ impl RastApi {
         let mut referred = Vec::new();
         definitions::references_in(&operation.to_value(), &mut referred);
         let mut problems = operation.definitions().problems_with(referred);
-        problems.extend(self.definitions.conflicts_with(operation.definitions()));
+        // A name can clash inside the route and with an earlier route too:
+        // one error for it.
+        for conflict in self.definitions.conflicts_with(operation.definitions()) {
+            if !problems.contains(&conflict) {
+                problems.push(conflict);
+            }
+        }
         if !problems.is_empty() {
             return Ok(Err(problems
                 .into_iter()

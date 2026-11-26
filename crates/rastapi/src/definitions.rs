@@ -363,8 +363,15 @@ impl Definitions {
 
 /// Appends the name of every `{"$ref": "#/components/schemas/<name>"}` in a
 /// rendered OpenAPI value, at any depth: how the app finds the references of
-/// an operation, whatever part of it holds them.
+/// an operation, whatever part of it holds them. Inside a schema (the value
+/// of a `schema` key), `default` is data, not a schema, so it is skipped,
+/// and the values of `properties` are schemas whatever their names.
 pub(crate) fn references_in(value: &Value, out: &mut Vec<String>) {
+    walk(value, false, out);
+}
+
+/// `references_in`, knowing whether `value` is part of a schema.
+fn walk(value: &Value, in_schema: bool, out: &mut Vec<String>) {
     match value {
         Value::Object(object) => {
             for (key, inner) in object {
@@ -374,13 +381,20 @@ pub(crate) fn references_in(value: &Value, out: &mut Vec<String>) {
                             out.push(name.to_owned());
                         }
                     }
-                    _ => references_in(inner, out),
+                    ("default", _) if in_schema => {}
+                    ("properties", Value::Object(properties)) if in_schema => {
+                        for schema in properties.values() {
+                            walk(schema, true, out);
+                        }
+                    }
+                    ("schema", _) => walk(inner, true, out),
+                    _ => walk(inner, in_schema, out),
                 }
             }
         }
         Value::Array(items) => {
             for item in items {
-                references_in(item, out);
+                walk(item, in_schema, out);
             }
         }
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
