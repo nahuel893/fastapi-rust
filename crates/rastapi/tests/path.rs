@@ -376,3 +376,154 @@ async fn a_count_mismatch_outside_rastapi_is_a_500_not_a_panic() {
     );
     assert_eq!(none, StatusCode::INTERNAL_SERVER_ERROR);
 }
+
+// Property tests. Each one checks, on random inputs and through HTTP, the
+// statement of the Lean theorem of the same name in
+// `proofs/RastapiProofs/ErrorLoc.lean`.
+
+mod properties {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use http_body_util::BodyExt;
+    use proptest::prelude::*;
+    use rastapi::{FromParam, Loc, Path, RastApi};
+    use serde_json::{Map, Value};
+    use tower::ServiceExt;
+
+    const NAMES: [&str; 4] = ["a", "b", "c", "d"];
+
+    /// Texts that some of the parameter types accept and others refuse.
+    fn segment() -> impl Strategy<Value = String> {
+        prop_oneof![
+            "[0-9]{1,3}",
+            "-[0-9]{1,2}",
+            "(true|false|yes|no|maybe|on|x)",
+            "[a-z0-9.]{1,4}",
+        ]
+    }
+
+    /// Whether the parameter at `index` accepts `text`: the Lean `ok`.
+    fn ok(index: usize, text: &str) -> bool {
+        match index {
+            0 => u8::from_param(text).is_ok(),
+            1 => bool::from_param(text).is_ok(),
+            2 => i16::from_param(text).is_ok(),
+            _ => f32::from_param(text).is_ok(),
+        }
+    }
+
+    /// Sends `/{a}/{b}/{c}/{d}` read as `(u8, bool, i16, f32)` and returns
+    /// the `(name, input)` pairs the 422 body reports, with their `loc`s.
+    fn reported(segments: &[String]) -> (StatusCode, Vec<(String, String, Loc)>) {
+        let app = RastApi::new().get(
+            "/{a}/{b}/{c}/{d}",
+            |Path(_): Path<(u8, bool, i16, f32)>| async { "ok" },
+        );
+        let request = Request::builder()
+            .uri(format!("/{}", segments.join("/")))
+            .body(Body::empty())
+            .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let (status, body) = runtime.block_on(async {
+            let response = app.into_router().unwrap().oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            (status, bytes)
+        });
+        if status != StatusCode::UNPROCESSABLE_ENTITY {
+            return (status, Vec::new());
+        }
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        let details = body["detail"].as_array().unwrap();
+        let pairs = details
+            .iter()
+            .map(|detail| {
+                let loc = detail["loc"].as_array().unwrap();
+                assert_eq!(loc.len(), 2);
+                assert_eq!(loc[0], "path");
+                let name = loc[1].as_str().unwrap().to_owned();
+                let input = detail["input"].as_str().unwrap().to_owned();
+                (name.clone(), input, Loc::new().key("path").key(&name))
+            })
+            .collect();
+        (status, pairs)
+    }
+
+    fn request_pairs(segments: &[String]) -> Vec<(String, String)> {
+        NAMES
+            .iter()
+            .zip(segments)
+            .map(|(name, text)| ((*name).to_owned(), text.clone()))
+            .collect()
+    }
+
+    fn segments() -> impl Strategy<Value = Vec<String>> {
+        prop::collection::vec(segment(), 4)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+
+        /// Mirrors the Lean theorem `collect_sound`: every reported
+        /// `(name, input)` is a parameter of the request, and it fails.
+        #[test]
+        fn collect_sound(segments in segments()) {
+            let pairs = request_pairs(&segments);
+            let (_, reported) = reported(&segments);
+
+            for (name, input, _) in reported {
+                let index = pairs.iter().position(|pair| *pair == (name.clone(), input.clone()));
+                prop_assert!(index.is_some(), "{} {} not in {:?}", name, input, pairs);
+                prop_assert!(!ok(index.unwrap(), &input));
+            }
+        }
+
+        /// Mirrors the Lean theorem `collect_complete`: the report is exactly
+        /// the failing parameters, in template order; with none, the request
+        /// succeeds.
+        #[test]
+        fn collect_complete(segments in segments()) {
+            let pairs = request_pairs(&segments);
+            let expected: Vec<(String, String)> = pairs
+                .iter()
+                .enumerate()
+                .filter(|(index, (_, input))| !ok(*index, input))
+                .map(|(_, pair)| pair.clone())
+                .collect();
+            let (status, reported) = reported(&segments);
+            let reported: Vec<(String, String)> = reported
+                .into_iter()
+                .map(|(name, input, _)| (name, input))
+                .collect();
+
+            if expected.is_empty() {
+                prop_assert_eq!(status, StatusCode::OK);
+            } else {
+                prop_assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            }
+            prop_assert_eq!(reported, expected);
+        }
+
+        /// Mirrors the Lean theorems `collect_loc_resolves` and
+        /// `collect_path_loc_resolves`: the `loc` of every reported error
+        /// resolves, in the request's input `{"path": {name: input}}`, to
+        /// exactly the reported input.
+        #[test]
+        fn collect_loc_resolves(segments in segments()) {
+            let params: Map<String, Value> = request_pairs(&segments)
+                .into_iter()
+                .map(|(name, input)| (name, Value::String(input)))
+                .collect();
+            let mut object = Map::new();
+            object.insert("path".to_owned(), Value::Object(params));
+            let input_value = Value::Object(object);
+            let (_, reported) = reported(&segments);
+
+            for (_, input, loc) in reported {
+                prop_assert_eq!(loc.resolve(&input_value), Some(&Value::String(input)));
+            }
+        }
+    }
+}

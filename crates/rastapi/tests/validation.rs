@@ -163,3 +163,56 @@ fn a_loc_renders_as_a_json_array() {
 
     assert_eq!(loc.to_value(), json!(["query", 3]));
 }
+
+// Property tests. Each one checks, on random inputs, the statement of the Lean
+// theorem of the same name in `proofs/RastapiProofs/ErrorLoc.lean`.
+
+mod properties {
+    use proptest::prelude::*;
+    use rastapi::{Loc, LocSegment};
+    use serde_json::Value;
+
+    /// Keys and indexes from a small alphabet, so that locations often
+    /// exist in the generated values.
+    fn segment() -> impl Strategy<Value = LocSegment> {
+        prop_oneof![
+            "[abc]".prop_map(LocSegment::Key),
+            (0usize..3).prop_map(LocSegment::Index),
+        ]
+    }
+
+    fn loc() -> impl Strategy<Value = Vec<LocSegment>> {
+        prop::collection::vec(segment(), 0..4)
+    }
+
+    fn value() -> impl Strategy<Value = Value> {
+        let leaf = prop_oneof![
+            Just(Value::Null),
+            any::<bool>().prop_map(Value::Bool),
+            any::<i64>().prop_map(Value::from),
+            "[a-z]{0,3}".prop_map(Value::String),
+        ];
+        leaf.prop_recursive(4, 32, 3, |inner| {
+            prop_oneof![
+                prop::collection::vec(inner.clone(), 0..3).prop_map(Value::Array),
+                prop::collection::vec(("[abc]", inner), 0..3)
+                    .prop_map(|fields| Value::Object(fields.into_iter().collect())),
+            ]
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(4096))]
+
+        /// Mirrors the Lean theorem `resolve_append`: resolving `a ++ b` is
+        /// resolving `a` and then `b` inside the result.
+        #[test]
+        fn resolve_append(v in value(), a in loc(), b in loc()) {
+            let joined: Loc = a.iter().chain(&b).cloned().collect();
+            let a: Loc = a.into_iter().collect();
+            let b: Loc = b.into_iter().collect();
+
+            prop_assert_eq!(joined.resolve(&v), a.resolve(&v).and_then(|w| b.resolve(w)));
+        }
+    }
+}
