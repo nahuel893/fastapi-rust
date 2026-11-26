@@ -232,7 +232,9 @@ impl RastApi {
     /// here, once; every request to them gets the same cached bytes.
     ///
     /// Use it to send requests to the app in tests without opening a socket,
-    /// or to mount the app inside a larger `axum` application.
+    /// or to mount the app inside a larger `axum` application. The `/docs` page
+    /// asks for `/openapi.json` at the root, so it only works when the app is
+    /// mounted at the root, not nested under a prefix.
     ///
     /// Mount it at the root or under a prefix without parameters
     /// (`nest("/api", router)`). Under a prefix that has parameters of its

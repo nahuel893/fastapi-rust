@@ -3,6 +3,7 @@
 use std::fmt;
 
 use crate::docs::DOCS_PATH;
+use crate::openapi::OPENAPI_PATH;
 use crate::operation::OperationError;
 use crate::path_template::PathTemplateError;
 use crate::registry::Method;
@@ -181,12 +182,12 @@ impl fmt::Display for RouteError {
                  registered `{existing}`; use the same names"
             ),
             Self::ReservedPath { method, path } => {
-                let owner = if path == DOCS_PATH {
-                    "the Swagger UI page"
-                } else {
-                    "the OpenAPI document"
-                };
-                write!(f, "{method} `{path}`: this path is reserved for {owner}")
+                write!(f, "{method} `{path}`: this path is reserved")?;
+                match path.as_str() {
+                    DOCS_PATH => f.write_str(" for the Swagger UI page"),
+                    OPENAPI_PATH => f.write_str(" for the OpenAPI document"),
+                    _ => Ok(()),
+                }
             }
             Self::InvalidHandler {
                 method,

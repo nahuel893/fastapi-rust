@@ -22,6 +22,7 @@ pub(crate) fn page(title: &str) -> String {
         r##"<!DOCTYPE html>
 <html>
 <head>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link type="text/css" rel="stylesheet" href="{SWAGGER_UI_CSS}">
 <title>{title} - Swagger UI</title>
 </head>
@@ -39,7 +40,6 @@ const ui = SwaggerUIBundle({{
     showCommonExtensions: true,
     presets: [
         SwaggerUIBundle.presets.apis,
-        SwaggerUIBundle.SwaggerUIStandalonePreset,
     ],
 }})
 </script>

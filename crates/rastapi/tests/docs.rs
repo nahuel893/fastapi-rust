@@ -54,6 +54,7 @@ async fn the_page_is_the_swagger_ui_shell() {
             "<!DOCTYPE html>\n",
             "<html>\n",
             "<head>\n",
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n",
             "<link type=\"text/css\" rel=\"stylesheet\" href=\"https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css\">\n",
             "<title>RastApi - Swagger UI</title>\n",
             "</head>\n",
@@ -71,7 +72,6 @@ async fn the_page_is_the_swagger_ui_shell() {
             "    showCommonExtensions: true,\n",
             "    presets: [\n",
             "        SwaggerUIBundle.presets.apis,\n",
-            "        SwaggerUIBundle.SwaggerUIStandalonePreset,\n",
             "    ],\n",
             "})\n",
             "</script>\n",
@@ -256,4 +256,13 @@ async fn the_page_path_is_reserved_for_every_method_of_a_parameter_route() {
     assert_eq!(reserved_body, "");
     assert_eq!(other_status, StatusCode::OK);
     assert_eq!(other_body, "user route");
+}
+
+#[test]
+fn reserved_path_message_does_not_guess_the_owner_of_an_unknown_path() {
+    let error = RouteError::ReservedPath {
+        method: Method::Get,
+        path: "/redoc".to_owned(),
+    };
+    assert_eq!(error.to_string(), "GET `/redoc`: this path is reserved");
 }

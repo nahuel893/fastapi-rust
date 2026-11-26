@@ -69,8 +69,9 @@ The cost is that the page needs that CDN:
 - Under a strict **content security policy** (for example
   `script-src 'self'`), the browser refuses the external script and the inline
   one, and the page stays blank too. Allowing it needs
-  `https://cdn.jsdelivr.net` in `script-src` and `style-src`, and a hash for
-  the inline script.
+  `https://cdn.jsdelivr.net` in `script-src` and `style-src`, a hash for the
+  inline script, and `data:` in `img-src`, because the stylesheet embeds its
+  icons as `data:` URLs.
 - The browser of whoever opens the page **trusts the CDN** with the code it
   runs on your origin.
 
@@ -128,6 +129,10 @@ with the same CDN URLs, the same options and the title
 - FastAPI adds a favicon from its own website and an `oauth2RedirectUrl`
   pointing at `/docs/oauth2-redirect`, a second route it serves for OAuth2
   logins in Swagger UI. RastApi has neither: there is no security support yet.
+- FastAPI lists a second preset, `SwaggerUIBundle.SwaggerUIStandalonePreset`,
+  which does not exist in the bundle and evaluates to `undefined`. RastApi
+  leaves it out.
+- FastAPI puts the title in the page as it is; RastApi escapes it.
 - FastAPI renders the page on each request; RastApi builds it once.
 - FastAPI registers `/docs` when the app is created, so a user route at the
   same path is silently never reached; RastApi reports the clash.
