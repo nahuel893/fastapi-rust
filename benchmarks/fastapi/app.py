@@ -15,3 +15,9 @@ app = FastAPI()
 async def plain_json():
     """Scenario ``plain-json``."""
     return {"message": "Hello World"}
+
+
+@app.get("/items/{item_id}")
+async def path_param(item_id: int):
+    """Scenario ``path-param``."""
+    return {"item_id": item_id}

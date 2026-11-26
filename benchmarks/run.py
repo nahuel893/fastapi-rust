@@ -113,6 +113,16 @@ SCENARIOS = [
         path="/",
         description='`GET /` returning `{"message":"Hello World"}`.',
     ),
+    Scenario(
+        name="path-param",
+        method="GET",
+        path="/items/42",
+        description=(
+            "`GET /items/42` returning `{\"item_id\":42}`: one path parameter, "
+            "read and validated as an unsigned 32-bit integer (`Path<u32>` in "
+            "RastApi and `axum`, `item_id: int` in FastAPI)."
+        ),
+    ),
 ]
 
 

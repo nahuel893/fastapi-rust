@@ -126,6 +126,17 @@ def json_response(body: bytes, media_type: str = JSON, status: int = 200) -> run
     return run.Response(status, media_type, body)
 
 
+class ScenarioListTests(unittest.TestCase):
+    def test_names_are_unique(self) -> None:
+        names = [scenario.name for scenario in run.SCENARIOS]
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_every_step_scenario_so_far_is_listed(self) -> None:
+        paths = {scenario.name: (scenario.method, scenario.path) for scenario in run.SCENARIOS}
+        self.assertEqual(paths["plain-json"], ("GET", "/"))
+        self.assertEqual(paths["path-param"], ("GET", "/items/42"))
+
+
 class StrictJsonTests(unittest.TestCase):
     def test_true_one_and_one_point_zero_are_all_different(self) -> None:
         values = [run.strict_json(raw) for raw in (b"true", b"1", b"1.0")]

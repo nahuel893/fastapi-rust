@@ -7,6 +7,7 @@
 use std::net::SocketAddr;
 use std::process::ExitCode;
 
+use axum::extract::Path;
 use axum::routing::get;
 use axum::{Json, Router};
 use rastapi_bench::{config_from_env_or_exit, run_on_runtime};
@@ -18,8 +19,15 @@ async fn plain_json() -> Json<Value> {
     Json(json!({"message": "Hello World"}))
 }
 
+/// Scenario `path-param`.
+async fn path_param(Path(item_id): Path<u32>) -> Json<Value> {
+    Json(json!({"item_id": item_id}))
+}
+
 async fn serve(addr: SocketAddr) -> std::io::Result<()> {
-    let router = Router::new().route("/", get(plain_json));
+    let router = Router::new()
+        .route("/", get(plain_json))
+        .route("/items/{item_id}", get(path_param));
     let listener = TcpListener::bind(addr).await?;
     axum::serve(listener, router).await
 }
