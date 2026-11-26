@@ -413,3 +413,399 @@ mod properties {
         }
     }
 }
+
+// The `Cookie<T>` extractor, through HTTP.
+
+mod extractor {
+    // The helpers below are not `#[test]` functions, so clippy's test
+    // exemption does not reach them. A failed `unwrap` there is a failed
+    // test.
+    #![allow(clippy::unwrap_used)]
+
+    use axum::body::Body;
+    use axum::http::{HeaderValue, Request, StatusCode, header};
+    use http_body_util::BodyExt;
+    use rastapi::{Cookie, Field, Json, OperationError, ParamValues, Params, RastApi, RouteError};
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    /// Sends `GET uri` with one `Cookie` header line per item of `lines`.
+    async fn get_json(app: RastApi, uri: &str, lines: &[&[u8]]) -> (StatusCode, Value) {
+        let mut request = Request::builder().uri(uri);
+        for line in lines {
+            request = request.header(header::COOKIE, HeaderValue::from_bytes(line).unwrap());
+        }
+        let request = request.body(Body::empty()).unwrap();
+        let response = app.into_router().unwrap().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    const INT_PARSING: &str =
+        "Input should be a valid integer, unable to parse string as an integer";
+    const STRING_UNICODE: &str =
+        "Input should be a valid string, unable to parse raw data as a unicode string";
+
+    /// One of each kind of cookie: required, with a default, repeated,
+    /// optional.
+    struct Prefs {
+        session: String,
+        theme: String,
+        ids: Vec<u8>,
+        tracking: Option<String>,
+    }
+
+    impl Params for Prefs {
+        type Values = (String, String, Vec<u8>, Option<String>);
+
+        fn fields() -> <Self::Values as ParamValues>::Fields {
+            (
+                Field::new("session"),
+                Field::new("theme").default("light".to_owned()),
+                Field::new("id"),
+                Field::new("tracking"),
+            )
+        }
+
+        fn from_values((session, theme, ids, tracking): Self::Values) -> Self {
+            Self {
+                session,
+                theme,
+                ids,
+                tracking,
+            }
+        }
+    }
+
+    fn prefs() -> RastApi {
+        RastApi::new().get("/me", |Cookie(prefs): Cookie<Prefs>| async move {
+            Json(json!({
+                "session": prefs.session,
+                "theme": prefs.theme,
+                "ids": prefs.ids,
+                "tracking": prefs.tracking,
+            }))
+        })
+    }
+
+    #[tokio::test]
+    async fn cookies_reach_the_handler_as_their_types() {
+        let (status, body) = get_json(
+            prefs(),
+            "/me",
+            &[b"session=abc123; theme=dark; id=1; tracking=no; other=x"],
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body,
+            json!({"session": "abc123", "theme": "dark", "ids": [1], "tracking": "no"})
+        );
+    }
+
+    #[tokio::test]
+    async fn absent_cookies_take_their_default_none_or_empty() {
+        let (status, body) = get_json(prefs(), "/me", &[b"session=abc123"]).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body,
+            json!({"session": "abc123", "theme": "light", "ids": [], "tracking": null})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_required_cookie_is_a_missing_error() {
+        for lines in [&[][..], &[&b""[..]], &[&b"theme=dark"[..]]] {
+            let (status, body) = get_json(prefs(), "/me", lines).await;
+
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(
+                body,
+                json!({"detail": [
+                    {"type": "missing", "loc": ["cookie", "session"], "msg": "Field required",
+                     "input": null},
+                ]})
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn every_cookie_line_is_read() {
+        let (status, body) = get_json(
+            prefs(),
+            "/me",
+            &[b"id=1; theme=dark", b"session=abc123", b"id=2"],
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["session"], "abc123");
+        assert_eq!(body["theme"], "dark");
+        assert_eq!(body["ids"], json!([1, 2]));
+    }
+
+    #[tokio::test]
+    async fn several_lines_read_as_one_line_joined_with_a_semicolon() {
+        let lines: [&[u8]; 3] = [b"session=a; id=1; th", b"eme=dark", b"id=2; session=b"];
+        let (_, apart) = get_json(prefs(), "/me", &lines).await;
+        let (_, joined) = get_json(prefs(), "/me", &[&lines.join(&b';')]).await;
+
+        assert_eq!(apart, joined);
+        assert_eq!(
+            apart,
+            json!({"session": "b", "theme": "light", "ids": [1, 2], "tracking": null})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_scalar_takes_the_last_pair_with_its_name() {
+        let (_, body) = get_json(
+            prefs(),
+            "/me",
+            &[
+                b"session=x; theme=a; tracking=1",
+                b"theme=b; session=y; tracking=2",
+            ],
+        )
+        .await;
+
+        assert_eq!(body["session"], "y");
+        assert_eq!(body["theme"], "b");
+        assert_eq!(body["tracking"], "2");
+    }
+
+    #[tokio::test]
+    async fn names_are_matched_exactly() {
+        let (status, body) =
+            get_json(prefs(), "/me", &[b"Session=x; session =y; theme=dark"]).await;
+
+        // ` session ` is trimmed to `session`; `Session` is another cookie.
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["session"], "y");
+    }
+
+    #[tokio::test]
+    async fn values_follow_the_parser_grammar() {
+        let (_, body) = get_json(prefs(), "/me", &[b"session=\" a%20b \"; theme=\"x"]).await;
+
+        assert_eq!(body["session"], " a%20b ");
+        assert_eq!(body["theme"], "\"x");
+    }
+
+    #[tokio::test]
+    async fn a_hostile_cookie_header_never_invents_a_cookie() {
+        // Review Focus 6: no `=`, empty names, stray `;`, unbalanced quotes.
+        let (status, body) = get_json(
+            prefs(),
+            "/me",
+            &[
+                b"session; =abc; ;;; theme",
+                b"\"session=x\"; id=\"",
+                b"=session=y",
+            ],
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            body,
+            json!({"detail": [
+                {"type": "missing", "loc": ["cookie", "session"], "msg": "Field required",
+                 "input": null},
+                {"type": "int_parsing", "loc": ["cookie", "id", 0], "msg": INT_PARSING,
+                 "input": "\""},
+            ]})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_value_that_is_not_utf_8_is_a_string_unicode_error() {
+        let (status, body) = get_json(
+            prefs(),
+            "/me",
+            &[b"session=caf\xe9; theme=\xff\"; tracking=\"\xfe\""],
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            body,
+            json!({"detail": [
+                {"type": "string_unicode", "loc": ["cookie", "session"], "msg": STRING_UNICODE,
+                 "input": "caf\\xe9"},
+                {"type": "string_unicode", "loc": ["cookie", "theme"], "msg": STRING_UNICODE,
+                 "input": "\\xff\""},
+                {"type": "string_unicode", "loc": ["cookie", "tracking"], "msg": STRING_UNICODE,
+                 "input": "\\xfe"},
+            ]})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_utf_8_value_is_text() {
+        let (status, body) = get_json(prefs(), "/me", &["session=café".as_bytes()]).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["session"], "café");
+    }
+
+    #[tokio::test]
+    async fn cookies_are_documented_in_cookie_with_the_422() {
+        let (_, document) = get_json(prefs(), "/openapi.json", &[]).await;
+        let operation = &document["paths"]["/me"]["get"];
+
+        assert_eq!(
+            operation["parameters"],
+            json!([
+                {"name": "session", "in": "cookie", "required": true, "schema": {"type": "string"}},
+                {"name": "theme", "in": "cookie", "required": false,
+                 "schema": {"type": "string", "default": "light"}},
+                {"name": "id", "in": "cookie", "required": false,
+                 "schema": {"type": "array",
+                            "items": {"type": "integer", "minimum": 0, "maximum": 255}}},
+                {"name": "tracking", "in": "cookie", "required": false,
+                 "schema": {"type": "string"}},
+            ])
+        );
+        assert_eq!(
+            operation["responses"]["422"],
+            json!({"description": "Validation Error"})
+        );
+    }
+
+    /// Field names: valid ones first, then ones no `Cookie` header can
+    /// carry, then the empty one.
+    const NAMES: [&str; 11] = [
+        "Session", "a b", "\"q\"", "é", " a", "a ", "\ta", "a=b", "a;b", "=", "",
+    ];
+
+    /// A group of one optional cookie named `NAMES[I]`.
+    struct Named<const I: usize>;
+
+    impl<const I: usize> Params for Named<I> {
+        type Values = (Option<String>,);
+
+        fn fields() -> <Self::Values as ParamValues>::Fields {
+            (Field::new(NAMES[I]),)
+        }
+
+        fn from_values(_: Self::Values) -> Self {
+            Self
+        }
+    }
+
+    /// The registration errors of a handler that reads `Cookie<P>`.
+    fn registration_errors<P: Params + Send + 'static>() -> Vec<OperationError> {
+        match RastApi::new()
+            .get("/", |Cookie(_): Cookie<P>| async { "" })
+            .into_router()
+        {
+            Ok(_) => Vec::new(),
+            Err(error) => error
+                .errors()
+                .iter()
+                .map(|error| match error {
+                    RouteError::InvalidHandler { error, .. } => Some(error.clone()),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+                .unwrap(),
+        }
+    }
+
+    fn invalid(name: &str) -> Vec<OperationError> {
+        vec![OperationError::InvalidCookieName {
+            name: name.to_owned(),
+        }]
+    }
+
+    #[test]
+    fn a_field_name_is_a_name_the_cookie_header_can_carry() {
+        let errors = [
+            registration_errors::<Named<0>>(),
+            registration_errors::<Named<1>>(),
+            registration_errors::<Named<2>>(),
+            registration_errors::<Named<3>>(),
+            registration_errors::<Named<4>>(),
+            registration_errors::<Named<5>>(),
+            registration_errors::<Named<6>>(),
+            registration_errors::<Named<7>>(),
+            registration_errors::<Named<8>>(),
+            registration_errors::<Named<9>>(),
+            registration_errors::<Named<10>>(),
+        ];
+
+        let expected = [
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            invalid(" a"),
+            invalid("a "),
+            invalid("\ta"),
+            invalid("a=b"),
+            invalid("a;b"),
+            invalid("="),
+            vec![OperationError::EmptyParameterName],
+        ];
+        assert_eq!(errors, expected);
+    }
+
+    #[test]
+    fn the_registration_error_names_the_cookie() {
+        let error = RastApi::new()
+            .get("/", |Cookie(_): Cookie<Named<7>>| async { "" })
+            .into_router()
+            .unwrap_err();
+
+        assert_eq!(
+            error.errors()[0].to_string(),
+            "GET `/`: the handler declares the cookie parameter `a=b`, which no `Cookie` \
+             header can carry"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unusual_valid_name_is_read() {
+        let app = RastApi::new().get("/", |Cookie(_): Cookie<Named<1>>| async {
+            Json(json!("ok"))
+        });
+
+        let (status, _) = get_json(app, "/", &[b"a b=1"]).await;
+
+        assert_eq!(status, StatusCode::OK);
+    }
+}
+
+mod names {
+    use proptest::prelude::*;
+    use rastapi::cookie::{is_name, parse, serialize};
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(4096))]
+
+        /// `is_name` accepts exactly the names that survive a round trip
+        /// with a well-formed value: by the Lean theorem
+        /// `parse_serialize_iff`, the names `parse` can produce.
+        #[test]
+        fn is_name_matches_parse_serialize_iff(
+            name in prop::collection::vec(
+                prop_oneof![
+                    4 => any::<u8>(),
+                    4 => prop::sample::select(&b"ab"[..]),
+                    2 => prop::sample::select(&b";= \t\""[..]),
+                ],
+                0..6,
+            )
+        ) {
+            let pairs = [(name.as_slice(), &b"x"[..])];
+            let header = serialize(pairs);
+            let round_trips = parse(&header).eq(pairs);
+
+            prop_assert_eq!(is_name(&name), round_trips, "{:?}", name);
+        }
+    }
+}

@@ -46,6 +46,7 @@
 //! ```
 
 use std::borrow::Cow;
+use std::fmt::Write as _;
 
 use serde_json::Value;
 
@@ -435,6 +436,10 @@ pub trait ParamValues: Sized {
     /// The [`OperationError`] of [`Operation::add_parameter`]: two fields
     /// with one name, an empty name, a name another argument declared, or a
     /// default with no JSON form ([`OperationError::InvalidDefault`]).
+    /// Also [`OperationError::InvalidHeaderName`] for a header field whose
+    /// name is not a valid lowercase header name, and
+    /// [`OperationError::InvalidCookieName`] for a cookie field whose name is
+    /// not [`cookie::is_name`](crate::cookie::is_name).
     ///
     /// # Examples
     ///
@@ -499,6 +504,43 @@ pub enum RawParam<'a> {
     /// chooses), and is reported as a `string_unicode` error with that text
     /// as `input`.
     NotUnicode(Cow<'a, str>),
+}
+
+impl<'a> RawParam<'a> {
+    /// The raw value of `bytes`, for sources that keep raw bytes (headers,
+    /// cookies): [`Text`](RawParam::Text) when they are valid UTF-8, and
+    /// otherwise [`NotUnicode`](RawParam::NotUnicode) with each byte that is
+    /// not part of valid UTF-8 written `\xNN` (as Python's
+    /// `backslashreplace`), the rest kept as text.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::borrow::Cow;
+    ///
+    /// use rastapi::RawParam;
+    ///
+    /// assert_eq!(RawParam::from_bytes("café".as_bytes()), RawParam::Text(Cow::Borrowed("café")));
+    /// assert_eq!(
+    ///     RawParam::from_bytes(b"caf\xe9!"),
+    ///     RawParam::NotUnicode(Cow::Owned("caf\\xe9!".to_owned()))
+    /// );
+    /// ```
+    #[must_use]
+    pub fn from_bytes(bytes: &'a [u8]) -> Self {
+        if let Ok(text) = std::str::from_utf8(bytes) {
+            return Self::Text(Cow::Borrowed(text));
+        }
+        let mut escaped = String::with_capacity(bytes.len() * 4);
+        for chunk in bytes.utf8_chunks() {
+            escaped.push_str(chunk.valid());
+            for byte in chunk.invalid() {
+                // Writing to a `String` cannot fail.
+                let _ = write!(escaped, "\\x{byte:02x}");
+            }
+        }
+        Self::NotUnicode(Cow::Owned(escaped))
+    }
 }
 
 /// A place of the request that holds named values: the query string, the
@@ -643,7 +685,10 @@ pub fn extract<P: Params>(source: &impl ParamSource) -> Result<P, ValidationErro
 /// The [`OperationError`] of [`Operation::add_parameter`]: two fields with
 /// one name, an empty name, a name another argument already declared in
 /// `location`, or a default with no JSON form, such as a NaN or infinite
-/// float ([`OperationError::InvalidDefault`]).
+/// float ([`OperationError::InvalidDefault`]). Also
+/// [`OperationError::InvalidHeaderName`] and
+/// [`OperationError::InvalidCookieName`] for a field name that cannot be sent
+/// in a header or a cookie.
 ///
 /// # Examples
 ///
@@ -892,11 +937,38 @@ macro_rules! impl_param_values {
                 operation: &mut Operation,
             ) -> Result<(), OperationError> {
                 let ($($ty,)+) = fields;
-                $(operation.add_parameter($ty::parameter(&$ty, location))?;)+
+                $(
+                    check_name(location, $ty.name)?;
+                    operation.add_parameter($ty::parameter(&$ty, location))?;
+                )+
                 Ok(())
             }
         }
     };
+}
+
+/// Checks that `name` can be sent in `location`: a header field needs a
+/// valid lowercase header name, a cookie field a name a `Cookie` header can
+/// carry ([`cookie::is_name`](crate::cookie::is_name)). An empty name is left to
+/// [`Operation::add_parameter`], which reports it as
+/// [`OperationError::EmptyParameterName`] for every location.
+fn check_name(location: ParameterLocation, name: &str) -> Result<(), OperationError> {
+    if name.is_empty() {
+        return Ok(());
+    }
+    match location {
+        ParameterLocation::Header if !crate::header::is_lowercase_name(name) => {
+            Err(OperationError::InvalidHeaderName {
+                name: name.to_owned(),
+            })
+        }
+        ParameterLocation::Cookie if !crate::cookie::is_name(name.as_bytes()) => {
+            Err(OperationError::InvalidCookieName {
+                name: name.to_owned(),
+            })
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The error for a group whose fields were read with `errors`. `read_field`

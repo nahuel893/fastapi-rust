@@ -1,4 +1,5 @@
-//! The `Cookie` request header: its name/value pairs.
+//! The `Cookie` request header: its name/value pairs, and [`Cookie<T>`],
+//! the extractor of typed cookies built on them.
 //!
 //! This is critical algorithm C7 of the design. Its Lean model is
 //! `proofs/RastapiProofs/Cookie.lean`, which follows the functions of this
@@ -31,6 +32,14 @@
 //! - `parse_serialize` and `parse_serialize_iff`: [`parse`] gives back the
 //!   pairs [`serialize`] wrote exactly when every pair is well formed (see
 //!   [`serialize`]).
+
+use axum::extract::FromRequestParts;
+use axum::http::HeaderMap;
+use axum::http::request::Parts;
+
+use crate::operation::{Operation, OperationError, OperationInput, ParameterLocation, RouteInfo};
+use crate::params::{self, ParamSource, Params, RawParam};
+use crate::validation::ValidationError;
 
 /// The pairs of one `Cookie` header, in order: the iterator [`parse`]
 /// returns.
@@ -183,4 +192,168 @@ pub fn serialize<'a>(pairs: impl IntoIterator<Item = (&'a [u8], &'a [u8])>) -> V
         header.extend_from_slice(value);
     }
     header
+}
+
+/// True when `name` is a name [`parse`] can produce: not empty, no `=` and
+/// no `;`, and no space or tab at either end.
+///
+/// These are the names a `Cookie` header can carry, and exactly the name
+/// conditions of a well-formed pair (see [`serialize`]); [`Cookie`] accepts
+/// no other field name. Nothing else is required: `a b`, `"q"` or `é` are
+/// names, since a client may send them and [`parse`] reads them back.
+///
+/// # Examples
+///
+/// ```
+/// use rastapi::cookie;
+///
+/// assert!(cookie::is_name(b"session"));
+/// assert!(cookie::is_name(b"a b"));
+/// assert!(!cookie::is_name(b""));
+/// assert!(!cookie::is_name(b"a=b"));
+/// assert!(!cookie::is_name(b" session"));
+/// ```
+#[must_use]
+pub fn is_name(name: &[u8]) -> bool {
+    !name.is_empty() && !name.contains(&b'=') && !name.contains(&b';') && trim(name) == name
+}
+
+/// Typed cookies: the extractor for `Cookie: session=abc123; theme=dark`.
+///
+/// `T` is a named group of parameters, a type that implements [`Params`];
+/// each field name is the cookie name, matched exactly (case included). A
+/// field name that is not [`is_name`] is rejected when the route is
+/// registered ([`OperationError::InvalidCookieName`]). Then:
+///
+/// - every `Cookie` header line is read, with [`parse`], in request order;
+/// - a required cookie that is absent is a `missing` error, located at
+///   `["cookie", name]`; a cookie with a default that is absent takes it;
+/// - a cookie sent several times, in one line or across lines, takes the
+///   last pair, unless it is a `Vec`, which takes every pair, in order (the
+///   last one wins as in Starlette);
+/// - a value is what [`parse`] gives: trimmed, one pair of quotes removed,
+///   nothing decoded;
+/// - a value that is not valid UTF-8 is a `string_unicode` error, its
+///   `input` written with `\xNN` for each invalid byte;
+/// - cookies `T` does not declare are ignored.
+///
+/// Every problem is reported in one `422` answer ([`ValidationError`]), in
+/// declaration order.
+///
+/// # Examples
+///
+/// ```
+/// use rastapi::{Cookie, Field, Json, ParamValues, Params, RastApi};
+/// use serde_json::{Value, json};
+///
+/// struct Prefs {
+///     session: String,
+///     theme: String,
+/// }
+///
+/// impl Params for Prefs {
+///     type Values = (String, String);
+///
+///     fn fields() -> <Self::Values as ParamValues>::Fields {
+///         (Field::new("session"), Field::new("theme").default("light".to_owned()))
+///     }
+///
+///     fn from_values((session, theme): Self::Values) -> Self {
+///         Self { session, theme }
+///     }
+/// }
+///
+/// async fn me(Cookie(prefs): Cookie<Prefs>) -> Json<Value> {
+///     Json(json!({"session": prefs.session, "theme": prefs.theme}))
+/// }
+///
+/// let app = RastApi::new().get("/me", me);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Cookie<T>(pub T);
+
+/// The cookies of a request, as a [`ParamSource`].
+///
+/// The values of a name are the values of the pairs with that name, over
+/// every `Cookie` line in request order, each one
+/// [`RawParam::from_bytes`].
+///
+/// # Examples
+///
+/// ```
+/// use std::borrow::Cow;
+///
+/// use axum::http::{HeaderMap, HeaderValue, header};
+/// use rastapi::{CookieSource, ParamSource, RawParam};
+///
+/// let mut headers = HeaderMap::new();
+/// headers.append(header::COOKIE, HeaderValue::from_static("id=1; theme=dark"));
+/// headers.append(header::COOKIE, HeaderValue::from_static("id=\"2\""));
+///
+/// let source = CookieSource::new(&headers);
+/// let ids: Vec<RawParam<'_>> = source.values("id").collect();
+///
+/// assert_eq!(ids, [RawParam::Text(Cow::Borrowed("1")), RawParam::Text(Cow::Borrowed("2"))]);
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct CookieSource<'h> {
+    headers: &'h HeaderMap,
+}
+
+impl<'h> CookieSource<'h> {
+    /// The source over `headers`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use axum::http::HeaderMap;
+    /// use rastapi::{CookieSource, ParamSource, ParameterLocation};
+    ///
+    /// let headers = HeaderMap::new();
+    ///
+    /// assert_eq!(CookieSource::new(&headers).location(), ParameterLocation::Cookie);
+    /// ```
+    #[must_use]
+    pub fn new(headers: &'h HeaderMap) -> Self {
+        Self { headers }
+    }
+}
+
+impl ParamSource for CookieSource<'_> {
+    fn location(&self) -> ParameterLocation {
+        ParameterLocation::Cookie
+    }
+
+    fn values<'s>(&'s self, name: &str) -> impl Iterator<Item = RawParam<'s>> {
+        // Every line is read, one after the other. By the Lean theorem
+        // `parse_append`, that gives the same pairs as one line joined with
+        // `;`, which is what several `Cookie` lines mean (HTTP/2 may split
+        // one cookie header into several, RFC 9113, section 8.2.3).
+        self.headers
+            .get_all(axum::http::header::COOKIE)
+            .iter()
+            .flat_map(|line| parse(line.as_bytes()))
+            .filter(move |(key, _)| *key == name.as_bytes())
+            .map(|(_, value)| RawParam::from_bytes(value))
+    }
+}
+
+impl<T: Params> OperationInput for Cookie<T> {
+    fn describe(_route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
+        params::describe::<T>(ParameterLocation::Cookie, operation)
+    }
+}
+
+// `T: Send` because the future holds the result; `axum` requires every
+// extractor of a handler to be `Send` anyway.
+impl<S: Send + Sync, T: Params + Send> FromRequestParts<S> for Cookie<T> {
+    type Rejection = ValidationError;
+
+    fn from_request_parts(
+        parts: &mut Parts,
+        _state: &S,
+    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
+        let source = CookieSource::new(&parts.headers);
+        std::future::ready(params::extract(&source).map(Cookie))
+    }
 }

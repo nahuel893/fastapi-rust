@@ -34,6 +34,7 @@ mod definitions;
 mod docs;
 mod endpoint;
 mod error;
+mod header;
 mod json;
 mod openapi;
 mod operation;
@@ -50,9 +51,11 @@ mod validation;
 pub mod cookie;
 
 pub use app::RastApi;
+pub use cookie::{Cookie, CookieSource};
 pub use definitions::{Definitions, SchemaError};
 pub use endpoint::Endpoint;
 pub use error::{BuildError, RouteError, ServeError};
+pub use header::{Header, HeaderSource};
 pub use json::{Json, JsonRejection};
 pub use operation::ResponseDoc;
 pub use operation::{

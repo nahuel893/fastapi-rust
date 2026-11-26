@@ -400,6 +400,20 @@ pub enum OperationError {
         /// The status of the response.
         status: u16,
     },
+    /// A header parameter declared through [`params::describe`](crate::params::describe)
+    /// has a name that is not a valid lowercase HTTP header name, such as
+    /// `X-Token` or `x token`.
+    InvalidHeaderName {
+        /// The name as declared.
+        name: String,
+    },
+    /// A cookie parameter declared through [`params::describe`](crate::params::describe)
+    /// has a name no `Cookie` header can carry: it holds `=` or `;`, or
+    /// starts or ends with a space or a tab ([`cookie::is_name`](crate::cookie::is_name)).
+    InvalidCookieName {
+        /// The name as declared.
+        name: String,
+    },
 }
 
 impl fmt::Display for OperationError {
@@ -447,6 +461,16 @@ impl fmt::Display for OperationError {
             Self::EmptyResponseContentType { status } => write!(
                 f,
                 "the handler documents the {status} response with an empty content type"
+            ),
+            Self::InvalidHeaderName { name } => write!(
+                f,
+                "the handler declares the header parameter `{name}`, which is not a valid \
+                 lowercase HTTP header name"
+            ),
+            Self::InvalidCookieName { name } => write!(
+                f,
+                "the handler declares the cookie parameter `{name}`, which no `Cookie` header \
+                 can carry"
             ),
         }
     }
