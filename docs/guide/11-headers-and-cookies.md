@@ -131,6 +131,17 @@ A cookie field name is accepted when `cookie::is_name` holds: not empty, no
 give it, and no name a client may send is refused. A property test checks
 that `is_name` agrees with the round trip of the Lean theorem below.
 
+`is_name` speaks about the parser, which works on any bytes. HTTP itself is
+stricter: a header value cannot hold control characters such as a line feed,
+so a field named `bad\nname` is accepted at registration but no request can
+ever carry it, and a required field of that name always answers `422`.
+
+One limit of OpenAPI, not of RastApi: the specification tells tools to ignore
+header parameters named `Accept`, `Content-Type` and `Authorization`. A
+`Header<T>` field with one of those names is read and validated as any other
+and is listed in `/openapi.json`, but Swagger UI at `/docs` will not show it
+or send it.
+
 ## The `Cookie` header grammar (critical algorithm C7)
 
 `cookie::parse(header: &[u8])` returns an iterator of `(name, value)` byte

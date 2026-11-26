@@ -197,10 +197,12 @@ pub fn serialize<'a>(pairs: impl IntoIterator<Item = (&'a [u8], &'a [u8])>) -> V
 /// True when `name` is a name [`parse`] can produce: not empty, no `=` and
 /// no `;`, and no space or tab at either end.
 ///
-/// These are the names a `Cookie` header can carry, and exactly the name
-/// conditions of a well-formed pair (see [`serialize`]); [`Cookie`] accepts
-/// no other field name. Nothing else is required: `a b`, `"q"` or `é` are
-/// names, since a client may send them and [`parse`] reads them back.
+/// These are exactly the name conditions of a well-formed pair (see
+/// [`serialize`]); [`Cookie`] accepts no other field name. Nothing else is
+/// required: `a b`, `"q"` or `é` are names, since a client may send them
+/// and [`parse`] reads them back. The check is about the parser, which
+/// works on any bytes: a name holding a control character such as a line
+/// feed passes it, although HTTP lets no request carry such a header value.
 ///
 /// # Examples
 ///
