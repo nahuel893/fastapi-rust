@@ -10,6 +10,9 @@ use rastapi::{Field, Json, ParamValues, Params, Path, Query, RastApi};
 use rastapi_bench::{config_from_env_or_exit, run_on_runtime};
 use serde_json::{Value, json};
 
+use rastapi::{Definitions, JsonSchema, ObjectSchema, Schema};
+use serde::{Deserialize, Serialize};
+
 /// Scenario `plain-json`.
 async fn plain_json() -> Json<Value> {
     Json(json!({"message": "Hello World"}))
@@ -48,12 +51,44 @@ async fn query_params(Query(search): Query<Search>) -> Json<Value> {
     Json(json!({"q": search.q, "skip": search.skip, "limit": search.limit}))
 }
 
+/// The body of scenario `json-body`.
+#[derive(Serialize, Deserialize)]
+struct Item {
+    name: String,
+    price: f64,
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+impl Schema for Item {
+    fn schema() -> JsonSchema {
+        JsonSchema::reference("Item")
+    }
+
+    fn definitions(definitions: &mut Definitions) {
+        definitions.define::<Self>("Item", |definitions| {
+            JsonSchema::Object(
+                ObjectSchema::new()
+                    .required("name", definitions.schema_of::<String>())
+                    .required("price", definitions.schema_of::<f64>())
+                    .optional("tags", definitions.schema_of::<Vec<String>>()),
+            )
+        });
+    }
+}
+
+/// Scenario `json-body`.
+async fn json_body(Json(item): Json<Item>) -> Json<Item> {
+    Json(item)
+}
+
 fn main() -> ExitCode {
     let config = config_from_env_or_exit();
     let app = RastApi::new()
         .get("/", plain_json)
         .get("/items/{item_id}", path_param)
-        .get("/search", query_params);
+        .get("/search", query_params)
+        .post("/items", json_body);
     let addr = SocketAddr::from(([127, 0, 0, 1], config.port));
     match run_on_runtime(config.threads, app.serve(addr)) {
         Ok(Ok(())) => ExitCode::SUCCESS,

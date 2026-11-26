@@ -11,10 +11,13 @@ use std::process::ExitCode;
 use axum::extract::{Path, Query};
 use axum::http::StatusCode;
 use axum::routing::get;
+use axum::routing::post;
 use axum::{Json, Router};
 use rastapi_bench::{config_from_env_or_exit, run_on_runtime};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
+
+use serde::{Deserialize, Serialize};
 
 /// Scenario `plain-json`.
 async fn plain_json() -> Json<Value> {
@@ -44,11 +47,26 @@ async fn query_params(
     Ok(Json(json!({"q": q, "skip": skip, "limit": limit})))
 }
 
+/// The body of scenario `json-body`.
+#[derive(Serialize, Deserialize)]
+struct Item {
+    name: String,
+    price: f64,
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+/// Scenario `json-body`.
+async fn json_body(Json(item): Json<Item>) -> Json<Item> {
+    Json(item)
+}
+
 async fn serve(addr: SocketAddr) -> std::io::Result<()> {
     let router = Router::new()
         .route("/", get(plain_json))
         .route("/items/{item_id}", get(path_param))
-        .route("/search", get(query_params));
+        .route("/search", get(query_params))
+        .route("/items", post(json_body));
     let listener = TcpListener::bind(addr).await?;
     axum::serve(listener, router).await
 }

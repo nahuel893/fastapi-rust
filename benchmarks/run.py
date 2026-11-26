@@ -135,6 +135,19 @@ SCENARIOS = [
             "`q: str, skip: int = 0, limit: int = 10` in FastAPI)."
         ),
     ),
+    Scenario(
+        name="json-body",
+        method="POST",
+        path="/items",
+        body=b'{"name":"Widget","price":9.99,"tags":["a","b"]}',
+        content_type="application/json",
+        description=(
+            '`POST /items` with `{"name":"Widget","price":9.99,"tags":["a","b"]}`, '
+            "returning the same object: a JSON body deserialized into a struct and "
+            "serialized back (`Json<Item>` in RastApi and `axum`, a pydantic `Item` "
+            "model as body and return value in FastAPI)."
+        ),
+    ),
 ]
 
 
