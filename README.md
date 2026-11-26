@@ -88,6 +88,7 @@ Each has a runnable example in `crates/rastapi/examples/` and a guide chapter:
 | JSON bodies and named schemas | `json_body` | [step 6](docs/guide/06-json-body.md) |
 | Documented responses and status codes | `responses` | [step 9](docs/guide/09-responses.md) |
 | Headers and cookies | `headers_cookies` | [step 11](docs/guide/11-headers-and-cookies.md) |
+| One `422` reporting every argument that failed | any of the above | [step 14](docs/guide/14-error-collection.md) |
 
 ## Documentation
 

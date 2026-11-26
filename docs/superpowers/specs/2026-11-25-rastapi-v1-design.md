@@ -425,6 +425,7 @@ accept invalid data, or publish documentation that differs from behavior.
 | C5 | Agreement between validator and schema | 8 | A value is accepted by the validator if and only if it conforms to the JSON Schema published for it |
 | C6 | Error location (`loc`) construction for nested values | 4, 8 | Every reported location is a real path into the input, pointing at the offending value |
 | C7 | Cookie header parsing | 11 | Never fails on arbitrary input; parsing a serialized cookie list returns the same list |
+| C8 | Collection of argument rejections | 14 | The first rejection that is not a validation error is the answer; the handler runs exactly when every argument was read; otherwise every validation error of every argument is reported, in argument order, and nothing else |
 
 C5 is the central promise of a FastAPI-like framework: the documentation and
 the behavior cannot drift apart.

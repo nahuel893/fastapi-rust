@@ -261,10 +261,7 @@ once the full measurement is run.
 | Cookie value escapes (`"\073"`) | decoded, as Python's `http.cookies` (`;`) | kept as written (`\073`) |
 | A cookie piece without `=` (`b`) | a cookie with the empty name and value `b` | skipped |
 | A cookie read as a `list` | not available: Starlette keeps one value per name | `Vec<T>`: every pair |
-| Errors of a header *and* a cookie argument | all reported | the first argument that fails answers; within one argument, every error is reported |
-
-The last row comes from `axum`: extractors run one after the other and the
-first rejection ends the request, as it already does for `Path` and `Query`.
+| Errors of a header *and* a cookie argument | all reported, headers first | all reported, in the order of the handler's arguments ([step 14](14-error-collection.md)) |
 
 ## Running it
 
@@ -275,6 +272,7 @@ curl -H 'X-Token: secret' -H 'User-Agent: curl' \
      http://127.0.0.1:8000/me
 # {"token":"secret","agent":"curl","session":"abc123","theme":"dark","recent":["a","b"]}
 curl -H 'Cookie: theme=dark' http://127.0.0.1:8000/me
-# {"detail":[{"type":"missing","loc":["header","x-token"],"msg":"Field required","input":null}]}
+# {"detail":[{"type":"missing","loc":["header","x-token"],"msg":"Field required","input":null},
+#            {"type":"missing","loc":["cookie","session"],"msg":"Field required","input":null}]}
 curl http://127.0.0.1:8000/openapi.json
 ```

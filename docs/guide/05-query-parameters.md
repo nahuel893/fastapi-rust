@@ -243,7 +243,7 @@ and reading three parameters, one of them from its default. The numbers are in
 | `title` in each schema | `"Skip"`, `"Limit"`, ... | none |
 | Integer text `1.0`, ` 1`, `1_000` | accepted (Pydantic) | `int_parsing`, as for path parameters (step 4) |
 | A default on an `Option` or a `Vec` | allowed | not available: `Field::default` needs a `FromParam` type |
-| Errors of several arguments (two `Query`, or `Path` and `Query`) | all reported in one `422` | each argument is an `axum` extractor, and `axum` stops at the first one that rejects: the `422` holds that argument's errors only. Within one `Query<T>`, every error is reported. Collecting across arguments comes in a later step |
+| Errors of several arguments (two `Query`, or `Path` and `Query`) | all reported in one `422`: path, query, header, cookie, then body | all reported in one `422`, in the order of the handler's arguments ([step 14](14-error-collection.md)) |
 
 ## Running it
 
