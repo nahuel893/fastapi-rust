@@ -28,6 +28,7 @@
 //! ```
 
 mod app;
+mod definitions;
 mod docs;
 mod endpoint;
 mod error;
@@ -44,6 +45,7 @@ mod validation;
 
 pub use app::RastApi;
 pub use axum::Json;
+pub use definitions::{Definitions, SchemaError};
 pub use endpoint::Endpoint;
 pub use error::{BuildError, RouteError, ServeError};
 pub use operation::{

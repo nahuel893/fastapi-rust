@@ -10,6 +10,8 @@
 
 use serde_json::{Map, Number, Value, json};
 
+use crate::definitions::Definitions;
+
 /// A JSON Schema fragment in the OpenAPI 3.1 dialect.
 ///
 /// It is built by [`Schema::schema`] and rendered as JSON by
@@ -165,7 +167,8 @@ pub enum JsonSchema {
     /// `components.schemas`, by name.
     ///
     /// It renders as `{"$ref":"#/components/schemas/<name>"}`. Build it with
-    /// [`JsonSchema::reference`].
+    /// [`JsonSchema::reference`]; the name is defined with
+    /// [`Definitions::define`].
     ///
     /// # Examples
     ///
@@ -340,6 +343,43 @@ pub trait Schema {
     /// ```
     #[must_use]
     fn schema() -> JsonSchema;
+
+    /// Registers the named schemas this type refers to. Default: none.
+    ///
+    /// A type documented by name defines its name here, with
+    /// [`Definitions::define`], and returns [`JsonSchema::reference`] from
+    /// [`schema`](Schema::schema). `Option<T>` and `Vec<T>` forward to `T`.
+    /// Ask for a type's schema with [`Definitions::schema_of`], which calls
+    /// both.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{Definitions, JsonSchema, ObjectSchema, Schema};
+    ///
+    /// /// `struct Point { x: i32, y: i32 }`
+    /// struct Point;
+    ///
+    /// impl Schema for Point {
+    ///     fn schema() -> JsonSchema {
+    ///         JsonSchema::reference("Point")
+    ///     }
+    ///
+    ///     fn definitions(definitions: &mut Definitions) {
+    ///         definitions.define::<Self>("Point", |definitions| {
+    ///             JsonSchema::Object(ObjectSchema::new()
+    ///                 .required("x", definitions.schema_of::<i32>())
+    ///                 .required("y", definitions.schema_of::<i32>()))
+    ///         });
+    ///     }
+    /// }
+    ///
+    /// let mut definitions = Definitions::new();
+    /// <Option<Point>>::definitions(&mut definitions);
+    ///
+    /// assert_eq!(definitions.finish().unwrap()[0].0, "Point");
+    /// ```
+    fn definitions(_definitions: &mut Definitions) {}
 }
 
 impl Schema for bool {
@@ -476,6 +516,10 @@ impl<T: Schema> Schema for Option<T> {
     fn schema() -> JsonSchema {
         JsonSchema::nullable(T::schema())
     }
+
+    fn definitions(definitions: &mut Definitions) {
+        T::definitions(definitions);
+    }
 }
 
 impl<T: Schema> Schema for Vec<T> {
@@ -484,16 +528,22 @@ impl<T: Schema> Schema for Vec<T> {
             items: Box::new(T::schema()),
         }
     }
+
+    fn definitions(definitions: &mut Definitions) {
+        T::definitions(definitions);
+    }
 }
 
 /// Where a [`JsonSchema::Ref`] points: the named schemas of the OpenAPI
 /// document.
-const COMPONENTS_PREFIX: &str = "#/components/schemas/";
+pub(crate) const COMPONENTS_PREFIX: &str = "#/components/schemas/";
 
 impl JsonSchema {
     /// A reference to the named schema `name` of `components.schemas`.
     ///
-    /// The name must be defined by the type whose schema this is.
+    /// The name must be defined, with [`Definitions::define`], by the type
+    /// whose schema this is; a reference that nothing defines is reported as
+    /// [`SchemaError::DanglingReference`](crate::SchemaError::DanglingReference).
     ///
     /// # Examples
     ///
@@ -595,6 +645,11 @@ impl ObjectSchema {
     #[must_use]
     pub fn optional(self, name: &str, schema: JsonSchema) -> Self {
         self.property(name, schema, false)
+    }
+
+    /// The schema of every property, in declaration order.
+    pub(crate) fn schemas(&self) -> impl Iterator<Item = &JsonSchema> {
+        self.properties.iter().map(|property| &property.schema)
     }
 
     /// Adds a property, or replaces the one already named `name` in place.

@@ -6,6 +6,7 @@ use serde_json::{Map, Value, json};
 
 use crate::operation::Operation;
 use crate::registry::{Method, RouteRegistry};
+use crate::schema::JsonSchema;
 
 /// Where the document is served. Users cannot register a route here.
 pub(crate) const OPENAPI_PATH: &str = "/openapi.json";
@@ -16,20 +17,33 @@ pub(crate) const OPENAPI_PATH: &str = "/openapi.json";
 /// Keys keep their insertion order (`serde_json`'s `preserve_order`), and the
 /// registry lists routes sorted by path text and then by method, so the same
 /// set of routes always gives the same bytes.
+///
+/// `schemas`, the named schemas sorted by name, become
+/// `components.schemas`, after `paths`; the key is left out when there are
+/// none.
 pub(crate) fn document(
     title: &str,
     version: &str,
     registry: &RouteRegistry,
     operations: &HashMap<(String, Method), Operation>,
+    schemas: &[(String, JsonSchema)],
 ) -> Value {
-    json!({
+    let mut document = json!({
         "openapi": "3.1.0",
         "info": {
             "title": title,
             "version": version,
         },
         "paths": paths(registry, operations),
-    })
+    });
+    if !schemas.is_empty() {
+        let schemas: Map<String, Value> = schemas
+            .iter()
+            .map(|(name, schema)| (name.clone(), schema.to_value()))
+            .collect();
+        document["components"] = json!({ "schemas": schemas });
+    }
+    document
 }
 
 /// One entry per path text, holding one operation per method.

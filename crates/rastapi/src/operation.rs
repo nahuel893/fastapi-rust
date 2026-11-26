@@ -16,6 +16,9 @@ use crate::path_template::PathTemplate;
 use crate::registry::Method;
 use crate::schema::JsonSchema;
 
+use crate::definitions::Definitions;
+use crate::schema::Schema;
+
 /// The route an [`Operation`] belongs to: its method and its path template.
 ///
 /// It is handed to [`OperationInput::describe`], so that an argument can
@@ -439,6 +442,8 @@ pub struct Operation {
     parameters: Vec<Parameter>,
     request_body: Option<RequestBody>,
     validation: bool,
+    /// The named schemas the operation's schemas refer to.
+    definitions: Definitions,
 }
 
 impl Operation {
@@ -780,3 +785,43 @@ describes_nothing!(
     axum::http::Uri,
     axum::extract::Request
 );
+
+impl Operation {
+    /// The schema of `T`, registering what it needs in this operation.
+    ///
+    /// Use it, rather than `T::schema()`, for every schema the operation
+    /// documents: a struct's schema is a reference to its named schema, and
+    /// this is what puts that named schema in the document's
+    /// `components.schemas`. The named schemas are checked when the route is
+    /// registered; a problem rejects the route with
+    /// [`RouteError::InvalidSchema`](crate::RouteError::InvalidSchema).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{Operation, OperationError, OperationInput, RequestBody, RouteInfo, Schema};
+    ///
+    /// /// A JSON body of `T`, read some other way.
+    /// struct Body<T>(T);
+    ///
+    /// impl<T: Schema> OperationInput for Body<T> {
+    ///     fn describe(_route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
+    ///         let schema = operation.schema_of::<T>();
+    ///         operation.set_request_body(RequestBody::new("application/json", true, schema))
+    ///     }
+    /// }
+    /// ```
+    pub fn schema_of<T: Schema>(&mut self) -> JsonSchema {
+        self.definitions.schema_of::<T>()
+    }
+
+    /// The named schemas registered with [`schema_of`](Operation::schema_of).
+    pub(crate) fn definitions(&self) -> &Definitions {
+        &self.definitions
+    }
+
+    /// Moves the named schemas out, leaving none.
+    pub(crate) fn take_definitions(&mut self) -> Definitions {
+        std::mem::take(&mut self.definitions)
+    }
+}

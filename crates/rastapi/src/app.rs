@@ -8,6 +8,7 @@ use axum::http::{HeaderValue, header};
 use axum::routing::{self, MethodRouter};
 use tokio::net::{TcpListener, ToSocketAddrs};
 
+use crate::definitions::{self, Definitions};
 use crate::docs::{self, DOCS_PATH};
 use crate::endpoint::Endpoint;
 use crate::error::{BuildError, RouteError, ServeError};
@@ -60,6 +61,8 @@ pub struct RastApi {
     errors: Vec<RouteError>,
     title: String,
     version: String,
+    /// The named schemas of every accepted route, merged.
+    definitions: Definitions,
 }
 
 impl Default for RastApi {
@@ -71,6 +74,7 @@ impl Default for RastApi {
             errors: Vec::new(),
             title: "RastApi".to_owned(),
             version: "0.1.0".to_owned(),
+            definitions: Definitions::new(),
         }
     }
 }
@@ -261,8 +265,13 @@ impl RastApi {
         if !self.errors.is_empty() {
             return Err(BuildError::new(self.errors));
         }
-        let document =
-            openapi::document(&self.title, &self.version, &self.registry, &self.operations);
+        let document = openapi::document(
+            &self.title,
+            &self.version,
+            &self.registry,
+            &self.operations,
+            &self.definitions.schemas(),
+        );
         let body = Bytes::from(document.to_string());
         let serve_document = move || {
             let body = body.clone();
@@ -336,7 +345,7 @@ impl RastApi {
     ) -> Self {
         match self.accept(method, path, describe) {
             Ok(()) => self.router = self.router.route(path, method_router),
-            Err(error) => self.errors.push(error),
+            Err(errors) => self.errors.extend(errors),
         }
         self
     }
@@ -344,9 +353,29 @@ impl RastApi {
     /// Parses `path`, describes the handler's operation and adds the route to
     /// the registry, or says why it cannot be.
     ///
-    /// The handler is described before the route is registered, so a
-    /// rejected handler leaves the registry unchanged.
-    fn accept(&mut self, method: Method, path: &str, describe: Describe) -> Result<(), RouteError> {
+    /// The handler is described and its named schemas checked (alone and
+    /// against those of the routes accepted before) before the route is
+    /// registered, so a rejected route leaves the registry and the merged
+    /// schemas unchanged. A route has several errors only when its schemas
+    /// have several problems.
+    fn accept(
+        &mut self,
+        method: Method,
+        path: &str,
+        describe: Describe,
+    ) -> Result<(), Vec<RouteError>> {
+        self.accept_route(method, path, describe)
+            .map_err(|error| vec![error])?
+    }
+
+    /// `accept`, with every error but the schema problems as `Err`; those
+    /// are the inner `Result`.
+    fn accept_route(
+        &mut self,
+        method: Method,
+        path: &str,
+        describe: Describe,
+    ) -> Result<Result<(), Vec<RouteError>>, RouteError> {
         let template = PathTemplate::parse(path).map_err(|error| RouteError::InvalidPath {
             method,
             path: path.to_owned(),
@@ -365,6 +394,20 @@ impl RastApi {
             path: path.to_owned(),
             error,
         })?;
+        let mut referred = Vec::new();
+        definitions::references_in(&operation.to_value(), &mut referred);
+        let mut problems = operation.definitions().problems_with(referred);
+        problems.extend(self.definitions.conflicts_with(operation.definitions()));
+        if !problems.is_empty() {
+            return Ok(Err(problems
+                .into_iter()
+                .map(|error| RouteError::InvalidSchema {
+                    method,
+                    path: path.to_owned(),
+                    error,
+                })
+                .collect()));
+        }
         operation.complete(&route);
         let text = template.to_string();
         self.registry
@@ -382,7 +425,8 @@ impl RastApi {
                     }
                 }
             })?;
+        self.definitions.absorb(operation.take_definitions());
         self.operations.insert((text, method), operation);
-        Ok(())
+        Ok(Ok(()))
     }
 }

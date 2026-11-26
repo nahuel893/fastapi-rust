@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use crate::definitions::SchemaError;
 use crate::docs::DOCS_PATH;
 use crate::openapi::OPENAPI_PATH;
 use crate::operation::OperationError;
@@ -75,6 +76,18 @@ pub enum RouteError {
         path: String,
         /// What is wrong with the arguments.
         error: OperationError,
+    },
+    /// A named schema the handler's types register cannot be published:
+    /// two different types claim one name (also across routes), a name is
+    /// not valid, or a schema refers to a name nothing defines. A route with
+    /// several problems has one error per problem.
+    InvalidSchema {
+        /// The method of the route.
+        method: Method,
+        /// The path text.
+        path: String,
+        /// What is wrong with the schemas.
+        error: SchemaError,
     },
 }
 
@@ -190,6 +203,11 @@ impl fmt::Display for RouteError {
                 }
             }
             Self::InvalidHandler {
+                method,
+                path,
+                error,
+            } => write!(f, "{method} `{path}`: {error}"),
+            Self::InvalidSchema {
                 method,
                 path,
                 error,
