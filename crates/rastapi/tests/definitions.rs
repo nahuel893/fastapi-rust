@@ -376,7 +376,7 @@ fn a_returned_schema_whose_name_nothing_defines_is_dangling() {
 #[test]
 fn a_returned_schema_inside_a_definition_is_checked_once() {
     let mut definitions = Definitions::new();
-    definitions.define::<u8>("Holder", |definitions| definitions.schema_of::<TypoItem>());
+    definitions.define::<u8>("Holder", Definitions::schema_of::<TypoItem>);
 
     assert_eq!(
         definitions.finish(),
