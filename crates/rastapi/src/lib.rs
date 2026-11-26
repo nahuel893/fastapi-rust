@@ -55,5 +55,6 @@ pub use path::{Path, PathParams, PathRejection, PathSegment};
 pub use path_template::{PathTemplate, PathTemplateError, Segment};
 pub use query::{Query, QuerySource};
 pub use registry::{Method, RegistryError, RouteRegistry};
+pub use schema::ObjectSchema;
 pub use schema::{JsonSchema, Schema};
 pub use validation::{ErrorDetail, Loc, LocSegment, ValidationError};

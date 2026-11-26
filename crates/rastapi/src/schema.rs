@@ -13,9 +13,8 @@ use serde_json::{Map, Number, Value, json};
 /// A JSON Schema fragment in the OpenAPI 3.1 dialect.
 ///
 /// It is built by [`Schema::schema`] and rendered as JSON by
-/// [`to_value`](JsonSchema::to_value). New kinds of schema (objects and
-/// references) are added in later steps, so a `match` on it outside this crate
-/// needs a wildcard arm.
+/// [`to_value`](JsonSchema::to_value). New kinds of schema may be added in
+/// later steps, so a `match` on it outside this crate needs a wildcard arm.
 ///
 /// # Examples
 ///
@@ -142,6 +141,40 @@ pub enum JsonSchema {
     /// );
     /// ```
     Nullable(Box<JsonSchema>),
+    /// An object with named properties, some of them required; the schema of
+    /// a struct.
+    ///
+    /// It renders as `{"type":"object","properties":{..},"required":[..]}`,
+    /// properties in declaration order; `required` is left out when no
+    /// property is required.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{JsonSchema, ObjectSchema, Schema};
+    ///
+    /// let schema = JsonSchema::Object(ObjectSchema::new().required("name", String::schema()));
+    ///
+    /// assert_eq!(
+    ///     schema.to_value().to_string(),
+    ///     r#"{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}"#,
+    /// );
+    /// ```
+    Object(ObjectSchema),
+    /// A reference to a named schema of the OpenAPI document's
+    /// `components.schemas`, by name.
+    ///
+    /// It renders as `{"$ref":"#/components/schemas/<name>"}`. Build it with
+    /// [`JsonSchema::reference`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::JsonSchema;
+    ///
+    /// assert_eq!(JsonSchema::reference("Item"), JsonSchema::Ref("Item".to_owned()));
+    /// ```
+    Ref(String),
 }
 
 impl JsonSchema {
@@ -243,6 +276,8 @@ impl JsonSchema {
                 }
                 json!({ "anyOf": [inner.to_value(), { "type": "null" }] })
             }
+            JsonSchema::Object(object) => object.to_value(),
+            JsonSchema::Ref(name) => json!({ "$ref": format!("{COMPONENTS_PREFIX}{name}") }),
         }
     }
 }
@@ -448,5 +483,152 @@ impl<T: Schema> Schema for Vec<T> {
         JsonSchema::Array {
             items: Box::new(T::schema()),
         }
+    }
+}
+
+/// Where a [`JsonSchema::Ref`] points: the named schemas of the OpenAPI
+/// document.
+const COMPONENTS_PREFIX: &str = "#/components/schemas/";
+
+impl JsonSchema {
+    /// A reference to the named schema `name` of `components.schemas`.
+    ///
+    /// The name must be defined by the type whose schema this is.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::JsonSchema;
+    ///
+    /// assert_eq!(
+    ///     JsonSchema::reference("Item").to_value().to_string(),
+    ///     r##"{"$ref":"#/components/schemas/Item"}"##,
+    /// );
+    /// ```
+    #[must_use]
+    pub fn reference(name: &str) -> JsonSchema {
+        JsonSchema::Ref(name.to_owned())
+    }
+}
+
+/// The schema of a JSON object: named properties, in declaration order, each
+/// required or optional. It is the payload of [`JsonSchema::Object`].
+///
+/// Declaring a property whose name is already declared replaces the earlier
+/// declaration, in its original position: an object cannot have a key twice.
+///
+/// # Examples
+///
+/// The schema of `struct Item { name: String, price: f64, tags: Vec<String> }`
+/// in which `tags` may be left out:
+///
+/// ```
+/// use rastapi::{JsonSchema, ObjectSchema, Schema};
+///
+/// let item = ObjectSchema::new()
+///     .required("name", String::schema())
+///     .required("price", f64::schema())
+///     .optional("tags", <Vec<String>>::schema());
+///
+/// let value = JsonSchema::Object(item).to_value();
+/// assert_eq!(value["required"], serde_json::json!(["name", "price"]));
+/// ```
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ObjectSchema {
+    /// In declaration order; names are unique.
+    properties: Vec<Property>,
+}
+
+/// One property of an [`ObjectSchema`].
+#[derive(Debug, Clone, PartialEq)]
+struct Property {
+    name: String,
+    schema: JsonSchema,
+    required: bool,
+}
+
+impl ObjectSchema {
+    /// An object schema with no properties.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{JsonSchema, ObjectSchema};
+    ///
+    /// assert_eq!(
+    ///     JsonSchema::Object(ObjectSchema::new()).to_value().to_string(),
+    ///     r#"{"type":"object","properties":{}}"#,
+    /// );
+    /// ```
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds the property `name`, which every value must have.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{JsonSchema, ObjectSchema, Schema};
+    ///
+    /// let schema = JsonSchema::Object(ObjectSchema::new().required("id", u8::schema()));
+    ///
+    /// assert_eq!(schema.to_value()["required"][0], "id");
+    /// ```
+    #[must_use]
+    pub fn required(self, name: &str, schema: JsonSchema) -> Self {
+        self.property(name, schema, true)
+    }
+
+    /// Adds the property `name`, which a value may leave out.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{JsonSchema, ObjectSchema, Schema};
+    ///
+    /// let schema = JsonSchema::Object(ObjectSchema::new().optional("note", String::schema()));
+    ///
+    /// assert!(schema.to_value().get("required").is_none());
+    /// ```
+    #[must_use]
+    pub fn optional(self, name: &str, schema: JsonSchema) -> Self {
+        self.property(name, schema, false)
+    }
+
+    /// Adds a property, or replaces the one already named `name` in place.
+    fn property(mut self, name: &str, schema: JsonSchema, required: bool) -> Self {
+        let property = Property {
+            name: name.to_owned(),
+            schema,
+            required,
+        };
+        match self.properties.iter_mut().find(|p| p.name == name) {
+            Some(existing) => *existing = property,
+            None => self.properties.push(property),
+        }
+        self
+    }
+
+    fn to_value(&self) -> Value {
+        let mut object = Map::new();
+        object.insert("type".to_owned(), Value::from("object"));
+        let properties: Map<String, Value> = self
+            .properties
+            .iter()
+            .map(|property| (property.name.clone(), property.schema.to_value()))
+            .collect();
+        object.insert("properties".to_owned(), Value::Object(properties));
+        let required: Vec<Value> = self
+            .properties
+            .iter()
+            .filter(|property| property.required)
+            .map(|property| Value::from(property.name.as_str()))
+            .collect();
+        if !required.is_empty() {
+            object.insert("required".to_owned(), Value::Array(required));
+        }
+        Value::Object(object)
     }
 }

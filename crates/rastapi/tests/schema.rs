@@ -322,3 +322,90 @@ fn non_finite_floats_serialize_as_null() {
     assert_eq!(serde_json::to_string(&f64::INFINITY).unwrap(), "null");
     assert_eq!(serde_json::to_string(&f32::NEG_INFINITY).unwrap(), "null");
 }
+
+/// Object and reference schemas (step 6).
+mod objects {
+    use rastapi::{JsonSchema, ObjectSchema, Schema};
+
+    #[test]
+    fn an_object_lists_its_properties_in_declaration_order_then_the_required_ones() {
+        let schema = JsonSchema::Object(
+            ObjectSchema::new()
+                .required("name", String::schema())
+                .optional("tags", <Vec<String>>::schema())
+                .required("price", bool::schema()),
+        );
+
+        assert_eq!(
+            schema.to_value().to_string(),
+            r#"{"type":"object","properties":{"name":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},"price":{"type":"boolean"}},"required":["name","price"]}"#
+        );
+    }
+
+    #[test]
+    fn an_object_without_required_properties_omits_required() {
+        let schema = JsonSchema::Object(ObjectSchema::new().optional("note", String::schema()));
+
+        assert_eq!(
+            schema.to_value().to_string(),
+            r#"{"type":"object","properties":{"note":{"type":"string"}}}"#
+        );
+    }
+
+    #[test]
+    fn an_object_without_properties_has_empty_properties() {
+        assert_eq!(
+            JsonSchema::Object(ObjectSchema::new())
+                .to_value()
+                .to_string(),
+            r#"{"type":"object","properties":{}}"#
+        );
+    }
+
+    #[test]
+    fn declaring_a_property_again_replaces_it_in_its_first_position() {
+        let schema = JsonSchema::Object(
+            ObjectSchema::new()
+                .required("a", String::schema())
+                .required("b", String::schema())
+                .optional("a", bool::schema()),
+        );
+
+        assert_eq!(
+            schema.to_value().to_string(),
+            r#"{"type":"object","properties":{"a":{"type":"boolean"},"b":{"type":"string"}},"required":["b"]}"#
+        );
+    }
+
+    #[test]
+    fn object_schemas_with_the_same_properties_are_equal() {
+        let one = ObjectSchema::new().required("a", String::schema());
+        let two = ObjectSchema::new().required("a", String::schema());
+
+        assert_eq!(one, two);
+        assert_ne!(one, ObjectSchema::new().optional("a", String::schema()));
+    }
+
+    #[test]
+    fn a_reference_points_into_the_components() {
+        let schema = JsonSchema::reference("Item");
+
+        assert_eq!(schema, JsonSchema::Ref("Item".to_owned()));
+        assert_eq!(
+            schema.to_value().to_string(),
+            r##"{"$ref":"#/components/schemas/Item"}"##
+        );
+    }
+
+    #[test]
+    fn references_nest_like_any_other_schema() {
+        let schema = JsonSchema::Array {
+            items: Box::new(JsonSchema::nullable(JsonSchema::reference("Node"))),
+        };
+
+        assert_eq!(
+            schema.to_value().to_string(),
+            r##"{"type":"array","items":{"anyOf":[{"$ref":"#/components/schemas/Node"},{"type":"null"}]}}"##
+        );
+    }
+}
