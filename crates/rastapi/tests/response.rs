@@ -1033,3 +1033,128 @@ async fn an_undocumented_error_side_with_a_status_documents_that_status() {
     let (status, _, body) = send(app(), "GET", "/").await;
     assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, "nope"));
 }
+
+// RastApi's own response types document what they answer.
+
+async fn checked(Path(id): Path<u32>) -> Result<Json<u32>, rastapi::ValidationError> {
+    if id < 10 {
+        Ok(Json(id))
+    } else {
+        Err(rastapi::ValidationError::new(rastapi::ErrorDetail::new(
+            "too_large",
+            rastapi::Loc::new().key("path").key("id"),
+            "Too large",
+            id,
+        )))
+    }
+}
+
+#[tokio::test]
+async fn a_validation_error_documents_the_validation_entry_once() {
+    let app = || RastApi::new().get("/items/{id}", checked);
+
+    let responses = operation(app(), "get", "/items/{id}").await;
+
+    assert!(
+        responses.ends_with(&format!(
+            r#""responses":{{"200":{{"description":"Successful Response",{JSON_U32}}},"422":{{"description":"Validation Error"}}}}}}"#
+        )),
+        "{responses}"
+    );
+    let (status, headers, body) = send(app(), "GET", "/items/12").await;
+    assert_eq!(
+        (status, content_type(&headers)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "application/json")
+    );
+    assert_eq!(
+        body,
+        r#"{"detail":[{"type":"too_large","loc":["path","id"],"msg":"Too large","input":12}]}"#
+    );
+}
+
+#[tokio::test]
+async fn a_validation_error_without_validated_arguments_documents_422() {
+    let app = RastApi::new().get("/", || async {
+        let r: Result<Json<u32>, rastapi::ValidationError> = Ok(Json(1));
+        r
+    });
+
+    assert_eq!(
+        operation(app, "get", "/").await,
+        format!(
+            r#"{{"responses":{{"200":{{"description":"Successful Response",{JSON_U32}}},"422":{{"description":"Validation Error"}}}}}}"#
+        )
+    );
+}
+
+/// The keys of the documented responses of the only route of `app`.
+async fn statuses(app: RastApi, method: &str, path: &str) -> Vec<String> {
+    let documented: Value = serde_json::from_str(&operation(app, method, path).await).unwrap();
+    documented["responses"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn rejections_document_every_status_they_answer() {
+    let app = || {
+        RastApi::new()
+            .get("/path", || async {
+                let r: Result<Json<u32>, rastapi::PathRejection> = Ok(Json(1));
+                r
+            })
+            .get("/json", || async {
+                let r: Result<Json<u32>, rastapi::JsonRejection> =
+                    Err(rastapi::JsonRejection::UnsupportedMediaType);
+                r
+            })
+    };
+
+    assert_eq!(statuses(app(), "get", "/path").await, ["200", "422", "500"]);
+    let path: Value = serde_json::from_str(&operation(app(), "get", "/path").await).unwrap();
+    assert_eq!(
+        path["responses"]["500"].to_string(),
+        r#"{"description":"Internal Server Error","content":{"text/plain; charset=utf-8":{"schema":{"type":"string"}}}}"#
+    );
+
+    assert_eq!(
+        statuses(app(), "get", "/json").await,
+        ["200", "400", "413", "415", "422"]
+    );
+    let json: Value = serde_json::from_str(&operation(app(), "get", "/json").await).unwrap();
+    assert_eq!(
+        json["responses"]["415"].to_string(),
+        r#"{"description":"Unsupported Media Type","content":{"application/json":{"schema":{"type":"object","properties":{"detail":{"type":"string"}},"required":["detail"]}}}}"#
+    );
+    for status in ["400", "413"] {
+        assert_eq!(
+            json["responses"][status]["content"].to_string(),
+            r#"{"text/plain; charset=utf-8":{"schema":{"type":"string"}}}"#,
+            "{status}"
+        );
+    }
+    let (status, headers, body) = send(app(), "GET", "/json").await;
+    assert_eq!(
+        (status, content_type(&headers)),
+        (StatusCode::UNSUPPORTED_MEDIA_TYPE, "application/json")
+    );
+    assert_eq!(
+        body,
+        r#"{"detail":"Expected request with `Content-Type: application/json`"}"#
+    );
+}
+
+#[tokio::test]
+async fn infallible_documents_nothing() {
+    let app = RastApi::new().get("/", || async {
+        Ok::<_, std::convert::Infallible>(Json(1_u32))
+    });
+
+    assert_eq!(
+        operation(app, "get", "/").await,
+        format!(r#"{{"responses":{{"200":{{"description":"Successful Response",{JSON_U32}}}}}}}"#)
+    );
+}

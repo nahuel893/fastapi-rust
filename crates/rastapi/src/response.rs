@@ -15,8 +15,11 @@ use axum::body::Body;
 use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 
+use crate::json::JsonRejection;
 use crate::operation::{Operation, OperationError, ResponseDoc, RouteInfo, is_body_less};
-use crate::schema::{JsonSchema, Schema};
+use crate::path::PathRejection;
+use crate::schema::{JsonSchema, ObjectSchema, Schema};
+use crate::validation::ValidationError;
 
 /// The content type `axum` sends for text: `String`, `&str` and `Cow<str>`.
 const TEXT_PLAIN: &str = "text/plain; charset=utf-8";
@@ -330,6 +333,50 @@ macro_rules! documents_nothing {
 documents_nothing!(StatusCode, Response);
 
 impl<T> OperationOutput for (StatusCode, T) {
+    fn describe(_: &RouteInfo<'_>, _: &mut Operation) -> Result<(), OperationError> {
+        Ok(())
+    }
+}
+
+// RastApi's own answers document what they send.
+
+// The `422` of a [`ValidationError`] is the entry the extractors that
+// validate add, so a route documents it once whoever adds it.
+impl OperationOutput for ValidationError {
+    fn describe(_: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
+        operation.may_fail_validation();
+        Ok(())
+    }
+}
+
+// `422` for values that do not convert; `500` with a text message for a
+// route whose parameter count does not match, which only happens outside
+// `RastApi`.
+impl OperationOutput for PathRejection {
+    fn describe(route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
+        ValidationError::describe(route, operation)?;
+        operation.add_response(500, ResponseDoc::content(TEXT_PLAIN, JsonSchema::String))
+    }
+}
+
+// `415` with `{"detail": ...}` for a wrong `Content-Type`; `400` and `413`
+// with `axum`'s text message for a body that cannot be read or is over the
+// limit; `422` for a body that is not the expected JSON.
+impl OperationOutput for JsonRejection {
+    fn describe(route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
+        operation.add_response(400, ResponseDoc::content(TEXT_PLAIN, JsonSchema::String))?;
+        operation.add_response(413, ResponseDoc::content(TEXT_PLAIN, JsonSchema::String))?;
+        let detail = ObjectSchema::new().required("detail", JsonSchema::String);
+        operation.add_response(
+            415,
+            ResponseDoc::content("application/json", JsonSchema::Object(detail)),
+        )?;
+        ValidationError::describe(route, operation)
+    }
+}
+
+// The error side of a handler that cannot fail is never answered.
+impl OperationOutput for std::convert::Infallible {
     fn describe(_: &RouteInfo<'_>, _: &mut Operation) -> Result<(), OperationError> {
         Ok(())
     }
