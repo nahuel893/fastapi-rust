@@ -14,26 +14,34 @@ pieces were added:
 
 `Endpoint` now requires every return type to implement `OperationOutput`.
 
-> This chapter covers the first phase of the step. Struct responses, which
-> need the object schemas and `Json<T>` of step 6, and the `response-model`
-> benchmark scenario come in its second phase.
+A struct answered as `Json<T>` is published once, under
+`components.schemas`, and referred to with `$ref`, like a struct read as a
+body in step 6.
 
 ## The same app in FastAPI and in RastApi
 
 ```python
 from fastapi import FastAPI, HTTPException, Response
+from pydantic import BaseModel
 
 app = FastAPI()
 
-@app.post("/items", status_code=201)
-async def create_item():
-    return {"item_id": 1}
+class Item(BaseModel):
+    item_id: int
+    name: str
 
-@app.get("/items/{item_id}", responses={404: {"description": "Not Found"}})
+class Problem(BaseModel):
+    detail: str
+
+@app.post("/items", status_code=201, response_model=Item)
+async def create_item():
+    return {"item_id": 1, "name": "Widget"}
+
+@app.get("/items/{item_id}", response_model=Item, responses={404: {"model": Problem}})
 async def read_item(item_id: int):
     if item_id != 1:
         raise HTTPException(status_code=404, detail=f"item {item_id} not found")
-    return {"item_id": item_id}
+    return {"item_id": item_id, "name": "Widget"}
 
 @app.delete("/items/{item_id}", status_code=204)
 async def delete_item(item_id: int):
@@ -41,18 +49,40 @@ async def delete_item(item_id: int):
 ```
 
 ```rust
-use rastapi::{Created, Json, NoContent, Path, RastApi, Status};
-use serde_json::{Value, json};
+use rastapi::{Created, Definitions, Json, JsonSchema, NoContent, ObjectSchema, Path, RastApi, Schema, Status};
+use serde::Serialize;
 
-async fn create_item() -> Created<Json<Value>> {
-    Status(Json(json!({"item_id": 1})))
+#[derive(Serialize)]
+struct Item {
+    item_id: u32,
+    name: String,
 }
 
-async fn read_item(Path(item_id): Path<u32>) -> Result<Json<Value>, Status<404, String>> {
+// Written by hand until step 7 derives it; `Problem { detail: String }` is
+// the same with its own name and field.
+impl Schema for Item {
+    fn schema() -> JsonSchema {
+        JsonSchema::reference("Item")
+    }
+
+    fn definitions(definitions: &mut Definitions) {
+        definitions.define::<Self>("Item", |definitions| {
+            JsonSchema::Object(ObjectSchema::new()
+                .required("item_id", definitions.schema_of::<u32>())
+                .required("name", definitions.schema_of::<String>()))
+        });
+    }
+}
+
+async fn create_item() -> Created<Json<Item>> {
+    Status(Json(Item { item_id: 1, name: "Widget".to_owned() }))
+}
+
+async fn read_item(Path(item_id): Path<u32>) -> Result<Json<Item>, Status<404, Json<Problem>>> {
     if item_id == 1 {
-        Ok(Json(json!({"item_id": item_id})))
+        Ok(Json(Item { item_id, name: "Widget".to_owned() }))
     } else {
-        Err(Status(format!("item {item_id} not found")))
+        Err(Status(Json(Problem { detail: format!("item {item_id} not found") })))
     }
 }
 
@@ -66,8 +96,11 @@ let app = RastApi::new()
     .delete("/items/{item_id}", delete_item);
 ```
 
-In FastAPI the status code lives in the decorator (`status_code=201`) and the
-extra responses in a dictionary (`responses={404: ...}`); both can drift away
+The full program is `crates/rastapi/examples/responses.rs`.
+
+In FastAPI the status code lives in the decorator (`status_code=201`), the
+response model in another argument (`response_model=Item`) and the extra
+responses in a dictionary (`responses={404: ...}`). All three can drift away
 from what the function really returns. In RastApi they are the return type,
 so the compiler keeps the code and the documentation together:
 `Status<201, Json<T>>` answers `201` *and* documents `201`, never `200`.
@@ -77,16 +110,16 @@ so the compiler keeps the code and the documentation together:
 ```json
 "responses": {
   "200": {"description": "Successful Response",
-          "content": {"application/json": {"schema": {}}}},
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Item"}}}},
   "404": {"description": "Not Found",
-          "content": {"text/plain; charset=utf-8": {"schema": {"type": "string"}}}},
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Problem"}}}},
   "422": {"description": "Validation Error"}
 }
 ```
 
-The schema of `Json<Value>` is `{}`, JSON Schema's "anything": a
-`serde_json::Value` can hold any JSON. A typed `Json<T>` publishes the schema
-of `T`.
+and `Item` and `Problem` appear once each under `components.schemas`, even
+though `Item` is answered by two routes. A `Json<serde_json::Value>` is
+documented as `{}`, JSON Schema's "anything": a `Value` can hold any JSON.
 
 ## Describing a return type: `OperationOutput`
 
@@ -144,6 +177,43 @@ The responses are rendered in ascending order of status, so the document stays
 the same byte for byte whatever order they were added in. The `422
 Validation Error` of step 4 is unchanged and takes its place in that order;
 if the handler documents a `422` of its own, that one is kept.
+
+## Struct responses: `schema_of` and `components.schemas`
+
+A struct's schema is a reference, `{"$ref": "#/components/schemas/Item"}`;
+its object schema is a *named* schema that has to be registered so the
+document can publish it (step 6). `Json<T>` therefore documents its response
+through `Operation::schema_of`, not `T::schema()`:
+
+```rust
+impl<T: Schema> OperationOutput for Json<T> {
+    fn describe(_: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
+        let schema = operation.schema_of::<T>();
+        operation.add_response(200, ResponseDoc::content("application/json", schema))
+    }
+}
+```
+
+`schema_of` returns the same schema as `T::schema()` and also registers, in
+the route's operation, every named schema `T` needs (`Vec<Item>` registers
+`Item`). When the route is registered the app checks that every `$ref` in the
+operation has its named schema, then merges the route's named schemas into
+the document's. So:
+
+- a struct used only as a response is published, like one read as a body;
+- the same struct as body and response of one route, or answered by several
+  routes, is published once;
+- two different types that claim the same name are a registration error
+  (`RouteError::InvalidSchema`), wherever each is used.
+
+`Status` and `Result` describe their inner types on the same operation, so a
+struct inside `Created<Json<Item>>` or on the error side of a `Result` is
+registered too.
+
+A return type of your own that answers a struct must do the same: build the
+schema with `operation.schema_of::<T>()`. With `T::schema()` the document
+would hold a `$ref` to a name nobody registered, and the route is rejected
+with `SchemaError::DanglingReference`, before any request.
 
 ## How `Endpoint` reads the return type
 
@@ -256,15 +326,11 @@ Before this step, every operation rendered `"200": {"description":
 
 An operation whose return type documents nothing (`()`, `StatusCode`,
 `Undocumented<T>`) renders exactly the bytes it rendered before. The tests of
-earlier steps whose handlers return text were updated to expect the new
-entry; nothing else in them changed.
+earlier steps whose handlers return text or `Json<T>` were updated to expect
+the new entry; nothing else in them changed.
 
 ## Known gaps
 
-- **Struct responses.** Until step 6's object schemas arrive, `Json<T>` can
-  only document the types that implement `Schema` today (numbers, strings,
-  `Vec`, `Option`, `serde_json::Value`). The second phase of this step adds
-  struct responses as `$ref`s to `components.schemas`.
 - **Non-finite floats.** Step 3 left this to step 9: `Json<f64>` holding `NaN`
   or an infinity is written as `null`, which `{"type":"number"}` does not
   accept. It is still the case. The schema describes every value that has a
@@ -278,6 +344,17 @@ entry; nothing else in them changed.
 - **Other `axum` response types** (`Redirect`, `Bytes`, header tuples such as
   `(HeaderMap, T)`) have no `OperationOutput`; wrap them in `Undocumented`.
 
+## Benchmark scenario
+
+`response-model`: `GET /users/7` answering
+`{"id":7,"name":"Ada Lovelace","email":"ada@example.com","tags":["admin","math"]}`.
+The stored user also holds a password, which the answer leaves out. FastAPI
+returns the stored dict and lets `response_model=User` validate and filter it
+on every request. RastApi and `axum` turn the record into a `User` struct,
+which has no password field, and answer `Json<User>`: the filter is the type,
+so it costs a move, not a validation. The numbers are in `docs/benchmarks.md`
+once the full measurement is run.
+
 ## Known differences from FastAPI
 
 | Case | FastAPI | RastApi |
@@ -288,6 +365,8 @@ entry; nothing else in them changed.
 | Description of a main response with a non-`2xx` code | "Successful Response" | the reason phrase ("Not Found") |
 | A body declared for `204` | dropped from the document | a registration error |
 | Several possible statuses for one return type | documented as declared | documented once each; the same status with different content is a registration error |
+| Leaving fields out of an answer (`response_model`) | the returned value is validated against the model and filtered on every response; a value that does not fit is a `500` | the answer is a struct of the response type; a field it does not have cannot be sent, and a value that does not fit does not compile |
+| The response model's schema | under `components.schemas`, named after the class | under `components.schemas`, named by its `Schema` implementation |
 
 ## Running it
 
