@@ -246,12 +246,46 @@ fn with_status_moves_every_response_described_inside_to_the_status() {
 }
 
 #[test]
-fn with_status_that_documents_nothing_adds_nothing() {
+fn with_status_that_documents_nothing_documents_the_status_without_content() {
     let mut operation = Operation::default();
 
     operation.with_status(201, |_| Ok(())).unwrap();
 
-    assert_eq!(operation.to_value().to_string(), OK);
+    assert_eq!(
+        operation.to_value().to_string(),
+        r#"{"responses":{"201":{"description":"Successful Response"}}}"#
+    );
+}
+
+#[test]
+fn with_status_rejects_a_status_outside_100_to_999_even_when_nothing_is_documented() {
+    for status in [0, 99, 1000, u16::MAX] {
+        let mut operation = Operation::default();
+
+        assert_eq!(
+            operation.with_status(status, |_| Ok(())),
+            Err(OperationError::InvalidStatus { status })
+        );
+        assert_eq!(
+            operation.with_status(status, |inner| inner
+                .add_response(200, ResponseDoc::empty())),
+            Err(OperationError::InvalidStatus { status })
+        );
+        assert_eq!(operation, Operation::default());
+    }
+}
+
+#[test]
+fn a_blank_response_content_type_is_an_error() {
+    for blank in [" ", "   ", "\t"] {
+        let mut operation = Operation::default();
+
+        assert_eq!(
+            operation.add_response(200, ResponseDoc::content(blank, JsonSchema::String)),
+            Err(OperationError::EmptyResponseContentType { status: 200 }),
+            "{blank:?}"
+        );
+    }
 }
 
 #[test]
@@ -555,7 +589,7 @@ async fn types_whose_status_is_only_known_at_run_time_document_nothing() {
 }
 
 #[tokio::test]
-async fn status_wrapping_an_undocumented_value_documents_nothing_but_answers_its_code() {
+async fn status_wrapping_an_undocumented_value_documents_its_code_without_content() {
     let app = || {
         RastApi::new().get("/", || async {
             let wrapped: Status<201, Undocumented<Response>> =
@@ -564,7 +598,10 @@ async fn status_wrapping_an_undocumented_value_documents_nothing_but_answers_its
         })
     };
 
-    assert_eq!(operation(app(), "get", "/").await, OK);
+    assert_eq!(
+        operation(app(), "get", "/").await,
+        r#"{"responses":{"201":{"description":"Successful Response"}}}"#
+    );
     assert_eq!(send(app(), "GET", "/").await.0, StatusCode::CREATED);
 }
 
@@ -931,4 +968,68 @@ async fn a_body_less_status_called_directly_sends_no_body() {
     assert_eq!(response.headers().get(header::CONTENT_LENGTH), None);
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     assert!(bytes.is_empty());
+}
+
+#[tokio::test]
+async fn status_around_a_run_time_status_documents_its_code() {
+    let app = || {
+        RastApi::new()
+            .get("/status-code", || async {
+                let r: Status<201, StatusCode> = Status(StatusCode::NOT_FOUND);
+                r
+            })
+            .get("/response", || async {
+                let r: Status<201, Response> = Status((StatusCode::OK, "hi").into_response());
+                r
+            })
+            .get("/tuple", || async {
+                let r: Status<201, (StatusCode, &'static str)> = Status((StatusCode::OK, "hi"));
+                r
+            })
+            .get("/undocumented", || async {
+                let r: Status<201, Undocumented<Json<u32>>> = Status(Undocumented(Json(1)));
+                r
+            })
+            .delete("/gone", || async {
+                let r: Status<204, StatusCode> = Status(StatusCode::OK);
+                r
+            })
+    };
+
+    for path in ["/status-code", "/response", "/tuple", "/undocumented"] {
+        assert_eq!(
+            operation(app(), "get", path).await,
+            r#"{"responses":{"201":{"description":"Successful Response"}}}"#,
+            "{path}"
+        );
+        assert_eq!(
+            send(app(), "GET", path).await.0,
+            StatusCode::CREATED,
+            "{path}"
+        );
+    }
+    assert_eq!(
+        operation(app(), "delete", "/gone").await,
+        r#"{"responses":{"204":{"description":"Successful Response"}}}"#
+    );
+}
+
+#[tokio::test]
+async fn an_undocumented_error_side_with_a_status_documents_that_status() {
+    let app = || {
+        RastApi::new().get("/", || async {
+            let r: Result<Json<u32>, Status<404, Undocumented<&'static str>>> =
+                Err(Status(Undocumented("nope")));
+            r
+        })
+    };
+
+    assert_eq!(
+        operation(app(), "get", "/").await,
+        format!(
+            r#"{{"responses":{{"200":{{"description":"Successful Response",{JSON_U32}}},"404":{{"description":"Not Found"}}}}}}"#
+        )
+    );
+    let (status, _, body) = send(app(), "GET", "/").await;
+    assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, "nope"));
 }

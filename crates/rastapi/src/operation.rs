@@ -394,7 +394,7 @@ pub enum OperationError {
         status: u16,
     },
     /// [`Operation::add_response`] was called with content whose content
-    /// type is empty.
+    /// type is empty or only whitespace.
     EmptyResponseContentType {
         /// The status of the response.
         status: u16,
@@ -1008,7 +1008,7 @@ impl Operation {
     /// - [`OperationError::InvalidStatus`] if `status` is outside
     ///   `100..=999`.
     /// - [`OperationError::EmptyResponseContentType`] if `response` has
-    ///   content with an empty content type.
+    ///   content with an empty or blank content type.
     /// - [`OperationError::ResponseContentNotAllowed`] if `response` has
     ///   content and `status` is `1xx`, `204`, `205` or `304`.
     /// - [`OperationError::ConflictingResponse`] if `status` was already
@@ -1044,13 +1044,17 @@ impl Operation {
     ///
     /// This is how [`Status<CODE, T>`](crate::Status) reuses the description
     /// of `T`: whatever `T` answers, the response carries `CODE`, so every
-    /// response `T` documents (usually one `200`) moves to `CODE`. Everything
-    /// else `describe` does (parameters, `may_fail_validation`) applies as
-    /// usual.
+    /// response `T` documents (usually one `200`) moves to `CODE`. When
+    /// `describe` documents no response (`T` is `StatusCode`, `Response` or
+    /// `Undocumented<U>`), `status` is documented without content, since
+    /// the answer carries it anyway. Everything else `describe` does
+    /// (parameters, `may_fail_validation`) applies as usual.
     ///
     /// # Errors
     ///
-    /// The error `describe` returns, or the error of
+    /// [`OperationError::InvalidStatus`] if `status` is outside `100..=999`,
+    /// checked before `describe` runs; then the error `describe` returns, or
+    /// the error of
     /// [`add_response`](Operation::add_response) for a moved response (such
     /// as [`OperationError::ResponseContentNotAllowed`] when content moves to
     /// `204`). On error the documented responses are left unchanged.
@@ -1073,10 +1077,18 @@ impl Operation {
     where
         F: FnOnce(&mut Operation) -> Result<(), OperationError>,
     {
+        if !(100..=999).contains(&status) {
+            return Err(OperationError::InvalidStatus { status });
+        }
         let outer = std::mem::take(&mut self.responses);
         let described = describe(self);
-        let inner = std::mem::replace(&mut self.responses, outer);
+        let mut inner = std::mem::replace(&mut self.responses, outer);
         described?;
+        if inner.is_empty() {
+            // `describe` documented no response, yet the answer carries
+            // `status`: document it, without content.
+            inner.insert(status, ResponseDoc::empty());
+        }
         let mut responses = self.responses.clone();
         for response in inner.into_values() {
             insert_response(&mut responses, status, response)?;
@@ -1097,7 +1109,7 @@ fn insert_response(
         return Err(OperationError::InvalidStatus { status });
     }
     if let Some((content_type, _)) = &response.content {
-        if content_type.is_empty() {
+        if content_type.trim().is_empty() {
             return Err(OperationError::EmptyResponseContentType { status });
         }
         if is_body_less(status) {
