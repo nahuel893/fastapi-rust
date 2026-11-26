@@ -198,17 +198,36 @@ Only when that fails does `Json` look again, to say where and why:
    of the body for a premature end). FastAPI decodes JSON before validating,
    so this check comes first even when the shape was already wrong earlier
    in the body.
-2. Otherwise it deserializes again through `serde_path_to_error`, which
+2. A `Value` keeps only the last of a key sent twice in one object, while
+   serde may have failed on the first, so a location found in it could
+   point at the wrong occurrence. While parsing, `Json` notes the first key,
+   in reading order, that repeats a key of its object. If there is one, it
+   is the error: `value_error`, ``duplicate field `<key>` ``, located at the
+   key, with the value of its first occurrence as `input`. That occurrence
+   ended before the repeat began, so it holds no repeated key itself and its
+   `input` is exactly what was sent.
+3. Otherwise it deserializes again through `serde_path_to_error`, which
    records the path (`items`, `1`, `name`) where serde failed. The `input`
    is the value at that path, found with `Loc::resolve` (C6), and the path
    is cut back to its longest prefix that `resolve` finds, so `loc` is
    always a real path into the body.
-3. serde reports a missing field as the message ``missing field `name` ``.
-   `Json` recognizes it by that prefix and takes the name between the first
-   backtick and the last one, so a field named ``a`b`` is read whole. That
-   becomes `missing`, located at the field. Any other message becomes
-   `value_error`, with serde's text, without its ` at line .. column ..`
-   suffix, as `msg`.
+4. serde reports a missing field as the message ``missing field `name` ``.
+   `Json` takes the name between the first backtick and the last one, so a
+   field named ``a`b`` is read whole. That becomes `missing`, located at the
+   field, only when the whole path was found and leads to an object that
+   lacks the field. Any other error becomes `value_error` at the path, with
+   serde's text, without its ` at line .. column ..` suffix, as `msg`.
+
+serde reads `#[serde(flatten)]` fields and internally tagged enums
+(`#[serde(tag = "...")]`) through a buffer that `serde_path_to_error` cannot
+see into, so their errors come with a short or empty path. Rule 4 keeps
+those from blaming a field the object has: `{"type":"A","x":99,"sub":{}}`,
+where `sub.x` is missing, is a `value_error` at `["body"]` with the message
+``missing field `x` `` and the whole object as `input`. The location is
+then the deepest place known to be right, not the field itself. When the
+object at that place happens to lack a field of the same name, it is still
+reported as `missing` there. The same rule turns a custom error that only
+reads like serde's, on a value that is not an object, into a `value_error`.
 
 Step 8 replaces `value_error` with Pydantic's error types (`float_parsing`,
 `string_type`, ...).

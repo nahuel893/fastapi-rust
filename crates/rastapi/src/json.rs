@@ -16,8 +16,8 @@ use axum::extract::rejection::BytesRejection;
 use axum::extract::{FromRequest, Request};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use crate::operation::{Operation, OperationError, OperationInput, RequestBody, RouteInfo};
@@ -264,16 +264,155 @@ fn is_token(text: &str) -> bool {
 /// `error`. Only reached on failure, so it may parse the body again.
 fn explain<T: DeserializeOwned>(bytes: &[u8], error: &serde_json::Error) -> ErrorDetail {
     // Not JSON at all: reported first, as FastAPI decodes before validating.
-    let value = match serde_json::from_slice::<Value>(bytes) {
-        Ok(value) => value,
+    let parsed = match serde_json::from_slice::<Parsed>(bytes) {
+        Ok(parsed) => parsed,
         Err(syntax) => return json_invalid(bytes, &syntax),
     };
+    // A `Value` keeps only the last of a repeated key, while serde may have
+    // failed on the first, so no location in it can be trusted: the repeated
+    // key is the error.
+    if let Some(duplicate) = parsed.duplicate {
+        return duplicate.detail();
+    }
+    let value = parsed.value;
     let mut deserializer = serde_json::Deserializer::from_slice(bytes);
     match serde_path_to_error::deserialize::<_, T>(&mut deserializer) {
         Err(located) => shape_error(path_segments(located.path()), located.inner(), &value),
         // Only a `Deserialize` that does not always give the same answer for
         // the same bytes gets here: report the first error at the body.
         Ok(_) => shape_error(Vec::new(), error, &value),
+    }
+}
+
+/// A body parsed as a [`Value`], with the first key, in reading order, that
+/// repeats a key of the same object, if any.
+struct Parsed {
+    value: Value,
+    duplicate: Option<Duplicate>,
+}
+
+/// A key sent twice in one object.
+struct Duplicate {
+    /// The path to the object holding the key. No key on it was repeated
+    /// before this one, so it names the object as it was sent.
+    path: Vec<LocSegment>,
+    key: String,
+    /// The value of the first occurrence. It ended before the repeat began,
+    /// so it repeats no key itself and the [`Value`] holds it exactly.
+    first: Value,
+}
+
+impl Duplicate {
+    /// The same key, seen from one level up.
+    fn within(mut self, segment: LocSegment) -> Self {
+        self.path.insert(0, segment);
+        self
+    }
+
+    /// `value_error` at the key, with the value it was first sent with.
+    fn detail(self) -> ErrorDetail {
+        let mut loc = Loc::new().key("body");
+        loc.extend(self.path);
+        let message = format!("duplicate field `{}`", self.key);
+        ErrorDetail::new("value_error", loc.key(&self.key), message, self.first)
+    }
+}
+
+impl Parsed {
+    fn plain(value: Value) -> Self {
+        Self {
+            value,
+            duplicate: None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Parsed {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(ParsedVisitor)
+    }
+}
+
+/// Builds a [`Parsed`] as `serde_json` builds a [`Value`].
+struct ParsedVisitor;
+
+impl<'de> Visitor<'de> for ParsedVisitor {
+    type Value = Parsed;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("any JSON value")
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<Parsed, E> {
+        Ok(Parsed::plain(Value::Bool(value)))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<Parsed, E> {
+        Ok(Parsed::plain(Value::from(value)))
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<Parsed, E> {
+        Ok(Parsed::plain(Value::from(value)))
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<Parsed, E> {
+        Ok(Parsed::plain(Value::from(value)))
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<Parsed, E> {
+        Ok(Parsed::plain(Value::from(value)))
+    }
+
+    fn visit_string<E>(self, value: String) -> Result<Parsed, E> {
+        Ok(Parsed::plain(Value::String(value)))
+    }
+
+    fn visit_unit<E>(self) -> Result<Parsed, E> {
+        Ok(Parsed::plain(Value::Null))
+    }
+
+    fn visit_none<E>(self) -> Result<Parsed, E> {
+        Ok(Parsed::plain(Value::Null))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Parsed, A::Error> {
+        let mut items = Vec::new();
+        let mut duplicate = None;
+        while let Some(item) = seq.next_element::<Parsed>()? {
+            if duplicate.is_none() {
+                let index = LocSegment::Index(items.len());
+                duplicate = item.duplicate.map(|inner| inner.within(index));
+            }
+            items.push(item.value);
+        }
+        Ok(Parsed {
+            value: Value::Array(items),
+            duplicate,
+        })
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Parsed, A::Error> {
+        let mut object = Map::new();
+        let mut duplicate = None;
+        while let Some(key) = map.next_key::<String>()? {
+            if duplicate.is_none() {
+                duplicate = object.get(&key).map(|first: &Value| Duplicate {
+                    path: Vec::new(),
+                    key: key.clone(),
+                    first: first.clone(),
+                });
+            }
+            let item = map.next_value::<Parsed>()?;
+            if duplicate.is_none() {
+                let segment = LocSegment::Key(key.clone());
+                duplicate = item.duplicate.map(|inner| inner.within(segment));
+            }
+            object.insert(key, item.value);
+        }
+        Ok(Parsed {
+            value: Value::Object(object),
+            duplicate,
+        })
     }
 }
 
@@ -332,11 +471,19 @@ fn path_segments(path: &serde_path_to_error::Path) -> Vec<LocSegment> {
 
 /// `missing` or `value_error` for JSON of the wrong shape, located at the
 /// longest prefix of `segments` that is a real path into `value`.
+///
+/// `missing` only when the whole path is real and leads to an object that
+/// lacks the field. serde reports some errors with a short or empty path,
+/// as for `#[serde(flatten)]` and internally tagged enums; those, and any
+/// custom error that reads like a missing field, are a `value_error` at the
+/// deepest place known to be right, with serde's message.
 fn shape_error(segments: Vec<LocSegment>, error: &serde_json::Error, value: &Value) -> ErrorDetail {
     let mut path = Loc::new();
+    let mut whole = true;
     for segment in segments {
         let longer: Loc = path.segments().iter().cloned().chain([segment]).collect();
         if longer.resolve(value).is_none() {
+            whole = false;
             break;
         }
         path = longer;
@@ -345,9 +492,16 @@ fn shape_error(segments: Vec<LocSegment>, error: &serde_json::Error, value: &Val
     let message = without_position(error);
     let mut loc = Loc::new().key("body");
     loc.extend(path.segments().iter().cloned());
+    let lacks = |field: &str| {
+        input
+            .as_object()
+            .is_some_and(|object| !object.contains_key(field))
+    };
     match missing_field(&message) {
-        Some(field) => ErrorDetail::new("missing", loc.key(field), "Field required", input),
-        None => ErrorDetail::new("value_error", loc, message, input),
+        Some(field) if whole && lacks(field) => {
+            ErrorDetail::new("missing", loc.key(field), "Field required", input)
+        }
+        _ => ErrorDetail::new("value_error", loc, message, input),
     }
 }
 
@@ -390,6 +544,18 @@ mod tests {
 
         assert_eq!(detail.loc().to_value(), json!(["body", "a"]));
         assert_eq!(detail.input(), &json!({"b": 1}));
+    }
+
+    #[test]
+    fn a_missing_field_under_a_cut_path_is_a_value_error() {
+        let error: serde_json::Error = serde::de::Error::custom("missing field `b`");
+        let value = json!({"a": {}});
+        let segments = vec![LocSegment::Key("zz".to_owned())];
+
+        let detail = shape_error(segments, &error, &value);
+
+        assert_eq!(detail.kind(), "value_error");
+        assert_eq!(detail.loc().to_value(), json!(["body"]));
     }
 
     #[test]

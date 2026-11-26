@@ -456,8 +456,15 @@ async fn a_struct_may_be_sent_as_an_array_of_its_fields() {
 async fn a_duplicate_field_is_a_value_error() {
     let detail = detail("/items", r#"{"name":"a","name":"b","price":1}"#).await;
 
-    assert_eq!(detail[0]["type"], "value_error");
-    assert_eq!(detail[0]["msg"], "duplicate field `name`");
+    assert_eq!(
+        detail,
+        json!([{
+            "type": "value_error",
+            "loc": ["body", "name"],
+            "msg": "duplicate field `name`",
+            "input": "a",
+        }])
+    );
 }
 
 // Row: body over the limit.
@@ -658,8 +665,11 @@ mod properties {
 mod regressions {
     use axum::body::Body;
     use axum::http::{Request, StatusCode, header};
+    use std::collections::HashMap;
+
     use rastapi::Json;
-    use serde_json::json;
+    use serde::Deserialize;
+    use serde_json::{Value, json};
     use tower::ServiceExt;
 
     use super::{Item, app, detail};
@@ -731,5 +741,200 @@ mod regressions {
         let error = Json::<Item>::from_bytes(b"{\n\"name\":\"a\nb\"}").unwrap_err();
 
         assert_eq!(error.details()[0].loc().to_value(), json!(["body", 11]));
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[allow(dead_code)]
+    struct Inner {
+        x: i32,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[allow(dead_code)]
+    struct Outer {
+        a: Inner,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[allow(dead_code)]
+    #[serde(tag = "type")]
+    enum Tagged {
+        A { sub: Inner },
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[allow(dead_code)]
+    struct Flat {
+        a: String,
+        #[serde(flatten)]
+        inner: Nested,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[allow(dead_code)]
+    struct Nested {
+        nested: Inner,
+    }
+
+    /// Fails with a message that looks like serde's "missing field".
+    #[derive(Debug)]
+    struct Ghost;
+
+    impl<'de> Deserialize<'de> for Ghost {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            serde::de::IgnoredAny::deserialize(deserializer)?;
+            Err(serde::de::Error::custom("missing field `ghost`"))
+        }
+    }
+
+    fn details<T: serde::de::DeserializeOwned + std::fmt::Debug>(body: &str) -> Value {
+        Json::<T>::from_bytes(body.as_bytes())
+            .unwrap_err()
+            .to_value()["detail"]
+            .clone()
+    }
+
+    fn one(kind: &str, loc: &Value, msg: &str, input: &Value) -> Value {
+        json!([{"type": kind, "loc": loc, "msg": msg, "input": input}])
+    }
+
+    #[test]
+    fn a_key_sent_twice_is_reported_at_its_first_occurrence() {
+        for body in [
+            r#"{"a":{"x":"bad"},"a":{"x":1}}"#,
+            r#"{"a":{"x":"bad"},"a":42}"#,
+        ] {
+            assert_eq!(
+                details::<Outer>(body),
+                one(
+                    "value_error",
+                    &json!(["body", "a"]),
+                    "duplicate field `a`",
+                    &json!({"x": "bad"})
+                ),
+                "{body}"
+            );
+        }
+        assert_eq!(
+            details::<Outer>(r#"{"a":{},"a":{"x":1}}"#),
+            one(
+                "value_error",
+                &json!(["body", "a"]),
+                "duplicate field `a`",
+                &json!({})
+            ),
+        );
+    }
+
+    #[test]
+    fn a_nested_key_sent_twice_is_located_through_its_parents() {
+        assert_eq!(
+            details::<Outer>(r#"{"a":{"x":"bad","x":1}}"#),
+            one(
+                "value_error",
+                &json!(["body", "a", "x"]),
+                "duplicate field `x`",
+                &json!("bad")
+            ),
+        );
+        assert_eq!(
+            details::<Vec<Outer>>(r#"[{"a":{"x":1}},{"a":{"x":1},"a":{"x":2}}]"#),
+            one(
+                "value_error",
+                &json!(["body", 1, "a"]),
+                "duplicate field `a`",
+                &json!({"x": 1})
+            ),
+        );
+    }
+
+    #[test]
+    fn the_first_repeat_in_reading_order_is_the_one_reported() {
+        assert_eq!(
+            details::<Outer>(r#"{"a":{"x":1,"x":2},"a":{"x":3}}"#),
+            one(
+                "value_error",
+                &json!(["body", "a", "x"]),
+                "duplicate field `x`",
+                &json!(1)
+            ),
+        );
+        assert_eq!(
+            details::<Outer>(r#"{"a":1,"a":{"x":1,"x":2}}"#),
+            one(
+                "value_error",
+                &json!(["body", "a"]),
+                "duplicate field `a`",
+                &json!(1)
+            ),
+        );
+    }
+
+    #[test]
+    fn a_failing_body_with_a_repeated_ignored_key_reports_that_key() {
+        assert_eq!(
+            details::<Item>(r#"{"name":"W","u":1,"u":2}"#),
+            one(
+                "value_error",
+                &json!(["body", "u"]),
+                "duplicate field `u`",
+                &json!(1)
+            ),
+        );
+    }
+
+    #[test]
+    fn a_body_that_converts_keeps_the_last_of_a_repeated_key() {
+        let Json(map) = Json::<HashMap<String, i32>>::from_bytes(br#"{"a":1,"a":2}"#).unwrap();
+
+        assert_eq!(map["a"], 2);
+    }
+
+    #[test]
+    fn an_internally_tagged_enum_is_not_blamed_for_a_field_it_has() {
+        let body = r#"{"type":"A","x":99,"sub":{}}"#;
+        let input: Value = serde_json::from_str(body).unwrap();
+
+        assert_eq!(
+            details::<Tagged>(body),
+            one("value_error", &json!(["body"]), "missing field `x`", &input),
+        );
+    }
+
+    #[test]
+    fn a_flattened_struct_is_not_blamed_for_a_field_it_has() {
+        let body = r#"{"a":"hi","x":99,"nested":{}}"#;
+        let input: Value = serde_json::from_str(body).unwrap();
+
+        assert_eq!(
+            details::<Flat>(body),
+            one("value_error", &json!(["body"]), "missing field `x`", &input),
+        );
+    }
+
+    #[test]
+    fn a_missing_field_message_on_a_value_that_is_not_an_object_is_a_value_error() {
+        assert_eq!(
+            details::<Ghost>("123"),
+            one(
+                "value_error",
+                &json!(["body"]),
+                "missing field `ghost`",
+                &json!(123)
+            ),
+        );
+    }
+
+    #[test]
+    fn a_missing_field_of_a_plain_struct_is_still_missing() {
+        assert_eq!(
+            details::<Outer>(r#"{"a":{}}"#),
+            one(
+                "missing",
+                &json!(["body", "a", "x"]),
+                "Field required",
+                &json!({})
+            ),
+        );
     }
 }
