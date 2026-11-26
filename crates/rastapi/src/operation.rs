@@ -570,8 +570,8 @@ fn description(text: &str) -> Value {
 /// [`Operation`]. An argument that adds nothing to the documentation returns
 /// `Ok(())`.
 ///
-/// It is implemented by RastApi's extractors (such as `Path`) and,
-/// describing nothing, by `axum`'s
+/// It is implemented by RastApi's extractors (such as
+/// [`Path`](crate::Path)) and, describing nothing, by `axum`'s
 /// [`HeaderMap`](axum::http::HeaderMap), [`Method`](axum::http::Method),
 /// [`Uri`](axum::http::Uri) and [`Request`](axum::extract::Request). Any
 /// other `axum` extractor is not accepted until it implements this trait;

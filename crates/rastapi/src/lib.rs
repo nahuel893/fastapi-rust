@@ -28,6 +28,7 @@ mod error;
 mod openapi;
 mod operation;
 mod param;
+mod path;
 mod path_template;
 mod registry;
 mod schema;
@@ -41,6 +42,7 @@ pub use operation::{
     Operation, OperationError, OperationInput, Parameter, ParameterLocation, RequestBody, RouteInfo,
 };
 pub use param::{FromParam, ParamError};
+pub use path::{Path, PathParams, PathRejection};
 pub use path_template::{PathTemplate, PathTemplateError, Segment};
 pub use registry::{Method, RegistryError, RouteRegistry};
 pub use schema::{JsonSchema, Schema};
