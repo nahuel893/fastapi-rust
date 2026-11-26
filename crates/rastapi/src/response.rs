@@ -72,6 +72,38 @@ const TEXT_HTML: &str = "text/html; charset=utf-8";
 ///
 /// let app = RastApi::new().post("/ids", || async { NewId(7) });
 /// ```
+///
+/// `impl IntoResponse` names no type that could document itself, so it is
+/// not accepted as a return type:
+///
+/// ```compile_fail
+/// use axum::response::IntoResponse;
+/// use rastapi::RastApi;
+///
+/// async fn hello() -> impl IntoResponse {
+///     "hello"
+/// }
+///
+/// let app = RastApi::new().get("/", hello);
+/// ```
+///
+/// Wrapped in [`Undocumented`], it is, and left out of the document:
+///
+/// ```
+/// use axum::response::IntoResponse;
+/// use rastapi::{RastApi, Undocumented};
+///
+/// async fn hello() -> Undocumented<impl IntoResponse> {
+///     Undocumented("hello")
+/// }
+///
+/// let app = RastApi::new().get("/", hello);
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be returned by a RastApi handler: it does not document its response",
+    label = "does not implement `OperationOutput`",
+    note = "wrap it in `rastapi::Undocumented<{Self}>` to leave it out of the OpenAPI document, or implement `OperationOutput` for a type of your own"
+)]
 pub trait OperationOutput {
     /// Documents the responses this type produces in `operation`.
     ///

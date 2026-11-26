@@ -37,6 +37,12 @@ use crate::response::OperationOutput;
 ///
 /// let app = register(count_headers);
 /// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a RastApi handler",
+    label = "not a RastApi handler",
+    note = "every argument of a RastApi handler must implement `OperationInput`, and its return type `OperationOutput`",
+    note = "a return type that cannot document itself, such as `impl IntoResponse` or a response type of another crate, is accepted once wrapped in `rastapi::Undocumented<T>`"
+)]
 pub trait Endpoint<T>: Handler<T, ()> {
     /// Asks every argument, in order, to describe itself to `operation`,
     /// then the return type.
