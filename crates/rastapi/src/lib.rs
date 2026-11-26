@@ -49,6 +49,7 @@ pub use definitions::{Definitions, SchemaError};
 pub use endpoint::Endpoint;
 pub use error::{BuildError, RouteError, ServeError};
 pub use json::{Json, JsonRejection};
+pub use operation::ResponseDoc;
 pub use operation::{
     Operation, OperationError, OperationInput, Parameter, ParameterLocation, RequestBody, RouteInfo,
 };

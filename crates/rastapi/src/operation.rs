@@ -8,8 +8,10 @@
 //! kind of argument plugs in by implementing [`OperationInput`]; nothing in
 //! the crate has to change.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
+use axum::http::StatusCode;
 use serde_json::{Map, Value};
 
 use crate::path_template::PathTemplate;
@@ -373,6 +375,30 @@ pub enum OperationError {
         /// Its name.
         name: String,
     },
+    /// The same status was documented twice with different content, for
+    /// example by both sides of a `Result`.
+    ConflictingResponse {
+        /// The status documented twice.
+        status: u16,
+    },
+    /// Content was documented for a status whose responses have no body:
+    /// `1xx`, `204`, `205` and `304`.
+    ResponseContentNotAllowed {
+        /// The body-less status.
+        status: u16,
+    },
+    /// [`Operation::add_response`] was called with a status outside
+    /// `100..=999`.
+    InvalidStatus {
+        /// The status given.
+        status: u16,
+    },
+    /// [`Operation::add_response`] was called with content whose content
+    /// type is empty.
+    EmptyResponseContentType {
+        /// The status of the response.
+        status: u16,
+    },
 }
 
 impl fmt::Display for OperationError {
@@ -404,6 +430,22 @@ impl fmt::Display for OperationError {
             Self::InvalidDefault { location, name } => write!(
                 f,
                 "the handler declares the {location} parameter `{name}` with a default that has no JSON form, such as a NaN or infinite float"
+            ),
+            Self::ConflictingResponse { status } => write!(
+                f,
+                "the handler documents the {status} response twice, with different content"
+            ),
+            Self::ResponseContentNotAllowed { status } => write!(
+                f,
+                "the handler documents content for the {status} response, which has no body"
+            ),
+            Self::InvalidStatus { status } => write!(
+                f,
+                "the handler documents the status {status}, which is not between 100 and 999"
+            ),
+            Self::EmptyResponseContentType { status } => write!(
+                f,
+                "the handler documents the {status} response with an empty content type"
             ),
         }
     }
@@ -444,6 +486,8 @@ pub struct Operation {
     validation: bool,
     /// The named schemas the operation's schemas refer to.
     definitions: Definitions,
+    /// The responses the handler's return type documents, by status.
+    responses: BTreeMap<u16, ResponseDoc>,
 }
 
 impl Operation {
@@ -642,6 +686,11 @@ impl Operation {
     /// order added), `requestBody` and `responses`, the first two only when
     /// present.
     ///
+    /// `responses` lists the documented statuses in ascending order. When
+    /// none is documented, it holds `200 Successful Response` without
+    /// content. [`may_fail_validation`](Operation::may_fail_validation) adds
+    /// `422 Validation Error`, unless a `422` response was documented.
+    ///
     /// # Examples
     ///
     /// ```
@@ -671,11 +720,23 @@ impl Operation {
         if let Some(body) = &self.request_body {
             object.insert("requestBody".to_owned(), body.to_value());
         }
-        let mut responses = Map::new();
-        responses.insert("200".to_owned(), description("Successful Response"));
-        if self.validation {
-            responses.insert("422".to_owned(), description("Validation Error"));
+        let mut by_status: BTreeMap<u16, Value> = self
+            .responses
+            .iter()
+            .map(|(status, response)| (*status, response.to_value(*status)))
+            .collect();
+        if by_status.is_empty() {
+            by_status.insert(200, description("Successful Response"));
         }
+        if self.validation {
+            by_status
+                .entry(422)
+                .or_insert_with(|| description("Validation Error"));
+        }
+        let responses: Map<String, Value> = by_status
+            .into_iter()
+            .map(|(status, response)| (status.to_string(), response))
+            .collect();
         object.insert("responses".to_owned(), Value::Object(responses));
         Value::Object(object)
     }
@@ -823,5 +884,229 @@ impl Operation {
     /// Moves the named schemas out, leaving none.
     pub(crate) fn take_definitions(&mut self) -> Definitions {
         std::mem::take(&mut self.definitions)
+    }
+}
+
+/// One documented response of an operation: whether it has a body and, if
+/// so, its media type and schema.
+///
+/// Its description is not part of it: it follows from the status the
+/// response is documented under ("Successful Response" for `2xx`, the
+/// status's reason phrase otherwise, as FastAPI writes them).
+///
+/// It renders as `{"description": ..., "content": {<content_type>: {"schema": ...}}}`,
+/// `content` only when present.
+///
+/// # Examples
+///
+/// ```
+/// use rastapi::{ResponseDoc, Schema};
+///
+/// let json = ResponseDoc::content("application/json", <Vec<u32>>::schema());
+/// let nothing = ResponseDoc::empty();
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResponseDoc {
+    content: Option<(String, JsonSchema)>,
+}
+
+impl ResponseDoc {
+    /// A response without a body.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{Operation, ResponseDoc};
+    ///
+    /// let mut operation = Operation::default();
+    /// operation.add_response(204, ResponseDoc::empty())?;
+    ///
+    /// assert_eq!(
+    ///     operation.to_value()["responses"].to_string(),
+    ///     r#"{"204":{"description":"Successful Response"}}"#,
+    /// );
+    /// # Ok::<(), rastapi::OperationError>(())
+    /// ```
+    #[must_use]
+    pub fn empty() -> Self {
+        Self { content: None }
+    }
+
+    /// A response whose body is `content_type`, described by `schema`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{JsonSchema, Operation, ResponseDoc};
+    ///
+    /// let mut operation = Operation::default();
+    /// operation.add_response(200, ResponseDoc::content("text/plain; charset=utf-8", JsonSchema::String))?;
+    ///
+    /// assert_eq!(
+    ///     operation.to_value()["responses"]["200"]["content"].to_string(),
+    ///     r#"{"text/plain; charset=utf-8":{"schema":{"type":"string"}}}"#,
+    /// );
+    /// # Ok::<(), rastapi::OperationError>(())
+    /// ```
+    #[must_use]
+    pub fn content(content_type: &str, schema: JsonSchema) -> Self {
+        Self {
+            content: Some((content_type.to_owned(), schema)),
+        }
+    }
+
+    fn to_value(&self, status: u16) -> Value {
+        let mut object = Map::new();
+        object.insert(
+            "description".to_owned(),
+            Value::from(response_description(status)),
+        );
+        if let Some((content_type, schema)) = &self.content {
+            let mut media = Map::new();
+            media.insert("schema".to_owned(), schema.to_value());
+            let mut content = Map::new();
+            content.insert(content_type.clone(), Value::Object(media));
+            object.insert("content".to_owned(), Value::Object(content));
+        }
+        Value::Object(object)
+    }
+}
+
+/// The description FastAPI gives a response: "Successful Response" for
+/// `2xx`, the reason phrase otherwise, and "Additional Response" for a status
+/// that has none.
+fn response_description(status: u16) -> &'static str {
+    if (200..300).contains(&status) {
+        return "Successful Response";
+    }
+    StatusCode::from_u16(status)
+        .ok()
+        .and_then(|code| code.canonical_reason())
+        .unwrap_or("Additional Response")
+}
+
+/// True for the statuses whose responses never carry a body (RFC 9110):
+/// `1xx`, `204 No Content`, `205 Reset Content` and `304 Not Modified`.
+fn is_body_less(status: u16) -> bool {
+    (100..200).contains(&status) || matches!(status, 204 | 205 | 304)
+}
+
+impl Operation {
+    /// Documents the response the operation gives with `status`.
+    ///
+    /// Documenting the same response twice is accepted once, so both sides
+    /// of a `Result` may document the same `200`. Once any response is
+    /// documented, the default `200` is no longer rendered.
+    ///
+    /// # Errors
+    ///
+    /// - [`OperationError::InvalidStatus`] if `status` is outside
+    ///   `100..=999`.
+    /// - [`OperationError::EmptyResponseContentType`] if `response` has
+    ///   content with an empty content type.
+    /// - [`OperationError::ResponseContentNotAllowed`] if `response` has
+    ///   content and `status` is `1xx`, `204`, `205` or `304`.
+    /// - [`OperationError::ConflictingResponse`] if `status` was already
+    ///   documented with other content.
+    ///
+    /// On error the operation is left unchanged.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{Operation, OperationError, ResponseDoc, Schema};
+    ///
+    /// let mut operation = Operation::default();
+    /// operation.add_response(201, ResponseDoc::content("application/json", u64::schema()))?;
+    ///
+    /// assert_eq!(operation.to_value()["responses"]["201"]["description"], "Successful Response");
+    /// assert_eq!(
+    ///     operation.add_response(201, ResponseDoc::empty()),
+    ///     Err(OperationError::ConflictingResponse { status: 201 }),
+    /// );
+    /// # Ok::<(), OperationError>(())
+    /// ```
+    pub fn add_response(
+        &mut self,
+        status: u16,
+        response: ResponseDoc,
+    ) -> Result<(), OperationError> {
+        insert_response(&mut self.responses, status, response)
+    }
+
+    /// Runs `describe` on this operation and documents every response it
+    /// documents under `status` instead of the status it gave.
+    ///
+    /// This is how [`Status<CODE, T>`](crate::Status) reuses the description
+    /// of `T`: whatever `T` answers, the response carries `CODE`, so every
+    /// response `T` documents (usually one `200`) moves to `CODE`. Everything
+    /// else `describe` does (parameters, `may_fail_validation`) applies as
+    /// usual.
+    ///
+    /// # Errors
+    ///
+    /// The error `describe` returns, or the error of
+    /// [`add_response`](Operation::add_response) for a moved response (such
+    /// as [`OperationError::ResponseContentNotAllowed`] when content moves to
+    /// `204`). On error the documented responses are left unchanged.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{Operation, ResponseDoc, Schema};
+    ///
+    /// let mut operation = Operation::default();
+    /// operation.with_status(201, |inner| {
+    ///     inner.add_response(200, ResponseDoc::content("application/json", String::schema()))
+    /// })?;
+    ///
+    /// assert!(operation.to_value()["responses"]["200"].is_null());
+    /// assert_eq!(operation.to_value()["responses"]["201"]["content"]["application/json"]["schema"]["type"], "string");
+    /// # Ok::<(), rastapi::OperationError>(())
+    /// ```
+    pub fn with_status<F>(&mut self, status: u16, describe: F) -> Result<(), OperationError>
+    where
+        F: FnOnce(&mut Operation) -> Result<(), OperationError>,
+    {
+        let outer = std::mem::take(&mut self.responses);
+        let described = describe(self);
+        let inner = std::mem::replace(&mut self.responses, outer);
+        described?;
+        let mut responses = self.responses.clone();
+        for response in inner.into_values() {
+            insert_response(&mut responses, status, response)?;
+        }
+        self.responses = responses;
+        Ok(())
+    }
+}
+
+/// Adds `response` under `status` to `responses`, with the checks
+/// [`Operation::add_response`] documents; `responses` is unchanged on error.
+fn insert_response(
+    responses: &mut BTreeMap<u16, ResponseDoc>,
+    status: u16,
+    response: ResponseDoc,
+) -> Result<(), OperationError> {
+    if !(100..=999).contains(&status) {
+        return Err(OperationError::InvalidStatus { status });
+    }
+    if let Some((content_type, _)) = &response.content {
+        if content_type.is_empty() {
+            return Err(OperationError::EmptyResponseContentType { status });
+        }
+        if is_body_less(status) {
+            return Err(OperationError::ResponseContentNotAllowed { status });
+        }
+    }
+    match responses.get(&status) {
+        Some(existing) if *existing != response => {
+            Err(OperationError::ConflictingResponse { status })
+        }
+        Some(_) => Ok(()),
+        None => {
+            responses.insert(status, response);
+            Ok(())
+        }
     }
 }
