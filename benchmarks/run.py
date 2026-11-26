@@ -148,6 +148,19 @@ SCENARIOS = [
             "model as body and return value in FastAPI)."
         ),
     ),
+    Scenario(
+        name="response-model",
+        method="GET",
+        path="/users/7",
+        description=(
+            '`GET /users/7` returning `{"id":7,"name":"Ada Lovelace",'
+            '"email":"ada@example.com","tags":["admin","math"]}`: a stored user '
+            "that also holds a password, answered through a response model that "
+            "leaves the password out (a `User` struct built from the record and "
+            "answered as `Json<User>` in RastApi and `axum`, a dict filtered by "
+            "`response_model=User` in FastAPI)."
+        ),
+    ),
 ]
 
 

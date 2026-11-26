@@ -61,12 +61,69 @@ async fn json_body(Json(item): Json<Item>) -> Json<Item> {
     Json(item)
 }
 
+/// A stored user of scenario `response-model`: it holds a password, which
+/// the answer must leave out.
+struct UserRecord {
+    id: u32,
+    name: String,
+    email: String,
+    tags: Vec<String>,
+    #[expect(dead_code, reason = "stored with the user, never answered")]
+    password: String,
+}
+
+impl UserRecord {
+    /// The record of user `id`.
+    fn find(id: u32) -> Self {
+        Self {
+            id,
+            name: "Ada Lovelace".to_owned(),
+            email: "ada@example.com".to_owned(),
+            tags: vec!["admin".to_owned(), "math".to_owned()],
+            password: "secret".to_owned(),
+        }
+    }
+}
+
+/// The response model of scenario `response-model`.
+#[derive(Serialize)]
+struct User {
+    id: u32,
+    name: String,
+    email: String,
+    tags: Vec<String>,
+}
+
+impl From<UserRecord> for User {
+    fn from(record: UserRecord) -> Self {
+        let UserRecord {
+            id,
+            name,
+            email,
+            tags,
+            password: _,
+        } = record;
+        Self {
+            id,
+            name,
+            email,
+            tags,
+        }
+    }
+}
+
+/// Scenario `response-model`.
+async fn response_model(Path(user_id): Path<u32>) -> Json<User> {
+    Json(UserRecord::find(user_id).into())
+}
+
 async fn serve(addr: SocketAddr) -> std::io::Result<()> {
     let router = Router::new()
         .route("/", get(plain_json))
         .route("/items/{item_id}", get(path_param))
         .route("/search", get(query_params))
-        .route("/items", post(json_body));
+        .route("/items", post(json_body))
+        .route("/users/{user_id}", get(response_model));
     let listener = TcpListener::bind(addr).await?;
     axum::serve(listener, router).await
 }

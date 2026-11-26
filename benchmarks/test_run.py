@@ -137,6 +137,7 @@ class ScenarioListTests(unittest.TestCase):
         self.assertEqual(paths["path-param"], ("GET", "/items/42"))
         self.assertEqual(paths["query-params"], ("GET", "/search?q=rust&limit=25"))
         self.assertEqual(paths["json-body"], ("POST", "/items"))
+        self.assertEqual(paths["response-model"], ("GET", "/users/7"))
 
 
 class StrictJsonTests(unittest.TestCase):
