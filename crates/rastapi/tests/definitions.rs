@@ -326,6 +326,66 @@ fn every_problem_is_reported_conflicts_then_invalid_names_then_dangling_referenc
     );
 }
 
+/// `schema()` refers to `Item`, `definitions` defines `Itme`.
+struct TypoItem;
+
+impl Schema for TypoItem {
+    fn schema() -> JsonSchema {
+        JsonSchema::reference("Item")
+    }
+
+    fn definitions(definitions: &mut Definitions) {
+        definitions.define::<Self>("Itme", |definitions| {
+            JsonSchema::Object(
+                ObjectSchema::new().required("name", definitions.schema_of::<String>()),
+            )
+        });
+    }
+}
+
+/// Refers to a name and defines nothing.
+struct HandWrittenRef;
+
+impl Schema for HandWrittenRef {
+    fn schema() -> JsonSchema {
+        JsonSchema::Array {
+            items: Box::new(JsonSchema::reference("Nowhere")),
+        }
+    }
+}
+
+#[test]
+fn a_returned_schema_whose_name_nothing_defines_is_dangling() {
+    let mut definitions = Definitions::new();
+    definitions.schema_of::<TypoItem>();
+    definitions.schema_of::<HandWrittenRef>();
+
+    assert_eq!(
+        definitions.finish(),
+        Err(vec![
+            SchemaError::DanglingReference {
+                name: "Item".to_owned()
+            },
+            SchemaError::DanglingReference {
+                name: "Nowhere".to_owned()
+            },
+        ]),
+    );
+}
+
+#[test]
+fn a_returned_schema_inside_a_definition_is_checked_once() {
+    let mut definitions = Definitions::new();
+    definitions.define::<u8>("Holder", |definitions| definitions.schema_of::<TypoItem>());
+
+    assert_eq!(
+        definitions.finish(),
+        Err(vec![SchemaError::DanglingReference {
+            name: "Item".to_owned()
+        }]),
+    );
+}
+
 #[test]
 fn definitions_come_out_sorted_by_name() {
     let mut definitions = Definitions::new();
@@ -367,10 +427,14 @@ fn schema_errors_say_what_is_wrong() {
 /// from a small pool (so that names clash), refers to other nodes (cycles
 /// included) and possibly to names nothing defines.
 mod properties {
-    use proptest::prelude::*;
-    use rastapi::{Definitions, JsonSchema, ObjectSchema, SchemaError};
+    use std::cell::RefCell;
 
-    /// A marker type per node: `TypeId::of::<N<I>>()` tells them apart.
+    use proptest::prelude::*;
+    use rastapi::{Definitions, JsonSchema, ObjectSchema, Schema, SchemaError};
+
+    /// A marker type per node: `TypeId::of::<N<I>>()` tells them apart. Its
+    /// `Schema` reads node `I` of the graph under test, so the collection
+    /// runs through the real `Definitions::schema_of`.
     struct N<const I: usize>;
 
     /// How many nodes have a marker type; indexes at and past it are types
@@ -380,25 +444,73 @@ mod properties {
 
     #[derive(Debug, Clone)]
     struct GraphNode {
+        /// The name `definitions` defines (Lean: `name`).
         name: &'static str,
+        /// The name `schema()` refers to (Lean: `ref`).
+        reference: &'static str,
         children: Vec<usize>,
         extra: Vec<&'static str>,
     }
 
-    fn graph(with_extra: bool) -> impl Strategy<Value = Vec<GraphNode>> {
-        let extra = if with_extra {
-            prop::collection::vec(prop::sample::select(vec!["A", "B", "C", "Z"]), 0..2).boxed()
+    thread_local! {
+        /// The graph `collect` was last called with.
+        static GRAPH: RefCell<Vec<GraphNode>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn node(i: usize) -> Option<GraphNode> {
+        GRAPH.with(|graph| graph.borrow().get(i).cloned())
+    }
+
+    impl<const I: usize> Schema for N<I> {
+        fn schema() -> JsonSchema {
+            node(I).map_or(JsonSchema::String, |node| {
+                JsonSchema::reference(node.reference)
+            })
+        }
+
+        fn definitions(definitions: &mut Definitions) {
+            let Some(node) = node(I) else {
+                return;
+            };
+            definitions.define::<Self>(node.name, |definitions| {
+                let mut object = ObjectSchema::new();
+                for (position, &child) in node.children.iter().enumerate() {
+                    object =
+                        object.required(&format!("c{position}"), schema_of(definitions, child));
+                }
+                for (position, name) in node.extra.iter().enumerate() {
+                    object = object.required(&format!("e{position}"), JsonSchema::reference(name));
+                }
+                JsonSchema::Object(object)
+            });
+        }
+    }
+
+    /// Generates a graph. Without `hand_written`, every type refers to
+    /// named schemas only through `schema_of`: no `extra`, and `schema()`
+    /// refers to the name `definitions` defines.
+    fn graph(hand_written: bool) -> impl Strategy<Value = Vec<GraphNode>> {
+        let pool = vec!["A", "B", "C", "Z"];
+        let extra = if hand_written {
+            prop::collection::vec(prop::sample::select(pool.clone()), 0..2).boxed()
         } else {
             Just(Vec::new()).boxed()
+        };
+        let other = if hand_written {
+            prop::option::weighted(0.25, prop::sample::select(pool)).boxed()
+        } else {
+            Just(None).boxed()
         };
         prop::collection::vec(
             (
                 prop::sample::select(NAMES.to_vec()),
+                other,
                 prop::collection::vec(0..NODES + 2, 0..4),
                 extra,
             )
-                .prop_map(|(name, children, extra)| GraphNode {
+                .prop_map(|(name, other, children, extra)| GraphNode {
                     name,
+                    reference: other.unwrap_or(name),
                     children,
                     extra,
                 }),
@@ -411,40 +523,27 @@ mod properties {
     }
 
     /// `definitions.schema_of::<N<i>>()`, for a runtime `i`.
-    fn schema_of(definitions: &mut Definitions, graph: &[GraphNode], i: usize) -> JsonSchema {
-        let Some(node) = graph.get(i) else {
-            return definitions.schema_of::<String>();
-        };
-        let build = |definitions: &mut Definitions| {
-            let mut object = ObjectSchema::new();
-            for (position, &child) in node.children.iter().enumerate() {
-                object = object.required(
-                    &format!("c{position}"),
-                    schema_of(definitions, graph, child),
-                );
-            }
-            for (position, name) in node.extra.iter().enumerate() {
-                object = object.required(&format!("e{position}"), JsonSchema::reference(name));
-            }
-            JsonSchema::Object(object)
-        };
+    fn schema_of(definitions: &mut Definitions, i: usize) -> JsonSchema {
         match i {
-            0 => definitions.define::<N<0>>(node.name, build),
-            1 => definitions.define::<N<1>>(node.name, build),
-            2 => definitions.define::<N<2>>(node.name, build),
-            3 => definitions.define::<N<3>>(node.name, build),
-            4 => definitions.define::<N<4>>(node.name, build),
-            _ => definitions.define::<N<5>>(node.name, build),
+            0 => definitions.schema_of::<N<0>>(),
+            1 => definitions.schema_of::<N<1>>(),
+            2 => definitions.schema_of::<N<2>>(),
+            3 => definitions.schema_of::<N<3>>(),
+            4 => definitions.schema_of::<N<4>>(),
+            5 => definitions.schema_of::<N<5>>(),
+            _ => definitions.schema_of::<String>(),
         }
-        JsonSchema::reference(node.name)
     }
 
-    fn collect(graph: &[GraphNode], roots: &[usize]) -> Definitions {
+    /// The collection of `roots`, and the schema returned for each.
+    fn collect(graph: &[GraphNode], roots: &[usize]) -> (Definitions, Vec<JsonSchema>) {
+        GRAPH.with(|cell| *cell.borrow_mut() = graph.to_vec());
         let mut definitions = Definitions::new();
-        for &root in roots {
-            schema_of(&mut definitions, graph, root);
-        }
-        definitions
+        let returned = roots
+            .iter()
+            .map(|&root| schema_of(&mut definitions, root))
+            .collect();
+        (definitions, returned)
     }
 
     /// Every name a schema refers to.
@@ -469,12 +568,15 @@ mod properties {
         #![proptest_config(ProptestConfig::with_cases(2048))]
 
         /// Lean: `finish_refs_defined`. A collection that finishes without
-        /// errors defines every name its schemas refer to.
+        /// errors defines every name its schemas refer to, and every name a
+        /// schema returned by `schema_of` refers to.
         #[test]
         fn finish_refs_defined(graph in graph(true), roots in roots()) {
-            if let Ok(entries) = collect(&graph, &roots).finish() {
+            let (definitions, returned) = collect(&graph, &roots);
+            if let Ok(entries) = definitions.finish() {
                 let names: Vec<&String> = entries.iter().map(|(name, _)| name).collect();
-                for (_, schema) in &entries {
+                let schemas = entries.iter().map(|(_, schema)| schema).chain(&returned);
+                for schema in schemas {
                     let mut found = Vec::new();
                     references(schema, &mut found);
                     for name in found {
@@ -489,7 +591,7 @@ mod properties {
         /// name it refers to: no reference is dangling, cycles included.
         #[test]
         fn collect_closed(graph in graph(false), roots in roots()) {
-            let errors = collect(&graph, &roots).finish().err().unwrap_or_default();
+            let errors = collect(&graph, &roots).0.finish().err().unwrap_or_default();
             prop_assert!(
                 !errors.iter().any(|error| matches!(error, SchemaError::DanglingReference { .. })),
                 "{errors:?}"

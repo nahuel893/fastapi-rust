@@ -13,7 +13,7 @@
 //! (`conflicts_with` and `absorb` below) follows `merge`.
 
 use std::any::TypeId;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde_json::Value;
@@ -72,6 +72,9 @@ pub struct Definitions {
     /// Names that a second, different type tried to define, in the order
     /// found, each once.
     conflicts: Vec<String>,
+    /// Names that a schema returned by `schema_of` refers to, so that a
+    /// reference outside every definition is checked too.
+    referred: BTreeSet<String>,
 }
 
 /// One claimed name.
@@ -210,6 +213,10 @@ impl Definitions {
 
     /// The schema of `T`, after registering the definitions `T` needs.
     ///
+    /// The names the returned schema refers to are recorded, so that
+    /// [`finish`](Self::finish) reports one that nothing defines, as when
+    /// `schema()` refers to `Item` but `definitions` defines `Itme`.
+    ///
     /// # Examples
     ///
     /// ```
@@ -221,7 +228,16 @@ impl Definitions {
     /// ```
     pub fn schema_of<T: Schema>(&mut self) -> JsonSchema {
         T::definitions(self);
-        T::schema()
+        let schema = T::schema();
+        self.refer(&schema);
+        schema
+    }
+
+    /// Records the names `schema` refers to.
+    fn refer(&mut self, schema: &JsonSchema) {
+        let mut names = Vec::new();
+        references(schema, &mut names);
+        self.referred.extend(names.into_iter().map(str::to_owned));
     }
 
     /// The checked result: the definitions sorted by name, or every problem
@@ -232,7 +248,9 @@ impl Definitions {
     /// Every problem, in this order: each [`SchemaError::NameConflict`] in
     /// the order found, then each [`SchemaError::InvalidName`] and each
     /// [`SchemaError::DanglingReference`], sorted by name. A name is reported
-    /// once per kind of problem.
+    /// once per kind of problem. A reference is dangling when no finished
+    /// definition has its name, whether a definition or a schema returned by
+    /// [`schema_of`](Self::schema_of) holds it.
     ///
     /// # Examples
     ///
@@ -265,6 +283,7 @@ impl Definitions {
     /// `problems`, also counting the names in `referred` (references found
     /// outside the definitions, as in an operation) as referred to.
     pub(crate) fn problems_with(&self, mut referred: Vec<String>) -> Vec<SchemaError> {
+        referred.extend(self.referred.iter().cloned());
         let mut problems: Vec<SchemaError> = self
             .conflicts
             .iter()
@@ -338,6 +357,7 @@ impl Definitions {
         for (name, entry) in other.entries {
             self.entries.entry(name).or_insert(entry);
         }
+        self.referred.extend(other.referred);
     }
 }
 
@@ -415,7 +435,11 @@ mod tests {
 
     #[derive(Debug, Clone)]
     struct GraphNode {
+        /// The name `definitions` defines (Lean: `name`).
         name: &'static str,
+        /// The name `schema()` refers to (Lean: `ref`); now and then not the
+        /// one it defines, so that something can be dangling.
+        reference: &'static str,
         children: Vec<usize>,
     }
 
@@ -423,9 +447,14 @@ mod tests {
         prop::collection::vec(
             (
                 prop::sample::select(vec!["A", "B", "C"]),
+                prop::option::weighted(0.25, prop::sample::select(vec!["A", "B", "C", "Z"])),
                 prop::collection::vec(0..NODES + 2, 0..4),
             )
-                .prop_map(|(name, children)| GraphNode { name, children }),
+                .prop_map(|(name, other, children)| GraphNode {
+                    name,
+                    reference: other.unwrap_or(name),
+                    children,
+                }),
             NODES,
         )
     }
@@ -448,7 +477,8 @@ mod tests {
     }
 
     /// `definitions.schema_of::<N<i>>()`, for a runtime `i`: Lean's `visit`
-    /// on one node.
+    /// on one node. Like `schema_of`, it defines, then records the names of
+    /// the schema it returns.
     fn schema_of(definitions: &mut Definitions, graph: &[GraphNode], i: usize) -> JsonSchema {
         let Some(node) = graph.get(i) else {
             return JsonSchema::String;
@@ -471,7 +501,9 @@ mod tests {
             4 => definitions.define::<N<4>>(node.name, build),
             _ => definitions.define::<N<5>>(node.name, build),
         }
-        JsonSchema::reference(node.name)
+        let schema = JsonSchema::reference(node.reference);
+        definitions.refer(&schema);
+        schema
     }
 
     /// Lean's `collect`.

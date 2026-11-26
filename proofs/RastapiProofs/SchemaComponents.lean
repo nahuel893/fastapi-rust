@@ -12,6 +12,8 @@ how the result is checked, and how the app merges the results of its routes.
 | the types a program has                                  | `Graph`         |
 | `Definitions::entries`: name → (`TypeId`, schema)        | `State.reserved` (name, id) and `State.defs` (name, refs) |
 | `Definitions::conflicts`                                 | `State.conflicts` |
+| `Definitions::referred`                                  | `State.referred` |
+| `Schema::schema`, the name it refers to                  | `Node.refers`   |
 | `Definitions::define` + `schema_of` of each child        | `visit`         |
 | a route's `schema_of` calls from an empty collection     | `collect`       |
 | `Definitions::problems`, `finish`                        | `problems`, `finish` |
@@ -19,13 +21,18 @@ how the result is checked, and how the app merges the results of its routes.
 
 What the model abstracts away:
 
-- A schema is reduced to the names it refers to (`refsOf`): the names of the
-  child types it asked for through `schema_of` (each one renders as a
-  `$ref` to the child's name), followed by `extra`, names written by hand
-  with `JsonSchema::reference` without asking for a type. A child index
-  outside the graph is a type that defines nothing (`String`, `u32`): it
-  contributes no name. `Option<T>` and `Vec<T>` forward to `T`, so they are
-  an edge to `T`, not a node.
+- A schema is reduced to the names it refers to (`refsOf`): the names the
+  child types it asked for through `schema_of` refer to (each one renders
+  as the child's `schema()`, a `$ref` to `refers`, normally the child's own
+  name), followed by `extra`, names written by hand with
+  `JsonSchema::reference` without asking for a type. A child index outside
+  the graph is a type that defines nothing and refers to no name (`String`,
+  `u32`): it contributes no name. `Option<T>` and `Vec<T>` forward to `T`,
+  so they are an edge to `T`, not a node.
+- `schema_of` records the names of the schema it returns
+  (`Definitions::referred`), for every call, nested ones included, so that
+  `finish` checks a reference no definition holds. The model records the
+  node's `refers` on every visit of a node in the graph (`refer`).
 - A node's `build` closure is the sequence "ask for every child, in order,
   then return the schema". Rust lets `build` do anything; the model covers
   the closures that do this, which is what a struct schema does.
@@ -52,14 +59,18 @@ grow) is what lets Lean check that the next sibling does not go up again.
 So the collection is total on every graph, cyclic ones included.
 
 The app also checks the references an operation holds outside the named
-schemas (its body's top-level `$ref`, written by `schema_of` or by hand):
-Rust's `problems_with`. `collect_roots_defined` says that for root types
-the collection already defines them.
+schemas, written by hand: Rust's `problems_with`. `collect_roots_defined`
+says that root types get their own name defined; `finish_roots_defined`
+says that a checked collection defines the name every root's schema refers
+to, so a `schema` that disagrees with its `definitions` is reported by
+`finish` itself.
 
 Theorems: `collect_total`, `collect_no_clash`, `collect_roots_defined`,
-`finish_refs_defined`, `collect_closed`, `merge_no_clash`, `merge_closed`.
-`finish_refs_defined` and `collect_closed` have property tests of the same
-names in `crates/rastapi/tests/definitions.rs`; the other five look at the
+`finish_refs_defined`, `finish_roots_defined`, `collect_closed`,
+`merge_no_clash`, `merge_closed`. `finish_refs_defined` (which covers
+`finish_roots_defined`) and `collect_closed` have property tests of the
+same names in `crates/rastapi/tests/definitions.rs`, which run the real
+`Definitions::schema_of`; the other five look at the
 collection's private state, so their property tests, of the same names, are
 in the `tests` module of `crates/rastapi/src/definitions.rs`.
 -/
@@ -74,6 +85,10 @@ structure Node where
   children : List Nat
   /-- Names its schema refers to without asking for a type. -/
   extra : List String
+  /-- The name its own schema (`Schema::schema`) refers to: what a parent's
+  schema, or an operation, holds for it. Normally `name`; a type whose two
+  methods disagree has another one. -/
+  refers : String
 
 /-- The types of a program; a node's id (Rust: its `TypeId`) is its index. -/
 abbrev Graph := List Node
@@ -86,6 +101,9 @@ structure State where
   defs : List (String × List String)
   /-- Names a second, different type tried to define. -/
   conflicts : List String
+  /-- Rust: `Definitions::referred`, the names the schemas returned by
+  `schema_of` refer to. -/
+  referred : List String
 
 def names (st : State) : List String := st.reserved.map (·.1)
 
@@ -98,7 +116,11 @@ def lookup (s : String) : List (String × Nat) → Option Nat
 
 /-- The names the schema of `n` refers to. -/
 def refsOf (g : Graph) (n : Node) : List String :=
-  n.children.filterMap (fun c => g[c]?.map (·.name)) ++ n.extra
+  n.children.filterMap (fun c => g[c]?.map (·.refers)) ++ n.extra
+
+/-- Rust: the end of `schema_of`: record what the returned schema refers to. -/
+def refer (st : State) (n : Node) : State :=
+  { st with referred := n.refers :: st.referred }
 
 /-- Rust: the `Some(_)` arm of `define`: record the clash, once. -/
 def addConflict (st : State) (s : String) : State :=
@@ -186,15 +208,16 @@ def visit (g : Graph) (st : State) : (todo : List Nat) → {st' : State // names
       match hl : lookup n.name st.reserved with
       | some j =>
         if j = i then
-          let r := visit g st rest
+          let r := visit g (refer st n) rest
           ⟨r.1, r.2⟩
         else
-          let r := visit g (addConflict st n.name) rest
+          let r := visit g (refer (addConflict st n.name) n) rest
           ⟨r.1, r.2⟩
       | none =>
         let st1 : State := { st with reserved := (n.name, i) :: st.reserved }
         let r1 := visit g st1 n.children
-        let st2 : State := { r1.1 with defs := (n.name, refsOf g n) :: r1.1.defs }
+        let st2 : State :=
+          refer { r1.1 with defs := (n.name, refsOf g n) :: r1.1.defs } n
         let r2 := visit g st2 rest
         ⟨r2.1, fun x hx => r2.2 (r1.2 (List.mem_cons_of_mem _ hx))⟩
 termination_by todo => (unclaimed g st, todo.length)
@@ -217,7 +240,7 @@ decreasing_by
 /-- The collection of a route: its `schema_of` calls, from an empty
 `Definitions`. -/
 def collect (g : Graph) (roots : List Nat) : State :=
-  (visit g ⟨[], [], []⟩ roots).1
+  (visit g ⟨[], [], [], []⟩ roots).1
 
 /-- Rust: `SchemaError`. -/
 inductive Problem where
@@ -225,9 +248,10 @@ inductive Problem where
   | invalid (name : String)
   | dangling (name : String)
 
-/-- The names finished schemas refer to that no finished schema defines. -/
+/-- The names finished schemas, or schemas returned by `schema_of`, refer to
+that no finished schema defines. -/
 def dangling (st : State) : List String :=
-  (st.defs.flatMap (·.2)).filter (fun r => !decide (r ∈ defNames st))
+  (st.defs.flatMap (·.2) ++ st.referred).filter (fun r => !decide (r ∈ defNames st))
 
 /-- Rust: `Definitions::problems`. -/
 def problems (valid : String → Bool) (st : State) : List Problem :=
@@ -252,7 +276,8 @@ does not hold. -/
 def absorb (a b : State) : State :=
   { reserved := a.reserved ++ b.reserved.filter (fun p => (lookup p.1 a.reserved).isNone)
     defs := a.defs ++ b.defs.filter (fun d => (lookup d.1 a.reserved).isNone)
-    conflicts := a.conflicts }
+    conflicts := a.conflicts
+    referred := a.referred ++ b.referred }
 
 /-- Rust: what the app does with the collection `b` of a new route, given the
 collection `a` of the routes accepted before: reject it on a conflict,
@@ -283,7 +308,7 @@ theorem visit_outside {g : Graph} {st : State} {i : Nat} {rest : List Nat} (hn :
 
 theorem visit_held {g : Graph} {st : State} {i : Nat} {rest : List Nat} {n : Node}
     (hn : g[i]? = some n) (hl : lookup n.name st.reserved = some i) :
-    (visit g st (i :: rest)).1 = (visit g st rest).1 := by
+    (visit g st (i :: rest)).1 = (visit g (refer st n) rest).1 := by
   rw [visit]; split
   · simp_all
   · rename_i n' hn'
@@ -293,7 +318,7 @@ theorem visit_held {g : Graph} {st : State} {i : Nat} {rest : List Nat} {n : Nod
 
 theorem visit_conflict {g : Graph} {st : State} {i j : Nat} {rest : List Nat} {n : Node}
     (hn : g[i]? = some n) (hl : lookup n.name st.reserved = some j) (hji : j ≠ i) :
-    (visit g st (i :: rest)).1 = (visit g (addConflict st n.name) rest).1 := by
+    (visit g st (i :: rest)).1 = (visit g (refer (addConflict st n.name) n) rest).1 := by
   rw [visit]; split
   · simp_all
   · rename_i n' hn'
@@ -304,7 +329,7 @@ theorem visit_conflict {g : Graph} {st : State} {i j : Nat} {rest : List Nat} {n
 theorem visit_new {g : Graph} {st : State} {i : Nat} {rest : List Nat} {n : Node}
     (hn : g[i]? = some n) (hl : lookup n.name st.reserved = none) :
     (visit g st (i :: rest)).1 =
-      (visit g (store g n (visit g (claim st n i) n.children).1) rest).1 := by
+      (visit g (refer (store g n (visit g (claim st n i) n.children).1) n) rest).1 := by
   rw [visit]; split
   · simp_all
   · rename_i n' hn'
@@ -320,12 +345,13 @@ theorem visit_cases (g : Graph) (motive : State → List Nat → Prop)
     (nil : ∀ st, motive st [])
     (outside : ∀ st i rest, g[i]? = none → motive st rest → motive st (i :: rest))
     (held : ∀ st i rest n, g[i]? = some n → lookup n.name st.reserved = some i →
-      motive st rest → motive st (i :: rest))
+      motive (refer st n) rest → motive st (i :: rest))
     (conflict : ∀ st i rest n j, g[i]? = some n → lookup n.name st.reserved = some j → j ≠ i →
-      motive (addConflict st n.name) rest → motive st (i :: rest))
+      motive (refer (addConflict st n.name) n) rest → motive st (i :: rest))
     (new : ∀ st i rest n, g[i]? = some n → lookup n.name st.reserved = none →
       motive (claim st n i) n.children →
-      motive (store g n (visit g (claim st n i) n.children).1) rest → motive st (i :: rest))
+      motive (refer (store g n (visit g (claim st n i) n.children).1) n) rest →
+      motive st (i :: rest))
     (st : State) (todo : List Nat) : motive st todo := by
   induction st, todo using visit.induct g with
   | case1 st => exact nil st
@@ -405,7 +431,7 @@ theorem visit_claims (g : Graph) (st : State) (todo : List Nat) :
     rcases List.mem_cons.mp hk with rfl | hk
     · have : m = n := by simp_all
       subst this
-      exact visit_names_mono g st rest (mem_of_lookup_some hl)
+      exact visit_names_mono g (refer st m) rest (mem_of_lookup_some hl)
     · exact ih k hk m hm
   | conflict st i rest n j hn hl hji ih =>
     rw [visit_conflict hn hl hji]
@@ -478,7 +504,7 @@ theorem visit_held_or_conflict (g : Graph) (st : State) (todo : List Nat) :
     rcases List.mem_cons.mp hk with rfl | hk
     · have : m = n := by simp_all
       subst this
-      exact Or.inl (visit_lookup_mono g st rest hl)
+      exact Or.inl (visit_lookup_mono g (refer st m) rest hl)
     · exact ih k hk m hm
   | conflict st i rest n j hn hl hji ih =>
     rw [visit_conflict hn hl hji]
@@ -506,7 +532,8 @@ theorem visit_held_or_conflict (g : Graph) (st : State) (todo : List Nat) :
 def Closed (st : State) : Prop := ∀ d ∈ st.defs, ∀ r ∈ d.2, r ∈ names st
 
 /-- Without names written by hand, references stay among the claimed names. -/
-theorem visit_closed (g : Graph) (hg : ∀ n ∈ g, n.extra = []) (st : State) (todo : List Nat)
+theorem visit_closed (g : Graph) (hg : ∀ n ∈ g, n.extra = [] ∧ n.refers = n.name) (st : State)
+    (todo : List Nat)
     (h : Closed st) : Closed (visit g st todo).1 := by
   induction st, todo using visit_cases g with
   | nil st => simpa [visit_nil] using h
@@ -520,9 +547,10 @@ theorem visit_closed (g : Graph) (hg : ∀ n ∈ g, n.extra = []) (st : State) (
     have hr1 := ih1 h1
     intro d hd r hr
     rcases List.mem_cons.mp hd with rfl | hd
-    · have hextra : n.extra = [] := hg n (List.mem_of_getElem? hn)
+    · have hextra : n.extra = [] := (hg n (List.mem_of_getElem? hn)).1
       simp only [refsOf, hextra, List.append_nil, List.mem_filterMap, Option.map_eq_some_iff] at hr
       obtain ⟨c, hc, m, hm, rfl⟩ := hr
+      rw [(hg m (List.mem_of_getElem? hm)).2]
       exact visit_claims g (claim st n i) n.children c hc m hm
     · exact hr1 d hd r hr
 
@@ -537,9 +565,9 @@ theorem visit_completes (g : Graph) (st : State) (todo : List Nat) :
   | new st i rest n hn hl ih1 ih2 =>
     rw [visit_new hn hl]
     intro s hs
-    have hdm := visit_defs_mono g (store g n (visit g (claim st n i) n.children).1) rest
+    have hdm := visit_defs_mono g (refer (store g n (visit g (claim st n i) n.children).1) n) rest
     have hdefs : ∀ x ∈ defNames (store g n (visit g (claim st n i) n.children).1),
-        x ∈ defNames (visit g (store g n (visit g (claim st n i) n.children).1) rest).1 := by
+        x ∈ defNames (visit g (refer (store g n (visit g (claim st n i) n.children).1) n) rest).1 := by
       intro x hx
       simp only [defNames, List.mem_map] at hx ⊢
       obtain ⟨d, hd, rfl⟩ := hx
@@ -551,6 +579,108 @@ theorem visit_completes (g : Graph) (st : State) (todo : List Nat) :
         · exact Or.inl hs
       · exact Or.inr (hdefs _ (by simp only [defNames, store, List.map_cons]; exact List.mem_cons_of_mem _ hs))
     · exact Or.inr hs
+
+/-- What a schema returned by `schema_of` referred to stays recorded. -/
+theorem visit_referred_mono (g : Graph) (st : State) (todo : List Nat) :
+    st.referred ⊆ (visit g st todo).1.referred := by
+  induction st, todo using visit_cases g with
+  | nil st => simp [visit_nil]
+  | outside st i rest hn ih => rwa [visit_outside hn]
+  | held st i rest n hn hl ih =>
+    rw [visit_held hn hl]
+    exact fun x hx => ih (List.mem_cons_of_mem _ hx)
+  | conflict st i rest n j hn hl hji ih =>
+    rw [visit_conflict hn hl hji]
+    exact fun x hx => ih (List.mem_cons_of_mem _ hx)
+  | new st i rest n hn hl ih1 ih2 =>
+    rw [visit_new hn hl]
+    exact fun x hx => ih2 (List.mem_cons_of_mem _ (ih1 hx))
+
+/-- Every node of `todo` that is in the graph has the name its schema refers
+to recorded, whatever happened to its definition. -/
+theorem visit_refers (g : Graph) (st : State) (todo : List Nat) :
+    ∀ i ∈ todo, ∀ n, g[i]? = some n → n.refers ∈ (visit g st todo).1.referred := by
+  induction st, todo using visit_cases g with
+  | nil st => simp
+  | outside st i rest hn ih =>
+    rw [visit_outside hn]
+    intro k hk m hm
+    rcases List.mem_cons.mp hk with rfl | hk
+    · simp_all
+    · exact ih k hk m hm
+  | held st i rest n hn hl ih =>
+    rw [visit_held hn hl]
+    intro k hk m hm
+    rcases List.mem_cons.mp hk with rfl | hk
+    · have : m = n := by simp_all
+      subst this
+      exact visit_referred_mono g _ rest List.mem_cons_self
+    · exact ih k hk m hm
+  | conflict st i rest n j hn hl hji ih =>
+    rw [visit_conflict hn hl hji]
+    intro k hk m hm
+    rcases List.mem_cons.mp hk with rfl | hk
+    · have : m = n := by simp_all
+      subst this
+      exact visit_referred_mono g _ rest List.mem_cons_self
+    · exact ih k hk m hm
+  | new st i rest n hn hl ih1 ih2 =>
+    rw [visit_new hn hl]
+    intro k hk m hm
+    rcases List.mem_cons.mp hk with rfl | hk
+    · have : m = n := by simp_all
+      subst this
+      exact visit_referred_mono g _ rest List.mem_cons_self
+    · exact ih2 k hk m hm
+
+/-- When every type's schema refers to the name it defines, every recorded
+name is claimed. -/
+theorem visit_referred_claimed (g : Graph) (hg : ∀ n ∈ g, n.extra = [] ∧ n.refers = n.name)
+    (st : State) (todo : List Nat) :
+    ∀ r ∈ (visit g st todo).1.referred, r ∈ st.referred ∨ r ∈ names (visit g st todo).1 := by
+  induction st, todo using visit_cases g with
+  | nil st => intro r hr; exact Or.inl (by simpa [visit_nil] using hr)
+  | outside st i rest hn ih => rw [visit_outside hn]; exact ih
+  | held st i rest n hn hl ih =>
+    rw [visit_held hn hl]
+    intro r hr
+    rcases ih r hr with h | h
+    · simp only [refer] at h
+      rcases List.mem_cons.mp h with rfl | h
+      · refine Or.inr (visit_names_mono g _ rest ?_)
+        rw [(hg n (List.mem_of_getElem? hn)).2]
+        exact mem_of_lookup_some hl
+      · exact Or.inl h
+    · exact Or.inr h
+  | conflict st i rest n j hn hl hji ih =>
+    rw [visit_conflict hn hl hji]
+    intro r hr
+    rcases ih r hr with h | h
+    · simp only [refer, addConflict] at h
+      rcases List.mem_cons.mp h with rfl | h
+      · refine Or.inr (visit_names_mono g _ rest ?_)
+        rw [(hg n (List.mem_of_getElem? hn)).2]
+        exact mem_of_lookup_some hl
+      · exact Or.inl h
+    · exact Or.inr h
+  | new st i rest n hn hl ih1 ih2 =>
+    rw [visit_new hn hl]
+    intro r hr
+    rcases ih2 r hr with h | h
+    · simp only [refer, store] at h
+      rcases List.mem_cons.mp h with rfl | h
+      · refine Or.inr (visit_names_mono g _ rest ?_)
+        rw [(hg n (List.mem_of_getElem? hn)).2]
+        exact visit_names_mono g (claim st n i) n.children List.mem_cons_self
+      · rcases ih1 r h with h | h
+        · exact Or.inl h
+        · exact Or.inr (visit_names_mono g _ rest h)
+    · exact Or.inr h
+
+theorem dangling_nil_iff {st : State} :
+    dangling st = [] ↔ ∀ r ∈ st.defs.flatMap (·.2) ++ st.referred, r ∈ defNames st := by
+  simp only [dangling, List.filter_eq_nil_iff, Bool.not_eq_true', decide_eq_false_iff_not,
+    Classical.not_not]
 
 /-! ## Theorems -/
 
@@ -579,38 +709,55 @@ schemas are never dangling either. -/
 theorem collect_roots_defined (g : Graph) (roots : List Nat) :
     ∀ i ∈ roots, ∀ n, g[i]? = some n → n.name ∈ defNames (collect g roots) := by
   intro i hi n hn
-  rcases visit_completes g ⟨[], [], []⟩ roots n.name (collect_total g roots i hi n hn) with h | h
+  rcases visit_completes g ⟨[], [], [], []⟩ roots n.name (collect_total g roots i hi n hn) with h | h
   · simp [names] at h
   · exact h
 
-/-- A checked result defines every name its schemas refer to. -/
+/-- A checked result defines every name its schemas refer to, and every name
+a schema returned by `schema_of` refers to. -/
 theorem finish_refs_defined {valid : String → Bool} {st : State} {defs : List (String × List String)}
-    (h : finish valid st = .ok defs) : ∀ d ∈ defs, ∀ r ∈ d.2, r ∈ defs.map (·.1) := by
+    (h : finish valid st = .ok defs) :
+    (∀ d ∈ defs, ∀ r ∈ d.2, r ∈ defs.map (·.1)) ∧ ∀ r ∈ st.referred, r ∈ defs.map (·.1) := by
   unfold finish at h
   split at h
   · rename_i hp
     simp only [Except.ok.injEq] at h
     subst h
     simp only [problems, List.append_eq_nil_iff, List.map_eq_nil_iff] at hp
-    have hd := hp.2
-    simp only [dangling, List.filter_eq_nil_iff, Bool.not_eq_true', decide_eq_false_iff_not,
-      Classical.not_not, List.mem_flatMap] at hd
-    intro d hdm r hr
-    exact hd r ⟨d, hdm, hr⟩
+    have hd := dangling_nil_iff.mp hp.2
+    exact ⟨fun d hdm r hr => hd r (List.mem_append_left _ (List.mem_flatMap.mpr ⟨d, hdm, hr⟩)),
+      fun r hr => hd r (List.mem_append_right _ hr)⟩
   · simp at h
 
-/-- Without names written by hand, the collection itself leaves no reference
-dangling: the check of `finish` never fires for it, cycles included. -/
-theorem collect_closed (g : Graph) (hg : ∀ n ∈ g, n.extra = []) (roots : List Nat) :
-    dangling (collect g roots) = [] := by
-  have hc := visit_closed g hg ⟨[], [], []⟩ roots (by simp [Closed])
-  have hd := visit_completes g ⟨[], [], []⟩ roots
-  simp only [dangling, List.filter_eq_nil_iff, Bool.not_eq_true', decide_eq_false_iff_not,
-    Classical.not_not, List.mem_flatMap]
-  intro r ⟨d, hdm, hr⟩
-  rcases hd r (hc d hdm r hr) with h | h
-  · simp [names] at h
-  · exact h
+/-- A checked collection defines the name the schema of every root type
+refers to, even when that type's `schema` and `definitions` disagree: the
+mistake is reported by `finish` instead. -/
+theorem finish_roots_defined {valid : String → Bool} {g : Graph} {roots : List Nat}
+    {defs : List (String × List String)} (h : finish valid (collect g roots) = .ok defs) :
+    ∀ i ∈ roots, ∀ n, g[i]? = some n → n.refers ∈ defs.map (·.1) :=
+  fun i hi n hn => (finish_refs_defined h).2 _ (visit_refers g _ roots i hi n hn)
+
+/-- When every type refers to named schemas only through `schema_of`, and its
+`schema` refers to the name it defines, the collection itself leaves no
+reference dangling: the check of `finish` never fires for it, cycles
+included. -/
+theorem collect_closed (g : Graph) (hg : ∀ n ∈ g, n.extra = [] ∧ n.refers = n.name)
+    (roots : List Nat) : dangling (collect g roots) = [] := by
+  have hc := visit_closed g hg ⟨[], [], [], []⟩ roots (by simp [Closed])
+  have hd := visit_completes g ⟨[], [], [], []⟩ roots
+  have hr := visit_referred_claimed g hg ⟨[], [], [], []⟩ roots
+  have hdone : ∀ r ∈ names (collect g roots), r ∈ defNames (collect g roots) := by
+    intro r hr'
+    rcases hd r hr' with h | h
+    · simp [names] at h
+    · exact h
+  refine dangling_nil_iff.mpr fun r hr' => ?_
+  rcases List.mem_append.mp hr' with hr' | hr'
+  · obtain ⟨d, hdm, hrd⟩ := List.mem_flatMap.mp hr'
+    exact hdone r (hc d hdm r hrd)
+  · rcases hr r hr' with h | h
+    · simp at h
+    · exact hdone r h
 
 theorem lookup_append {s : String} {l₁ l₂ : List (String × Nat)} :
     lookup s (l₁ ++ l₂) = match lookup s l₁ with
@@ -683,17 +830,13 @@ theorem merge_closed {a b c : State} (ha : dangling a = []) (hb : dangling b = [
   split at h
   · simp only [Except.ok.injEq] at h
     subst h
-    simp only [dangling, List.filter_eq_nil_iff, Bool.not_eq_true', decide_eq_false_iff_not,
-      Classical.not_not, List.mem_flatMap] at ha hb ⊢
-    intro r ⟨d, hdm, hr⟩
+    rw [dangling_nil_iff] at ha hb ⊢
     have hmono : ∀ x ∈ defNames a, x ∈ defNames (absorb a b) := by
       intro x hx
       simp only [defNames, absorb, List.map_append]
       exact List.mem_append_left _ hx
-    simp only [absorb, List.mem_append, List.mem_filter] at hdm
-    rcases hdm with hdm | ⟨hdm, _⟩
-    · exact hmono r (ha r ⟨d, hdm, hr⟩)
-    · have hrb := hb r ⟨d, hdm, hr⟩
+    have hfromb : ∀ r ∈ defNames b, r ∈ defNames (absorb a b) := by
+      intro r hrb
       cases hl : lookup r a.reserved with
       | some j => exact hmono r (hfin r (mem_of_lookup_some hl))
       | none =>
@@ -702,6 +845,16 @@ theorem merge_closed {a b c : State} (ha : dangling a = []) (hb : dangling b = [
         refine ⟨d', ?_, hname⟩
         simp only [absorb, List.mem_append, List.mem_filter]
         exact Or.inr ⟨hd', by simp [hname, hl]⟩
+    intro r hr
+    rcases List.mem_append.mp hr with hr | hr
+    · obtain ⟨d, hdm, hrd⟩ := List.mem_flatMap.mp hr
+      rcases List.mem_append.mp hdm with hdm | hdm
+      · exact hmono r (ha r (List.mem_append_left _ (List.mem_flatMap.mpr ⟨d, hdm, hrd⟩)))
+      · have hdb := (List.mem_filter.mp hdm).1
+        exact hfromb r (hb r (List.mem_append_left _ (List.mem_flatMap.mpr ⟨d, hdb, hrd⟩)))
+    · rcases List.mem_append.mp hr with hr | hr
+      · exact hmono r (ha r (List.mem_append_right _ hr))
+      · exact hfromb r (hb r (List.mem_append_right _ hr))
   · simp at h
 
 /-! ## Shared vectors
@@ -709,29 +862,36 @@ theorem merge_closed {a b c : State} (ha : dangling a = []) (hb : dangling b = [
 The same examples are unit tests in `crates/rastapi/tests/definitions.rs`. -/
 
 /-- `struct Node { children: Vec<Node> }`. -/
-def nodeGraph : Graph := [⟨"Node", [0], []⟩]
+def nodeGraph : Graph := [⟨"Node", [0], [], "Node"⟩]
 
 -- A type that refers to itself is defined once, referring to itself.
 #guard (collect nodeGraph [0]).defs == [("Node", ["Node"])]
 #guard (collect nodeGraph [0]).conflicts == []
 
 /-- `A { b: Option<B> }`, `B { a: Vec<A> }`. -/
-def pairGraph : Graph := [⟨"A", [1], []⟩, ⟨"B", [0], []⟩]
+def pairGraph : Graph := [⟨"A", [1], [], "A"⟩, ⟨"B", [0], [], "B"⟩]
 
 -- Two types that refer to each other are both defined.
 #guard (collect pairGraph [0]).defs == [("A", ["B"]), ("B", ["A"])]
 #guard dangling (collect pairGraph [0]) == []
 
 /-- `Item` and another type also named `Item`. -/
-def clashGraph : Graph := [⟨"Item", [], []⟩, ⟨"Item", [], []⟩]
+def clashGraph : Graph := [⟨"Item", [], [], "Item"⟩, ⟨"Item", [], [], "Item"⟩]
 
 -- The second type is a conflict, reported once, and is not built.
 #guard (collect clashGraph [0, 1, 1]).conflicts == ["Item"]
 #guard (collect clashGraph [0, 1, 1]).reserved == [("Item", 0)]
 
 /-- A type whose schema refers by hand to a name nothing defines. -/
-def danglingGraph : Graph := [⟨"Item", [], ["Missing", "Missing"]⟩]
+def danglingGraph : Graph := [⟨"Item", [], ["Missing", "Missing"], "Item"⟩]
 
 #guard dangling (collect danglingGraph [0]) == ["Missing", "Missing"]
+
+/-- `schema()` refers to `Item`, `definitions` defines `Itme`. -/
+def typoGraph : Graph := [⟨"Itme", [], [], "Item"⟩]
+
+-- The name the returned schema refers to is recorded and found dangling.
+#guard (collect typoGraph [0]).referred == ["Item"]
+#guard dangling (collect typoGraph [0]) == ["Item"]
 
 end RastapiProofs.SchemaComponents

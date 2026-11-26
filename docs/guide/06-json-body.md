@@ -88,8 +88,10 @@ name. Pydantic does the same with `$defs`, which FastAPI moves to
   forward to `T`, so `Vec<Item>` registers `Item`.
 
 `definitions.schema_of::<T>()` does both: it registers what `T` needs and
-returns `T::schema()`. The closure `build` uses it for every field, so a
-struct's fields register their own named schemas in turn.
+returns `T::schema()`. It also records the names the returned schema refers
+to, so that `finish` checks them even when no definition holds them. The
+closure `build` uses it for every field, so a struct's fields register their
+own named schemas in turn.
 
 ### Recursive types
 
@@ -119,7 +121,7 @@ finds (`SchemaError`):
 |-------|------|
 | `NameConflict` | two different types define the same name, in one route or in two |
 | `InvalidName` | the name is empty or has a character outside `a-z A-Z 0-9 . _ -` (OpenAPI's rule for component names) |
-| `DanglingReference` | a schema refers to a name nothing defines, as when `schema()` returns `reference("Item")` but `definitions` defines `"Itme"` |
+| `DanglingReference` | a definition, or a schema returned by `schema_of`, refers to a name nothing defines, as when `schema()` returns `reference("Item")` but `definitions` defines `"Itme"` |
 
 In an app, these are route errors (`RouteError::InvalidSchema`), reported by
 `into_router` and `serve` like every other route mistake, before any request:
@@ -278,19 +280,27 @@ the termination proof.
 |---------|-----------|
 | `collect_total` | on any graph the collection returns, and claims the name of every root type |
 | `collect_no_clash` | claimed names are unique, each is held by a type of that name, and every root type is either the one held under its name or its name is reported as a conflict |
-| `collect_roots_defined` | the name each root type refers to gets a finished schema |
-| `finish_refs_defined` | a result that `finish` accepts defines every name its schemas refer to |
-| `collect_closed` | when types refer to named schemas only through `schema_of`, the collection itself leaves no reference dangling |
+| `collect_roots_defined` | the name each root type defines gets a finished schema |
+| `finish_refs_defined` | a result that `finish` accepts defines every name its schemas, and the schemas returned by `schema_of`, refer to |
+| `finish_roots_defined` | a result that `finish` accepts defines the name each root type's `schema()` refers to, even when it disagrees with its `definitions` |
+| `collect_closed` | when types refer to named schemas only through `schema_of`, and each `schema()` refers to the name its `definitions` defines, the collection itself leaves no reference dangling |
 | `merge_no_clash` | a merge that succeeds keeps unique names, and every entry of both sides is found with its own type |
 | `merge_closed` | merging two collections that leave nothing dangling leaves nothing dangling |
 
+A node of the model carries two names: the one its `definitions` defines and
+the one its `schema()` refers to (`refers`), so a type whose two methods
+disagree is part of the model.
+
 Every theorem has a property test of the same name that builds random graphs
 of marker types `N<0>` to `N<5>`, with names drawn from a pool of three so
-that they clash. `finish_refs_defined` and `collect_closed` go through the
-public API in `tests/definitions.rs`. The other five look at the
+that they clash, and now and then a `schema()` that refers to another name.
+`finish_refs_defined` (which also checks `finish_roots_defined`) and
+`collect_closed` go through the public API in `tests/definitions.rs`, with
+`Definitions::schema_of` itself. The other five look at the
 collection's private state, so they are in the `tests` module of
 `src/definitions.rs`. The Lean file also holds the same examples as the unit
-tests (a recursive `Node`, a pair `A`/`B`, a clash, a dangling reference).
+tests (a recursive `Node`, a pair `A`/`B`, a clash, a dangling reference,
+and a `schema()` that refers to `Item` while `definitions` defines `Itme`).
 
 ## Benchmark scenario
 
