@@ -23,8 +23,10 @@
 //! ```
 
 mod app;
+mod endpoint;
 mod error;
 mod openapi;
+mod operation;
 mod param;
 mod path_template;
 mod registry;
@@ -33,7 +35,11 @@ mod validation;
 
 pub use app::RastApi;
 pub use axum::Json;
+pub use endpoint::Endpoint;
 pub use error::{BuildError, RouteError, ServeError};
+pub use operation::{
+    Operation, OperationError, OperationInput, Parameter, ParameterLocation, RequestBody, RouteInfo,
+};
 pub use param::{FromParam, ParamError};
 pub use path_template::{PathTemplate, PathTemplateError, Segment};
 pub use registry::{Method, RegistryError, RouteRegistry};

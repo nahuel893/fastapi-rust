@@ -1,16 +1,22 @@
 //! The application type: where routes are registered and served.
 
+use std::collections::HashMap;
+
 use axum::Router;
 use axum::body::Bytes;
-use axum::handler::Handler;
 use axum::http::{HeaderValue, header};
 use axum::routing::{self, MethodRouter};
 use tokio::net::{TcpListener, ToSocketAddrs};
 
+use crate::endpoint::Endpoint;
 use crate::error::{BuildError, RouteError, ServeError};
 use crate::openapi::{self, OPENAPI_PATH};
+use crate::operation::{Operation, OperationError, RouteInfo};
 use crate::path_template::PathTemplate;
 use crate::registry::{Method, RegistryError, RouteRegistry};
+
+/// How a handler describes its operation: [`Endpoint::describe`] of its type.
+type Describe = fn(&RouteInfo<'_>, &mut Operation) -> Result<(), OperationError>;
 
 /// A RastApi application: a set of routes that can be served over HTTP.
 ///
@@ -44,6 +50,8 @@ pub struct RastApi {
     /// route it would panic on.
     router: Router,
     registry: RouteRegistry,
+    /// The operation of every accepted route, keyed by path text and method.
+    operations: HashMap<(String, Method), Operation>,
     errors: Vec<RouteError>,
     title: String,
     version: String,
@@ -54,6 +62,7 @@ impl Default for RastApi {
         Self {
             router: Router::new(),
             registry: RouteRegistry::new(),
+            operations: HashMap::new(),
             errors: Vec::new(),
             title: "RastApi".to_owned(),
             version: "0.1.0".to_owned(),
@@ -129,10 +138,10 @@ impl RastApi {
     /// ```
     pub fn get<H, T>(self, path: &str, handler: H) -> Self
     where
-        H: Handler<T, ()>,
+        H: Endpoint<T>,
         T: 'static,
     {
-        self.route(Method::Get, path, routing::get(handler))
+        self.route(Method::Get, path, H::describe, routing::get(handler))
     }
 
     /// Registers a handler for `POST` requests to `path`.
@@ -148,10 +157,10 @@ impl RastApi {
     /// ```
     pub fn post<H, T>(self, path: &str, handler: H) -> Self
     where
-        H: Handler<T, ()>,
+        H: Endpoint<T>,
         T: 'static,
     {
-        self.route(Method::Post, path, routing::post(handler))
+        self.route(Method::Post, path, H::describe, routing::post(handler))
     }
 
     /// Registers a handler for `PUT` requests to `path`.
@@ -167,10 +176,10 @@ impl RastApi {
     /// ```
     pub fn put<H, T>(self, path: &str, handler: H) -> Self
     where
-        H: Handler<T, ()>,
+        H: Endpoint<T>,
         T: 'static,
     {
-        self.route(Method::Put, path, routing::put(handler))
+        self.route(Method::Put, path, H::describe, routing::put(handler))
     }
 
     /// Registers a handler for `PATCH` requests to `path`.
@@ -186,10 +195,10 @@ impl RastApi {
     /// ```
     pub fn patch<H, T>(self, path: &str, handler: H) -> Self
     where
-        H: Handler<T, ()>,
+        H: Endpoint<T>,
         T: 'static,
     {
-        self.route(Method::Patch, path, routing::patch(handler))
+        self.route(Method::Patch, path, H::describe, routing::patch(handler))
     }
 
     /// Registers a handler for `DELETE` requests to `path`.
@@ -205,10 +214,10 @@ impl RastApi {
     /// ```
     pub fn delete<H, T>(self, path: &str, handler: H) -> Self
     where
-        H: Handler<T, ()>,
+        H: Endpoint<T>,
         T: 'static,
     {
-        self.route(Method::Delete, path, routing::delete(handler))
+        self.route(Method::Delete, path, H::describe, routing::delete(handler))
     }
 
     /// Converts the app into the `axum` router it is built on, with
@@ -239,7 +248,8 @@ impl RastApi {
         if !self.errors.is_empty() {
             return Err(BuildError::new(self.errors));
         }
-        let document = openapi::document(&self.title, &self.version, &self.registry);
+        let document =
+            openapi::document(&self.title, &self.version, &self.registry, &self.operations);
         let body = Bytes::from(document.to_string());
         let serve_document = move || {
             let body = body.clone();
@@ -290,16 +300,26 @@ impl RastApi {
 
     /// Forwards the route to `axum` if RastApi accepts it, otherwise records
     /// why not.
-    fn route(mut self, method: Method, path: &str, method_router: MethodRouter) -> Self {
-        match self.accept(method, path) {
+    fn route(
+        mut self,
+        method: Method,
+        path: &str,
+        describe: Describe,
+        method_router: MethodRouter,
+    ) -> Self {
+        match self.accept(method, path, describe) {
             Ok(()) => self.router = self.router.route(path, method_router),
             Err(error) => self.errors.push(error),
         }
         self
     }
 
-    /// Parses `path` and adds it to the registry, or says why it cannot be.
-    fn accept(&mut self, method: Method, path: &str) -> Result<(), RouteError> {
+    /// Parses `path`, describes the handler's operation and adds the route to
+    /// the registry, or says why it cannot be.
+    ///
+    /// The handler is described before the route is registered, so a
+    /// rejected handler leaves the registry unchanged.
+    fn accept(&mut self, method: Method, path: &str, describe: Describe) -> Result<(), RouteError> {
         let template = PathTemplate::parse(path).map_err(|error| RouteError::InvalidPath {
             method,
             path: path.to_owned(),
@@ -311,6 +331,15 @@ impl RastApi {
                 path: path.to_owned(),
             });
         }
+        let route = RouteInfo::new(method, &template);
+        let mut operation = Operation::default();
+        describe(&route, &mut operation).map_err(|error| RouteError::InvalidHandler {
+            method,
+            path: path.to_owned(),
+            error,
+        })?;
+        operation.complete(&route);
+        let text = template.to_string();
         self.registry
             .register(method, template)
             .map_err(|error| match error {
@@ -325,6 +354,8 @@ impl RastApi {
                         existing,
                     }
                 }
-            })
+            })?;
+        self.operations.insert((text, method), operation);
+        Ok(())
     }
 }

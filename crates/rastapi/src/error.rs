@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use crate::operation::OperationError;
 use crate::path_template::PathTemplateError;
 use crate::registry::Method;
 
@@ -62,6 +63,16 @@ pub enum RouteError {
         method: Method,
         /// The path text.
         path: String,
+    },
+    /// The handler's arguments do not describe a consistent operation, for
+    /// example two `Path` arguments.
+    InvalidHandler {
+        /// The method of the route.
+        method: Method,
+        /// The path text.
+        path: String,
+        /// What is wrong with the arguments.
+        error: OperationError,
     },
 }
 
@@ -172,12 +183,17 @@ impl fmt::Display for RouteError {
                 f,
                 "{method} `{path}`: this path is reserved for the OpenAPI document"
             ),
+            Self::InvalidHandler {
+                method,
+                path,
+                error,
+            } => write!(f, "{method} `{path}`: {error}"),
         }
     }
 }
 
-// The message already includes the path error, so it is not repeated as the
-// source.
+// The message already includes the path or operation error, so it is not
+// repeated as the source.
 impl std::error::Error for RouteError {}
 
 impl fmt::Display for BuildError {

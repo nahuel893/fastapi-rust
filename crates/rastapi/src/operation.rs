@@ -1,0 +1,662 @@
+//! What one route says about itself in the OpenAPI document, and the trait
+//! through which handler arguments say it.
+//!
+//! When a route is registered, every argument of its handler is asked to
+//! [`describe`](OperationInput::describe) itself to the route's
+//! [`Operation`]: a `Path<T>` declares the path parameters, a query
+//! extractor its query parameters, a body extractor the request body. A new
+//! kind of argument plugs in by implementing [`OperationInput`]; nothing in
+//! the crate has to change.
+
+use std::fmt;
+
+use serde_json::{Map, Value};
+
+use crate::path_template::PathTemplate;
+use crate::registry::Method;
+use crate::schema::JsonSchema;
+
+/// The route an [`Operation`] belongs to: its method and its path template.
+///
+/// It is handed to [`OperationInput::describe`], so that an argument can
+/// read, for example, the names of the template's parameters.
+///
+/// # Examples
+///
+/// ```
+/// use rastapi::{Operation, OperationError, OperationInput, RouteInfo};
+///
+/// /// An argument that only documents routes with exactly one parameter.
+/// struct OneParam;
+///
+/// impl OperationInput for OneParam {
+///     fn describe(route: &RouteInfo<'_>, _operation: &mut Operation) -> Result<(), OperationError> {
+///         let count = route.template().param_names().count();
+///         println!("{} {} has {count} parameters", route.method(), route.template());
+///         Ok(())
+///     }
+/// }
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct RouteInfo<'a> {
+    method: Method,
+    template: &'a PathTemplate,
+}
+
+impl<'a> RouteInfo<'a> {
+    pub(crate) fn new(method: Method, template: &'a PathTemplate) -> Self {
+        Self { method, template }
+    }
+
+    /// The HTTP method of the route.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{Method, Operation, OperationError, RouteInfo};
+    ///
+    /// fn only_get(route: &RouteInfo<'_>, _: &mut Operation) -> Result<(), OperationError> {
+    ///     assert_eq!(route.method(), Method::Get);
+    ///     Ok(())
+    /// }
+    /// ```
+    #[must_use]
+    pub fn method(&self) -> Method {
+        self.method
+    }
+
+    /// The path template of the route.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{Operation, OperationError, RouteInfo};
+    ///
+    /// fn names(route: &RouteInfo<'_>, _: &mut Operation) -> Result<(), OperationError> {
+    ///     let names: Vec<&str> = route.template().param_names().collect();
+    ///     println!("{names:?}");
+    ///     Ok(())
+    /// }
+    /// ```
+    #[must_use]
+    pub fn template(&self) -> &'a PathTemplate {
+        self.template
+    }
+}
+
+/// Where a [`Parameter`] is read from, as OpenAPI's `in`.
+///
+/// # Examples
+///
+/// ```
+/// use rastapi::ParameterLocation;
+///
+/// assert_eq!(ParameterLocation::Query.to_string(), "query");
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ParameterLocation {
+    /// A segment of the path, as in `/items/{id}`.
+    Path,
+    /// The query string, as in `?q=shoes`.
+    Query,
+    /// A request header.
+    Header,
+    /// A cookie.
+    Cookie,
+}
+
+impl ParameterLocation {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Path => "path",
+            Self::Query => "query",
+            Self::Header => "header",
+            Self::Cookie => "cookie",
+        }
+    }
+}
+
+impl fmt::Display for ParameterLocation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// One parameter of an operation: a value read from the path, the query
+/// string, a header or a cookie.
+///
+/// It renders as `{"name", "in", "required", "schema"}`.
+///
+/// # Examples
+///
+/// ```
+/// use rastapi::{Parameter, ParameterLocation, Schema};
+///
+/// let parameter = Parameter::new(ParameterLocation::Query, "limit", false, u32::schema());
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct Parameter {
+    location: ParameterLocation,
+    name: String,
+    required: bool,
+    schema: JsonSchema,
+}
+
+impl Parameter {
+    /// Creates a parameter.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{JsonSchema, Parameter, ParameterLocation};
+    ///
+    /// let parameter = Parameter::new(ParameterLocation::Header, "x-token", true, JsonSchema::String);
+    /// ```
+    #[must_use]
+    pub fn new(
+        location: ParameterLocation,
+        name: &str,
+        required: bool,
+        schema: JsonSchema,
+    ) -> Self {
+        Self {
+            location,
+            name: name.to_owned(),
+            required,
+            schema,
+        }
+    }
+
+    /// True when both parameters would be the same one in OpenAPI's eyes:
+    /// the same location and name, header names compared without regard to
+    /// ASCII case (HTTP header names are case-insensitive).
+    fn same_as(&self, other: &Self) -> bool {
+        self.location == other.location
+            && match self.location {
+                ParameterLocation::Header => self.name.eq_ignore_ascii_case(&other.name),
+                _ => self.name == other.name,
+            }
+    }
+
+    fn to_value(&self) -> Value {
+        let mut object = Map::new();
+        object.insert("name".to_owned(), Value::from(self.name.as_str()));
+        object.insert("in".to_owned(), Value::from(self.location.as_str()));
+        object.insert("required".to_owned(), Value::from(self.required));
+        object.insert("schema".to_owned(), self.schema.to_value());
+        Value::Object(object)
+    }
+}
+
+/// The body an operation reads: its media type and schema.
+///
+/// It renders as `{"content": {<content_type>: {"schema": ...}}, "required": ...}`.
+///
+/// # Examples
+///
+/// ```
+/// use rastapi::{JsonSchema, RequestBody};
+///
+/// let body = RequestBody::new("text/plain", true, JsonSchema::String);
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct RequestBody {
+    content_type: String,
+    required: bool,
+    schema: JsonSchema,
+}
+
+impl RequestBody {
+    /// Creates a request body.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{RequestBody, Schema};
+    ///
+    /// let body = RequestBody::new("application/json", true, <Vec<u32>>::schema());
+    /// ```
+    #[must_use]
+    pub fn new(content_type: &str, required: bool, schema: JsonSchema) -> Self {
+        Self {
+            content_type: content_type.to_owned(),
+            required,
+            schema,
+        }
+    }
+
+    fn to_value(&self) -> Value {
+        let mut media = Map::new();
+        media.insert("schema".to_owned(), self.schema.to_value());
+        let mut content = Map::new();
+        content.insert(self.content_type.clone(), Value::Object(media));
+        let mut object = Map::new();
+        object.insert("content".to_owned(), Value::Object(content));
+        object.insert("required".to_owned(), Value::from(self.required));
+        Value::Object(object)
+    }
+}
+
+/// Why a handler's arguments cannot describe a consistent operation.
+///
+/// It is reported as [`RouteError::InvalidHandler`](crate::RouteError::InvalidHandler)
+/// when the route is registered, so the mistake shows up before any request.
+///
+/// # Examples
+///
+/// ```
+/// use rastapi::{JsonSchema, Operation, OperationError, OperationInput, RastApi, RouteError, RouteInfo};
+///
+/// /// Declares two path parameters, whatever the path says.
+/// struct Two;
+///
+/// impl OperationInput for Two {
+///     fn describe(route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
+///         operation.set_path_parameters(route, vec![JsonSchema::String, JsonSchema::String])
+///     }
+/// }
+/// # impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Two {
+/// #     type Rejection = std::convert::Infallible;
+/// #     async fn from_request_parts(_: &mut axum::http::request::Parts, _: &S) -> Result<Self, Self::Rejection> { Ok(Two) }
+/// # }
+///
+/// let error = RastApi::new()
+///     .get("/items/{id}", |_: Two| async { "" })
+///     .into_router()
+///     .unwrap_err();
+///
+/// assert!(matches!(
+///     error.errors()[0],
+///     RouteError::InvalidHandler {
+///         error: OperationError::PathParameterCount { declared: 2, template: 1 },
+///         ..
+///     }
+/// ));
+/// ```
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OperationError {
+    /// The handler declares a number of path parameters other than the
+    /// template has.
+    PathParameterCount {
+        /// How many the handler declares.
+        declared: usize,
+        /// How many the template has.
+        template: usize,
+    },
+    /// Two arguments declare the path parameters, such as two `Path`
+    /// arguments.
+    DuplicatePathExtractor,
+    /// Two arguments declare the same parameter.
+    DuplicateParameter {
+        /// Where the parameter is read from.
+        location: ParameterLocation,
+        /// Its name, as given the second time.
+        name: String,
+    },
+    /// Two arguments declare a request body.
+    DuplicateRequestBody,
+    /// [`Operation::add_parameter`] was called with
+    /// [`ParameterLocation::Path`]; path parameters come from the template
+    /// and are declared with [`Operation::set_path_parameters`].
+    PathParameterNotAllowed,
+}
+
+impl fmt::Display for OperationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::PathParameterCount { declared, template } => write!(
+                f,
+                "the handler declares {declared} path parameters, the path has {template}"
+            ),
+            Self::DuplicatePathExtractor => {
+                f.write_str("the handler reads the path parameters more than once")
+            }
+            Self::DuplicateParameter { location, name } => write!(
+                f,
+                "the handler declares the {location} parameter `{name}` more than once"
+            ),
+            Self::DuplicateRequestBody => {
+                f.write_str("the handler reads the request body more than once")
+            }
+            Self::PathParameterNotAllowed => f.write_str(
+                "path parameters are declared with `set_path_parameters`, not `add_parameter`",
+            ),
+        }
+    }
+}
+
+impl std::error::Error for OperationError {}
+
+/// The OpenAPI operation of one route, as its handler's arguments describe
+/// it.
+///
+/// Arguments fill it in through [`OperationInput::describe`]. The app then
+/// completes it (template parameters nobody declared become required
+/// strings) and renders it into `/openapi.json`.
+///
+/// # Examples
+///
+/// ```
+/// use rastapi::{Operation, OperationError, OperationInput, Parameter, ParameterLocation, RouteInfo, Schema};
+///
+/// /// The `limit` query parameter.
+/// struct Limit(u32);
+///
+/// impl OperationInput for Limit {
+///     fn describe(_route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
+///         operation.add_parameter(Parameter::new(ParameterLocation::Query, "limit", false, u32::schema()))?;
+///         operation.may_fail_validation();
+///         Ok(())
+///     }
+/// }
+/// ```
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Operation {
+    /// Set once, in template order.
+    path_parameters: Option<Vec<Parameter>>,
+    /// Every other parameter, in the order added.
+    parameters: Vec<Parameter>,
+    request_body: Option<RequestBody>,
+    validation: bool,
+}
+
+impl Operation {
+    /// Declares the schemas of the template's parameters, in template order.
+    ///
+    /// The names come from the template, so they always match the path.
+    ///
+    /// # Errors
+    ///
+    /// - [`OperationError::DuplicatePathExtractor`] if the path parameters
+    ///   were already declared for this operation.
+    /// - [`OperationError::PathParameterCount`] if `schemas` does not have
+    ///   one entry per template parameter.
+    ///
+    /// On error the operation is left unchanged.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{Operation, OperationError, OperationInput, RouteInfo, Schema};
+    ///
+    /// /// Every path parameter is a `u64`.
+    /// struct Ids;
+    ///
+    /// impl OperationInput for Ids {
+    ///     fn describe(route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
+    ///         let count = route.template().param_names().count();
+    ///         operation.set_path_parameters(route, vec![u64::schema(); count])
+    ///     }
+    /// }
+    /// ```
+    pub fn set_path_parameters(
+        &mut self,
+        route: &RouteInfo<'_>,
+        schemas: Vec<JsonSchema>,
+    ) -> Result<(), OperationError> {
+        if self.path_parameters.is_some() {
+            return Err(OperationError::DuplicatePathExtractor);
+        }
+        let template = route.template().param_names().count();
+        if schemas.len() != template {
+            return Err(OperationError::PathParameterCount {
+                declared: schemas.len(),
+                template,
+            });
+        }
+        self.path_parameters = Some(
+            route
+                .template()
+                .param_names()
+                .zip(schemas)
+                .map(|(name, schema)| Parameter::new(ParameterLocation::Path, name, true, schema))
+                .collect(),
+        );
+        Ok(())
+    }
+
+    /// Adds a query, header or cookie parameter.
+    ///
+    /// # Errors
+    ///
+    /// - [`OperationError::PathParameterNotAllowed`] for a
+    ///   [`ParameterLocation::Path`] parameter.
+    /// - [`OperationError::DuplicateParameter`] if a parameter with the same
+    ///   location and name was already added (header names are compared
+    ///   without regard to case).
+    ///
+    /// On error the operation is left unchanged.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{JsonSchema, Operation, OperationError, OperationInput, Parameter, ParameterLocation, RouteInfo};
+    ///
+    /// /// The `x-token` header.
+    /// struct Token;
+    ///
+    /// impl OperationInput for Token {
+    ///     fn describe(_route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
+    ///         operation.add_parameter(Parameter::new(ParameterLocation::Header, "x-token", true, JsonSchema::String))
+    ///     }
+    /// }
+    /// ```
+    pub fn add_parameter(&mut self, parameter: Parameter) -> Result<(), OperationError> {
+        if parameter.location == ParameterLocation::Path {
+            return Err(OperationError::PathParameterNotAllowed);
+        }
+        if self
+            .parameters
+            .iter()
+            .any(|existing| existing.same_as(&parameter))
+        {
+            return Err(OperationError::DuplicateParameter {
+                location: parameter.location,
+                name: parameter.name,
+            });
+        }
+        self.parameters.push(parameter);
+        Ok(())
+    }
+
+    /// Declares the request body.
+    ///
+    /// # Errors
+    ///
+    /// [`OperationError::DuplicateRequestBody`] if a body was already
+    /// declared. On error the operation is left unchanged.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{JsonSchema, Operation, OperationError, OperationInput, RequestBody, RouteInfo};
+    ///
+    /// /// A plain text body.
+    /// struct Text;
+    ///
+    /// impl OperationInput for Text {
+    ///     fn describe(_route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
+    ///         operation.set_request_body(RequestBody::new("text/plain", true, JsonSchema::String))
+    ///     }
+    /// }
+    /// ```
+    pub fn set_request_body(&mut self, body: RequestBody) -> Result<(), OperationError> {
+        if self.request_body.is_some() {
+            return Err(OperationError::DuplicateRequestBody);
+        }
+        self.request_body = Some(body);
+        Ok(())
+    }
+
+    /// Documents that the operation can answer `422 Validation Error`.
+    ///
+    /// Arguments that can reject a request's input with a
+    /// [`ValidationError`](crate::ValidationError) call it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{Operation, OperationError, OperationInput, RouteInfo};
+    ///
+    /// /// An argument that validates something.
+    /// struct Checked;
+    ///
+    /// impl OperationInput for Checked {
+    ///     fn describe(_route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
+    ///         operation.may_fail_validation();
+    ///         Ok(())
+    ///     }
+    /// }
+    /// ```
+    pub fn may_fail_validation(&mut self) {
+        self.validation = true;
+    }
+
+    /// Documents the template parameters nobody declared as required
+    /// strings: an OpenAPI operation must list every parameter of its path.
+    pub(crate) fn complete(&mut self, route: &RouteInfo<'_>) {
+        if self.path_parameters.is_none() {
+            self.path_parameters = Some(
+                route
+                    .template()
+                    .param_names()
+                    .map(|name| {
+                        Parameter::new(ParameterLocation::Path, name, true, JsonSchema::String)
+                    })
+                    .collect(),
+            );
+        }
+    }
+
+    /// Renders the operation: `parameters` (path parameters first),
+    /// `requestBody` and `responses`, the first two only when present.
+    pub(crate) fn to_value(&self) -> Value {
+        let mut object = Map::new();
+        let parameters: Vec<Value> = self
+            .path_parameters
+            .iter()
+            .flatten()
+            .chain(&self.parameters)
+            .map(Parameter::to_value)
+            .collect();
+        if !parameters.is_empty() {
+            object.insert("parameters".to_owned(), Value::Array(parameters));
+        }
+        if let Some(body) = &self.request_body {
+            object.insert("requestBody".to_owned(), body.to_value());
+        }
+        let mut responses = Map::new();
+        responses.insert("200".to_owned(), description("Successful Response"));
+        if self.validation {
+            responses.insert("422".to_owned(), description("Validation Error"));
+        }
+        object.insert("responses".to_owned(), Value::Object(responses));
+        Value::Object(object)
+    }
+}
+
+fn description(text: &str) -> Value {
+    let mut object = Map::new();
+    object.insert("description".to_owned(), Value::from(text));
+    Value::Object(object)
+}
+
+/// A handler argument that documents itself.
+///
+/// Every argument of a handler registered on [`RastApi`](crate::RastApi)
+/// must implement it: when the route is registered, each argument's
+/// `describe` runs once, in argument order, to fill in the route's
+/// [`Operation`]. An argument that adds nothing to the documentation returns
+/// `Ok(())`.
+///
+/// It is implemented by RastApi's extractors (such as `Path`) and,
+/// describing nothing, by `axum`'s
+/// [`HeaderMap`](axum::http::HeaderMap), [`Method`](axum::http::Method),
+/// [`Uri`](axum::http::Uri) and [`Request`](axum::extract::Request). Any
+/// other `axum` extractor is not accepted until it implements this trait;
+/// wrap it in a type of your own to use it.
+///
+/// # Examples
+///
+/// A header extractor written outside the crate:
+///
+/// ```
+/// use axum::extract::FromRequestParts;
+/// use axum::http::{StatusCode, request::Parts};
+/// use rastapi::{
+///     Operation, OperationError, OperationInput, Parameter, ParameterLocation, RastApi, RouteInfo,
+///     Schema,
+/// };
+///
+/// /// The `x-api-key` header.
+/// struct ApiKey(String);
+///
+/// impl<S: Send + Sync> FromRequestParts<S> for ApiKey {
+///     type Rejection = StatusCode;
+///
+///     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+///         let value = parts.headers.get("x-api-key").and_then(|v| v.to_str().ok());
+///         value.map(|v| ApiKey(v.to_owned())).ok_or(StatusCode::UNAUTHORIZED)
+///     }
+/// }
+///
+/// impl OperationInput for ApiKey {
+///     fn describe(_route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
+///         operation.add_parameter(Parameter::new(
+///             ParameterLocation::Header,
+///             "x-api-key",
+///             true,
+///             String::schema(),
+///         ))
+///     }
+/// }
+///
+/// let app = RastApi::new().get("/me", |ApiKey(key): ApiKey| async move { key });
+/// ```
+pub trait OperationInput {
+    /// Adds what this argument reads to `operation`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`OperationError`] of the `Operation` method that refused
+    /// the description; the route is then rejected with
+    /// [`RouteError::InvalidHandler`](crate::RouteError::InvalidHandler).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{Operation, OperationError, OperationInput, RouteInfo};
+    ///
+    /// /// Reads nothing that OpenAPI documents.
+    /// struct Nothing;
+    ///
+    /// impl OperationInput for Nothing {
+    ///     fn describe(_: &RouteInfo<'_>, _: &mut Operation) -> Result<(), OperationError> {
+    ///         Ok(())
+    ///     }
+    /// }
+    /// ```
+    fn describe(route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError>;
+}
+
+/// Implements `OperationInput`, describing nothing, for `axum` extractors
+/// that read nothing OpenAPI documents.
+macro_rules! describes_nothing {
+    ($($ty:ty),*) => {
+        $(
+            impl OperationInput for $ty {
+                fn describe(_: &RouteInfo<'_>, _: &mut Operation) -> Result<(), OperationError> {
+                    Ok(())
+                }
+            }
+        )*
+    };
+}
+
+describes_nothing!(
+    axum::http::HeaderMap,
+    axum::http::Method,
+    axum::http::Uri,
+    axum::extract::Request
+);

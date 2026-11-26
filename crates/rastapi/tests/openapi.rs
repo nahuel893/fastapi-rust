@@ -37,6 +37,12 @@ async fn document(app: RastApi) -> String {
 
 const OK: &str = r#"{"responses":{"200":{"description":"Successful Response"}}}"#;
 
+// A handler that reads no path parameter still documents the template's
+// parameters, as required strings: an OpenAPI operation must list every
+// parameter of its path.
+const ID: &str = r#"{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"Successful Response"}}}"#;
+const NAME: &str = r#"{"parameters":[{"name":"name","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"Successful Response"}}}"#;
+
 #[tokio::test]
 async fn an_empty_app_has_no_paths() {
     let body = document(RastApi::new()).await;
@@ -56,7 +62,7 @@ async fn one_route_is_one_path_with_one_operation() {
     assert_eq!(
         body,
         format!(
-            r#"{{"openapi":"3.1.0","info":{{"title":"RastApi","version":"0.1.0"}},"paths":{{"/items/{{id}}":{{"get":{OK}}}}}}}"#
+            r#"{{"openapi":"3.1.0","info":{{"title":"RastApi","version":"0.1.0"}},"paths":{{"/items/{{id}}":{{"get":{ID}}}}}}}"#
         )
     );
 }
@@ -80,10 +86,11 @@ async fn paths_are_sorted_and_operations_follow_method_order() {
                 r#"{{"openapi":"3.1.0","info":{{"title":"RastApi","version":"0.1.0"}},"paths":{{"#,
                 r#""/":{{"get":{OK}}},"#,
                 r#""/items":{{"post":{OK}}},"#,
-                r#""/items/{{id}}":{{"get":{OK},"put":{OK},"delete":{OK},"patch":{OK}}}"#,
+                r#""/items/{{id}}":{{"get":{ID},"put":{ID},"delete":{ID},"patch":{ID}}}"#,
                 r#"}}}}"#
             ),
-            OK = OK
+            OK = OK,
+            ID = ID
         )
     );
 }
@@ -111,11 +118,12 @@ async fn registration_order_does_not_change_the_document() {
             concat!(
                 r#"{{"openapi":"3.1.0","info":{{"title":"RastApi","version":"0.1.0"}},"paths":{{"#,
                 r#""/a":{{"delete":{OK}}},"#,
-                r#""/a/{{id}}":{{"get":{OK},"post":{OK}}},"#,
+                r#""/a/{{id}}":{{"get":{ID},"post":{ID}}},"#,
                 r#""/b":{{"get":{OK}}}"#,
                 r#"}}}}"#
             ),
-            OK = OK
+            OK = OK,
+            ID = ID
         )
     );
 }
@@ -186,7 +194,7 @@ async fn a_parameter_route_at_the_root_does_not_capture_the_document() {
     assert_eq!(
         body,
         format!(
-            r#"{{"openapi":"3.1.0","info":{{"title":"RastApi","version":"0.1.0"}},"paths":{{"/{{name}}":{{"get":{OK}}}}}}}"#
+            r#"{{"openapi":"3.1.0","info":{{"title":"RastApi","version":"0.1.0"}},"paths":{{"/{{name}}":{{"get":{NAME}}}}}}}"#
         )
     );
     assert_eq!(status, StatusCode::OK);
@@ -207,7 +215,7 @@ async fn the_document_path_is_reserved_for_every_method_of_a_parameter_route() {
     assert_eq!(
         body,
         format!(
-            r#"{{"openapi":"3.1.0","info":{{"title":"RastApi","version":"0.1.0"}},"paths":{{"/{{name}}":{{"post":{OK}}}}}}}"#
+            r#"{{"openapi":"3.1.0","info":{{"title":"RastApi","version":"0.1.0"}},"paths":{{"/{{name}}":{{"post":{NAME}}}}}}}"#
         )
     );
     assert_eq!(reserved_status, StatusCode::METHOD_NOT_ALLOWED);
