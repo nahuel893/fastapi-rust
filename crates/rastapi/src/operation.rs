@@ -148,7 +148,9 @@ impl fmt::Display for ParameterLocation {
 /// One parameter of an operation: a value read from the path, the query
 /// string, a header or a cookie.
 ///
-/// It renders as `{"name", "in", "required", "schema"}`.
+/// It renders as `{"name", "in", "required", "schema"}`; a default set with
+/// [`with_default`](Parameter::with_default) is rendered inside the schema,
+/// as `schema.default`.
 ///
 /// # Examples
 ///
@@ -163,6 +165,7 @@ pub struct Parameter {
     name: String,
     required: bool,
     schema: JsonSchema,
+    default: Option<Value>,
 }
 
 impl Parameter {
@@ -187,7 +190,31 @@ impl Parameter {
             name: name.to_owned(),
             required,
             schema,
+            default: None,
         }
+    }
+
+    /// Sets the value a request without the parameter gets, rendered as
+    /// `schema.default`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{Operation, Parameter, ParameterLocation, Schema};
+    /// use serde_json::json;
+    ///
+    /// let mut operation = Operation::default();
+    /// operation.add_parameter(
+    ///     Parameter::new(ParameterLocation::Query, "skip", false, u32::schema()).with_default(json!(0)),
+    /// )?;
+    ///
+    /// assert_eq!(operation.to_value()["parameters"][0]["schema"]["default"], 0);
+    /// # Ok::<(), rastapi::OperationError>(())
+    /// ```
+    #[must_use]
+    pub fn with_default(mut self, default: Value) -> Self {
+        self.default = Some(default);
+        self
     }
 
     /// True when both parameters would be the same one in OpenAPI's eyes:
@@ -206,7 +233,11 @@ impl Parameter {
         object.insert("name".to_owned(), Value::from(self.name.as_str()));
         object.insert("in".to_owned(), Value::from(self.location.as_str()));
         object.insert("required".to_owned(), Value::from(self.required));
-        object.insert("schema".to_owned(), self.schema.to_value());
+        let mut schema = self.schema.to_value();
+        if let (Some(default), Value::Object(schema)) = (&self.default, &mut schema) {
+            schema.insert("default".to_owned(), default.clone());
+        }
+        object.insert("schema".to_owned(), schema);
         Value::Object(object)
     }
 }
