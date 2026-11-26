@@ -67,14 +67,15 @@ pub enum RouteError {
         /// The path text.
         path: String,
     },
-    /// The handler's arguments do not describe a consistent operation, for
-    /// example two `Path` arguments.
+    /// The handler's arguments or return type do not describe a consistent
+    /// operation, for example two `Path` arguments, or a `Result` whose two
+    /// sides document the same status with different content.
     InvalidHandler {
         /// The method of the route.
         method: Method,
         /// The path text.
         path: String,
-        /// What is wrong with the arguments.
+        /// What is wrong with the arguments or the return type.
         error: OperationError,
     },
     /// A named schema the handler's types register cannot be published:

@@ -39,9 +39,12 @@ const TEXT_HTML: &str = "text/html; charset=utf-8";
 /// | `String`, `&'static str`, `Cow<'static, str>` | `200`, `text/plain; charset=utf-8`, a string |
 /// | [`Html<T>`] | `200`, `text/html; charset=utf-8`, a string |
 /// | `()` | `200`, no content |
-/// | [`Status<CODE, T>`] | what `T` documents, under `CODE` |
+/// | [`Status<CODE, T>`] | what `T` documents, under `CODE`; `CODE` without content when `T` documents no response |
 /// | `Result<T, E>` | what `T` documents and what `E` documents |
-/// | `StatusCode`, `Response`, `(StatusCode, T)`, [`Undocumented<T>`] | nothing |
+/// | [`ValidationError`](crate::ValidationError) | `422 Validation Error`, the entry validating extractors add |
+/// | [`PathRejection`](crate::PathRejection) | `422` and `500` (text) |
+/// | [`JsonRejection`](crate::JsonRejection) | `400` and `413` (text), `415` (`{"detail": string}`) and `422` |
+/// | `StatusCode`, `Response`, `(StatusCode, T)`, [`Undocumented<T>`], `Infallible` | nothing |
 ///
 /// A route whose return type documents nothing is documented as
 /// `200 Successful Response` without content.

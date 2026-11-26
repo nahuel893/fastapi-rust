@@ -296,7 +296,8 @@ impl RequestBody {
     }
 }
 
-/// Why a handler's arguments cannot describe a consistent operation.
+/// Why a handler's arguments or return type cannot describe a consistent
+/// operation.
 ///
 /// It is reported as [`RouteError::InvalidHandler`](crate::RouteError::InvalidHandler)
 /// when the route is registered, so the mistake shows up before any request.
@@ -453,10 +454,11 @@ impl fmt::Display for OperationError {
 
 impl std::error::Error for OperationError {}
 
-/// The OpenAPI operation of one route, as its handler's arguments describe
-/// it.
+/// The OpenAPI operation of one route, as its handler's arguments and return
+/// type describe it.
 ///
-/// Arguments fill it in through [`OperationInput::describe`]. The app then
+/// Arguments fill it in through [`OperationInput::describe`], then the
+/// return type through [`OperationOutput::describe`](crate::OperationOutput::describe). The app then
 /// completes it (template parameters nobody declared become required
 /// strings) and renders it into `/openapi.json`.
 ///

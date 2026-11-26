@@ -151,9 +151,12 @@ What each return type documents:
 | `String`, `&'static str`, `Cow<'static, str>` | `200`, `text/plain; charset=utf-8`, a string |
 | `Html<T>` | `200`, `text/html; charset=utf-8`, a string |
 | `()` | `200`, no content |
-| `Status<CODE, T>` | what `T` documents, under `CODE` |
+| `Status<CODE, T>` | what `T` documents, under `CODE`; `CODE` without content when `T` documents no response |
 | `Result<T, E>` | what `T` documents and what `E` documents |
-| `StatusCode`, `Response`, `(StatusCode, T)`, `Undocumented<T>` | nothing |
+| `ValidationError` | `422 Validation Error`, the same entry validating extractors add |
+| `PathRejection` | `422`, and `500` with a text message |
+| `JsonRejection` | `400` and `413` with a text message, `415` with `{"detail": string}`, `422` |
+| `StatusCode`, `Response`, `(StatusCode, T)`, `Undocumented<T>`, `Infallible` | nothing |
 | (nothing documented at all) | `200` "Successful Response" without content, as before this step |
 
 The content types are the ones `axum` really sends for those types; a test
@@ -167,8 +170,8 @@ answer for each of them.
 |-------|------|
 | `ConflictingResponse` | the same status documented twice with different content, such as `Result<Json<u32>, Json<String>>` (both `200`) |
 | `ResponseContentNotAllowed` | content under a status whose responses never have a body: `1xx`, `204`, `205`, `304`. `Status<204, Json<T>>` is a registration error |
-| `InvalidStatus` | a status outside `100..=999` |
-| `EmptyResponseContentType` | content with an empty content type |
+| `InvalidStatus` | a status outside `100..=999`, given to `add_response` or `with_status` |
+| `EmptyResponseContentType` | content with an empty or blank content type |
 
 The same response documented twice is accepted once, so
 `Result<String, String>` documents one `200`.
@@ -258,9 +261,17 @@ You build it with `Status(value)`; the code comes from the return type.
 Writing `Created(value)` does not work: Rust does not let a type alias be used
 as a constructor.
 
-**Answering.** `Status` sends `(StatusCode, T)` to `axum`, which builds `T`'s
-response and then overwrites its status. So the response carries `CODE`
-whatever `T` would have answered.
+**Answering.** `Status` builds `T`'s response and then overwrites its
+status with `CODE`, so the response carries `CODE` whatever `T` would have
+answered. Two exceptions keep the answer honest:
+
+- a server error (`5xx`) of `T` is sent untouched. `Json<T>` answers `500`
+  when `T` fails to serialize; `Created<Json<T>>` must not turn that into a
+  `201`;
+- when `CODE` is a status whose responses never have a body (`1xx`, `204`,
+  `205`, `304`), the body is dropped with its `Content-Type` and
+  `Content-Length`, whatever `T` is. `Status<204, Undocumented<Json<u32>>>`
+  answers an empty `204`.
 
 **Documenting.** `Status` must document what `T` documents, moved to `CODE`.
 It does so with `Operation::with_status`:
@@ -282,6 +293,11 @@ carries `CODE` at run time whatever `T` says, *every* status `T` documents
 moves, not only `200`: `Status<202, Status<201, String>>` answers and
 documents `202`.
 
+When `T` documents no response at all (`StatusCode`, `Response`,
+`Undocumented<U>`), `with_status` still documents `CODE`, without content:
+the answer carries `CODE` anyway. So `Status<201, StatusCode>` documents
+`201`, never `200`.
+
 **A code that is not a code.** HTTP codes are three digits. `Status<1000, T>`
 does not compile:
 
@@ -301,9 +317,11 @@ a panic. The compiler evaluates it when it generates code for that `CODE`:
 `StatusCode`, `axum::response::Response` and `(StatusCode, T)` carry their
 status as a *value*, chosen when the handler runs. At registration there is
 no value, only the type, so RastApi cannot know which status to document.
-They document nothing; such a route keeps the default `200` entry. Use
-`Status<CODE, T>` when the code is fixed, and `Result` with a `Status` on each
-side when there are two.
+They document nothing; a route that returns only them keeps the default `200`
+entry. Wrapped in `Status<CODE, T>` they document `CODE`, so use `Status` when
+the code is fixed, and `Result` with a `Status` on each side when there are
+two: `Result<Json<u32>, Status<404, Undocumented<&str>>>` documents `200` and
+`404`.
 
 `Result<Json<Item>, StatusCode>` is a common middle ground: the `Ok` side is
 documented, the error codes are not.
@@ -324,10 +342,32 @@ Before this step, every operation rendered `"200": {"description":
         "content": {"text/plain; charset=utf-8": {"schema": {"type": "string"}}}}
 ```
 
-An operation whose return type documents nothing (`()`, `StatusCode`,
-`Undocumented<T>`) renders exactly the bytes it rendered before. The tests of
-earlier steps whose handlers return text or `Json<T>` were updated to expect
-the new entry; nothing else in them changed.
+An operation whose return type documents nothing (`StatusCode`,
+`Undocumented<T>`) renders exactly the bytes it rendered before, the default
+`200` entry. `()` renders the same bytes for another reason: it *does*
+document a response, `200` without content. The difference shows when they
+are combined:
+
+| Return type | With `()` | With `StatusCode` |
+|-------------|-----------|-------------------|
+| `Status<204, _>` | `204`, moved from the `200` of `()` | `204`, because `T` documents nothing |
+| `Result<_, Status<404, String>>` | `200` and `404` | only `404`: nothing documents a `200` |
+| `Result<_, Json<u32>>` | `ConflictingResponse`: two different `200`s | the `200` of `Json<u32>` |
+
+The tests of earlier steps whose handlers return text or `Json<T>` were
+updated to expect the new entry; nothing else in them changed.
+
+## RastApi's own error answers
+
+`ValidationError`, `PathRejection` and `JsonRejection` are responses too, so
+a handler may return them, as in `Result<Json<Item>, ValidationError>`. Each
+documents the statuses it can answer. `ValidationError` documents `422` by
+calling `may_fail_validation`, the same entry a validating extractor adds, so
+a route that both reads `Path<u32>` and returns a `ValidationError` lists one
+`422`. `PathRejection` adds the `500` it answers when a route's parameter
+count does not match, and `JsonRejection` the `400` and `413` of a body that
+cannot be read and the `415` of a wrong `Content-Type`. `Infallible`, the
+error of a `Result` that cannot fail, documents nothing.
 
 ## Known gaps
 
@@ -337,8 +377,20 @@ the new entry; nothing else in them changed.
   JSON form; refusing such responses belongs with the error handling of step
   10.
 - **`Status` around a `Result`.** `Status<201, Result<Json<T>, StatusCode>>`
-  answers its error side with `201` too, because `Status` overwrites whatever
-  status its value has. Put the `Status` on each side instead.
+  answers its error side with `201` too (unless it is a `5xx`), because
+  `Status` overwrites the status of its value. Put the `Status` on each side
+  instead.
+- **`impl IntoResponse` as a return type** does not compile: it names no
+  type that could document itself. The compiler says so ("is not a RastApi
+  handler", with a note naming `OperationOutput` and `Undocumented<T>`).
+  Write `Undocumented<impl IntoResponse>` to keep it out of the document.
+- **A handler that returns only a `ValidationError`** still lists the default
+  `200`, next to its `422`: `may_fail_validation` is not a documented
+  response, so nothing replaces the default.
+- **`Content-Length: 0` on body-less statuses.** `Status` removes the length
+  of a dropped body; `axum`'s router then writes `Content-Length: 0` for the
+  empty body, which matches it. `hyper` leaves the header out on the wire for
+  `1xx`, `204` and `304`; only `205` sends `Content-Length: 0`.
 - **The `422` response** still has no `content` schema (FastAPI's
   `HTTPValidationError`); this step leaves it as step 4 wrote it.
 - **Other `axum` response types** (`Redirect`, `Bytes`, header tuples such as
