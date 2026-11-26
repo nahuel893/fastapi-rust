@@ -409,3 +409,54 @@ mod objects {
         );
     }
 }
+
+#[test]
+fn a_json_value_is_the_empty_schema() {
+    assert_eq!(serde_json::Value::schema(), JsonSchema::Any);
+    assert_eq!(render::<serde_json::Value>(), "{}");
+}
+
+#[test]
+fn str_and_references_have_the_schema_of_what_they_point_to() {
+    assert_eq!(<str as Schema>::schema(), JsonSchema::String);
+    assert_eq!(render::<&'static str>(), r#"{"type":"string"}"#);
+    assert_eq!(render::<&Vec<u8>>(), render::<Vec<u8>>());
+    assert_eq!(
+        render::<Vec<&str>>(),
+        r#"{"type":"array","items":{"type":"string"}}"#
+    );
+}
+
+#[test]
+fn a_reference_registers_the_definitions_of_what_it_points_to() {
+    use rastapi::{Definitions, ObjectSchema};
+
+    /// `struct Point { x: i32 }`
+    struct Point;
+
+    impl Schema for Point {
+        fn schema() -> JsonSchema {
+            JsonSchema::reference("Point")
+        }
+
+        fn definitions(definitions: &mut Definitions) {
+            definitions.define::<Self>("Point", |definitions| {
+                JsonSchema::Object(
+                    ObjectSchema::new().required("x", definitions.schema_of::<i32>()),
+                )
+            });
+        }
+    }
+
+    let mut definitions = Definitions::new();
+    let schema = definitions.schema_of::<&Point>();
+
+    assert_eq!(schema, JsonSchema::reference("Point"));
+    let names: Vec<String> = definitions
+        .finish()
+        .unwrap()
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(names, ["Point"]);
+}

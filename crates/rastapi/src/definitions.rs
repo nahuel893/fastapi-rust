@@ -423,7 +423,8 @@ fn references<'s>(schema: &'s JsonSchema, out: &mut Vec<&'s str>) {
         JsonSchema::Boolean
         | JsonSchema::Integer { .. }
         | JsonSchema::Number { .. }
-        | JsonSchema::String => {}
+        | JsonSchema::String
+        | JsonSchema::Any => {}
     }
 }
 

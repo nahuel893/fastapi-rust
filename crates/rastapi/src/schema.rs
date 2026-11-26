@@ -4,7 +4,9 @@
 //! `i32`, `i64`, `isize`, `u8`, `u16`, `u32`, `u64` and `usize`; the
 //! floating point types `f32` and `f64`; `String`; and `Option<T>` and
 //! `Vec<T>` for any `T` that implements it. It is not implemented for `i128`,
-//! `u128`, `char`, `str` or `()`. Its result, a [`JsonSchema`], is a plain value: building and
+//! `u128`, `char` or `()`. `str` and `&T` have the schema of the text or value
+//! they point to, and `serde_json::Value` the empty schema, which accepts any
+//! JSON. Its result, a [`JsonSchema`], is a plain value: building and
 //! rendering it does no I/O, so the OpenAPI document can be assembled once at
 //! startup.
 
@@ -178,6 +180,18 @@ pub enum JsonSchema {
     /// assert_eq!(JsonSchema::reference("Item"), JsonSchema::Ref("Item".to_owned()));
     /// ```
     Ref(String),
+    /// Any JSON value: the empty schema `{}`; the schema of
+    /// [`serde_json::Value`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{JsonSchema, Schema};
+    ///
+    /// assert_eq!(serde_json::Value::schema(), JsonSchema::Any);
+    /// assert_eq!(JsonSchema::Any.to_value().to_string(), "{}");
+    /// ```
+    Any,
 }
 
 impl JsonSchema {
@@ -281,6 +295,7 @@ impl JsonSchema {
             }
             JsonSchema::Object(object) => object.to_value(),
             JsonSchema::Ref(name) => json!({ "$ref": format!("{COMPONENTS_PREFIX}{name}") }),
+            JsonSchema::Any => Value::Object(Map::new()),
         }
     }
 }
@@ -685,5 +700,29 @@ impl ObjectSchema {
             object.insert("required".to_owned(), Value::Array(required));
         }
         Value::Object(object)
+    }
+}
+
+// A `Value` can hold any JSON, so its schema accepts anything.
+impl Schema for Value {
+    fn schema() -> JsonSchema {
+        JsonSchema::Any
+    }
+}
+
+impl Schema for str {
+    fn schema() -> JsonSchema {
+        JsonSchema::String
+    }
+}
+
+// A reference serializes as the value it points to.
+impl<T: Schema + ?Sized> Schema for &T {
+    fn schema() -> JsonSchema {
+        T::schema()
+    }
+
+    fn definitions(definitions: &mut Definitions) {
+        T::definitions(definitions);
     }
 }
