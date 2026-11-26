@@ -1,0 +1,833 @@
+//! Named groups of scalar parameters, read together from one place of the
+//! request: the core of [`Query`](crate::Query), and of any extractor that
+//! reads named values (headers and cookies build on it too).
+//!
+//! A group is a type that implements [`Params`]: it lists its parameters, in
+//! declaration order, as a tuple of [`Field`]s, each with its name and,
+//! optionally, its default. A place of the request that holds named values
+//! implements [`ParamSource`]. Then:
+//!
+//! - [`extract`] reads every parameter from the source with the same
+//!   [`FromParam`] parsers as `Path`, and reports every problem in one
+//!   [`ValidationError`], in declaration order;
+//! - [`describe`] documents every parameter in the route's [`Operation`].
+//!
+//! The default of a parameter is declared once, in [`Params::fields`], and
+//! both functions read it from there: a request without the parameter gets
+//! exactly the value the documentation publishes as `schema.default`.
+//!
+//! # Examples
+//!
+//! ```
+//! use rastapi::params::{self, Field, ParamValues, Params};
+//! use rastapi::QuerySource;
+//!
+//! struct Page {
+//!     skip: u32,
+//!     limit: u32,
+//! }
+//!
+//! impl Params for Page {
+//!     type Values = (u32, u32);
+//!
+//!     fn fields() -> <Self::Values as ParamValues>::Fields {
+//!         (Field::new("skip").default(0), Field::new("limit").default(10))
+//!     }
+//!
+//!     fn from_values((skip, limit): Self::Values) -> Self {
+//!         Self { skip, limit }
+//!     }
+//! }
+//!
+//! let page: Page = params::extract(&QuerySource::new("limit=25"))?;
+//!
+//! assert_eq!((page.skip, page.limit), (0, 25));
+//! # Ok::<(), rastapi::ValidationError>(())
+//! ```
+
+use std::borrow::Cow;
+
+use serde_json::Value;
+
+use crate::operation::{Operation, OperationError, Parameter, ParameterLocation};
+use crate::param::FromParam;
+use crate::path::not_unicode;
+use crate::schema::Schema;
+use crate::validation::{ErrorDetail, Loc, ValidationError};
+
+/// A named group of scalar parameters, read together from one place of the
+/// request. Implemented by hand now; a derive macro can generate it later.
+///
+/// `Values` is the tuple of the parameters' types and [`fields`](Params::fields)
+/// the tuple of their [`Field`]s, in the same order: the compiler checks that
+/// every value has its field. A type in `Values` is any [`ParamValue`]: a
+/// [`FromParam`] type (one value, required unless its field has a default),
+/// an `Option` of one (zero or one value) or a `Vec` of one (zero or more).
+///
+/// # Examples
+///
+/// ```
+/// use rastapi::{Field, Json, ParamValues, Params, Query, RastApi};
+/// use serde_json::{Value, json};
+///
+/// struct Search {
+///     q: String,
+///     skip: u32,
+///     limit: u32,
+///     tags: Vec<String>,
+///     sort: Option<String>,
+/// }
+///
+/// impl Params for Search {
+///     type Values = (String, u32, u32, Vec<String>, Option<String>);
+///
+///     fn fields() -> <Self::Values as ParamValues>::Fields {
+///         (
+///             Field::new("q"),
+///             Field::new("skip").default(0),
+///             Field::new("limit").default(10),
+///             Field::new("tags"),
+///             Field::new("sort"),
+///         )
+///     }
+///
+///     fn from_values((q, skip, limit, tags, sort): Self::Values) -> Self {
+///         Self { q, skip, limit, tags, sort }
+///     }
+/// }
+///
+/// async fn search(Query(search): Query<Search>) -> Json<Value> {
+///     Json(json!({"q": search.q, "skip": search.skip, "limit": search.limit}))
+/// }
+///
+/// let app = RastApi::new().get("/search", search);
+/// ```
+pub trait Params: Sized {
+    /// The parameter types, in declaration order: a tuple of
+    /// [`ParamValue`]s.
+    type Values: ParamValues;
+
+    /// Name and default of each parameter, in the same order.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{Field, ParamValues, Params};
+    ///
+    /// struct Limit(u32);
+    ///
+    /// impl Params for Limit {
+    ///     type Values = (u32,);
+    ///
+    ///     fn fields() -> <Self::Values as ParamValues>::Fields {
+    ///         (Field::new("limit").default(10),)
+    ///     }
+    ///
+    ///     fn from_values((limit,): Self::Values) -> Self {
+    ///         Self(limit)
+    ///     }
+    /// }
+    ///
+    /// assert_eq!(Limit::fields().0.name(), "limit");
+    /// ```
+    fn fields() -> <Self::Values as ParamValues>::Fields;
+
+    /// Builds the group once every value was read and validated.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{Field, ParamValues, Params};
+    ///
+    /// struct Name(String);
+    ///
+    /// impl Params for Name {
+    ///     type Values = (String,);
+    ///
+    ///     fn fields() -> <Self::Values as ParamValues>::Fields {
+    ///         (Field::new("name"),)
+    ///     }
+    ///
+    ///     fn from_values((name,): Self::Values) -> Self {
+    ///         Self(name)
+    ///     }
+    /// }
+    ///
+    /// assert_eq!(Name::from_values(("Ada".to_owned(),)).0, "Ada");
+    /// ```
+    fn from_values(values: Self::Values) -> Self;
+}
+
+/// One declared parameter: its name and, optionally, its default.
+///
+/// # Examples
+///
+/// ```
+/// use rastapi::Field;
+///
+/// let q: Field<String> = Field::new("q");
+/// let limit: Field<u32> = Field::new("limit").default(10);
+///
+/// assert!(!q.has_default());
+/// assert_eq!(limit.default_json(), Some(serde_json::json!(10)));
+/// ```
+#[derive(Debug, Clone)]
+pub struct Field<T> {
+    name: &'static str,
+    default: Option<FieldDefault<T>>,
+}
+
+/// A default value and how to write it in the documentation.
+///
+/// The conversion is a plain function pointer, chosen where the default is
+/// set (where `T: Into<Value>` is known), so that reading a value needs no
+/// `Into<Value>` bound and no conversion.
+#[derive(Debug, Clone)]
+struct FieldDefault<T> {
+    value: T,
+    to_json: fn(&T) -> Value,
+}
+
+impl<T> Field<T> {
+    /// Declares a parameter named `name`, with no default.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::Field;
+    ///
+    /// const Q: Field<String> = Field::new("q");
+    ///
+    /// assert_eq!(Q.name(), "q");
+    /// ```
+    #[must_use]
+    pub const fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            default: None,
+        }
+    }
+
+    /// The name the parameter is sent under.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::Field;
+    ///
+    /// assert_eq!(Field::<u8>::new("page").name(), "page");
+    /// ```
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// True when the parameter has a default.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::Field;
+    ///
+    /// assert!(Field::new("skip").default(0_u32).has_default());
+    /// assert!(!Field::<u32>::new("skip").has_default());
+    /// ```
+    #[must_use]
+    pub fn has_default(&self) -> bool {
+        self.default.is_some()
+    }
+
+    /// The default as the documentation publishes it, if there is one.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::Field;
+    /// use serde_json::json;
+    ///
+    /// assert_eq!(Field::new("sort").default("name".to_owned()).default_json(), Some(json!("name")));
+    /// assert_eq!(Field::<String>::new("sort").default_json(), None);
+    /// ```
+    #[must_use]
+    pub fn default_json(&self) -> Option<Value> {
+        self.default
+            .as_ref()
+            .map(|default| (default.to_json)(&default.value))
+    }
+
+    /// The default value, if there is one.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::Field;
+    ///
+    /// assert_eq!(Field::new("limit").default(10_u32).into_default(), Some(10));
+    /// ```
+    #[must_use]
+    pub fn into_default(self) -> Option<T> {
+        self.default.map(|default| default.value)
+    }
+}
+
+impl<T: FromParam + Into<Value> + Clone> Field<T> {
+    /// Makes the parameter optional: a request without it yields `value`,
+    /// and the documentation publishes it as `schema.default`.
+    ///
+    /// A value sent by the request is still validated; only an absent one
+    /// takes the default.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::Field;
+    /// use serde_json::json;
+    ///
+    /// let limit = Field::new("limit").default(10_u32);
+    ///
+    /// assert_eq!(limit.default_json(), Some(json!(10)));
+    /// assert_eq!(limit.into_default(), Some(10));
+    /// ```
+    #[must_use]
+    pub fn default(self, value: T) -> Self {
+        Self {
+            name: self.name,
+            default: Some(FieldDefault {
+                value,
+                to_json: |value: &T| value.clone().into(),
+            }),
+        }
+    }
+}
+
+/// How one parameter is read from the raw values sent under its name, and
+/// how it is documented.
+///
+/// Implemented for `T: FromParam` (one value, required unless it has a
+/// default), `Option<T>` (zero or one) and `Vec<T>` (zero or more). To read a
+/// type of your own, implement [`FromParam`] for it rather than this trait.
+///
+/// # Examples
+///
+/// ```
+/// use std::borrow::Cow;
+///
+/// use rastapi::{Field, ParamValue, ParameterLocation, RawParam};
+///
+/// let raw = [RawParam::Text(Cow::Borrowed("1")), RawParam::Text(Cow::Borrowed("2"))];
+/// let mut errors = Vec::new();
+///
+/// let last = u8::read(Field::new("n"), ParameterLocation::Query, raw.clone().into_iter(), &mut errors);
+/// let all = <Vec<u8>>::read(Field::new("n"), ParameterLocation::Query, raw.into_iter(), &mut errors);
+///
+/// assert_eq!(last, Some(2));
+/// assert_eq!(all, Some(vec![1, 2]));
+/// assert!(errors.is_empty());
+/// ```
+pub trait ParamValue: Sized {
+    /// Reads the parameter `field` from `raw`, every value the request sent
+    /// under its name, in request order.
+    ///
+    /// Every problem is pushed to `errors`, located at
+    /// `[location, name]` (or `[location, name, index]` for an item), and
+    /// the result is then `None`. `None` is only returned after at least one
+    /// error was pushed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{Field, ParamValue, ParameterLocation};
+    ///
+    /// let mut errors = Vec::new();
+    /// let value = u8::read(Field::new("n"), ParameterLocation::Query, std::iter::empty(), &mut errors);
+    ///
+    /// assert_eq!(value, None);
+    /// assert_eq!(errors[0].kind(), "missing");
+    /// ```
+    fn read<'r>(
+        field: Field<Self>,
+        location: ParameterLocation,
+        raw: impl Iterator<Item = RawParam<'r>>,
+        errors: &mut Vec<ErrorDetail>,
+    ) -> Option<Self>;
+
+    /// The documentation of the parameter `field`, read from `location`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{Field, ParamValue, Parameter, ParameterLocation, Schema};
+    ///
+    /// assert_eq!(
+    ///     u8::parameter(&Field::new("n"), ParameterLocation::Query),
+    ///     Parameter::new(ParameterLocation::Query, "n", true, u8::schema()),
+    /// );
+    /// ```
+    fn parameter(field: &Field<Self>, location: ParameterLocation) -> Parameter;
+}
+
+/// A tuple of 1 to 16 [`ParamValue`]s; `Fields` is the matching tuple of
+/// [`Field`]s.
+///
+/// # Examples
+///
+/// ```
+/// use rastapi::{Field, ParamValues, QuerySource};
+///
+/// let fields = (Field::new("q"), Field::new("limit").default(10));
+/// let values = <(String, u32)>::read(fields, &QuerySource::new("q=rust"))?;
+///
+/// assert_eq!(values, ("rust".to_owned(), 10));
+/// # Ok::<(), rastapi::ValidationError>(())
+/// ```
+pub trait ParamValues: Sized {
+    /// The tuple of one [`Field`] per value, in the same order.
+    type Fields;
+
+    /// Reads every value from `source`, in declaration order.
+    ///
+    /// # Errors
+    ///
+    /// A [`ValidationError`] holding every problem of every parameter, in
+    /// declaration order.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{Field, ParamValues, QuerySource};
+    ///
+    /// let fields = (Field::new("a"), Field::new("b"));
+    /// let error = <(u8, u8)>::read(fields, &QuerySource::new("b=x")).unwrap_err();
+    ///
+    /// assert_eq!(error.details().len(), 2);
+    /// ```
+    fn read(fields: Self::Fields, source: &impl ParamSource) -> Result<Self, ValidationError>;
+
+    /// Adds one parameter per field to `operation`, read from `location`, in
+    /// declaration order.
+    ///
+    /// # Errors
+    ///
+    /// The [`OperationError`] of [`Operation::add_parameter`]: two fields
+    /// with one name, an empty name, or a name another argument declared.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{Field, Operation, ParamValues, ParameterLocation};
+    ///
+    /// let mut operation = Operation::default();
+    /// <(String, u32)>::describe(
+    ///     (Field::new("q"), Field::new("limit").default(10)),
+    ///     ParameterLocation::Query,
+    ///     &mut operation,
+    /// )?;
+    ///
+    /// assert_eq!(operation.to_value()["parameters"][1]["schema"]["default"], 10);
+    /// # Ok::<(), rastapi::OperationError>(())
+    /// ```
+    fn describe(
+        fields: Self::Fields,
+        location: ParameterLocation,
+        operation: &mut Operation,
+    ) -> Result<(), OperationError>;
+}
+
+/// One raw value as the request carried it.
+///
+/// # Examples
+///
+/// ```
+/// use std::borrow::Cow;
+///
+/// use rastapi::RawParam;
+///
+/// let text = RawParam::Text(Cow::Borrowed("rust"));
+/// let raw = RawParam::NotUnicode(Cow::Borrowed("a%FFb"));
+///
+/// assert_ne!(text, raw);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RawParam<'a> {
+    /// The decoded text.
+    Text(Cow<'a, str>),
+    /// A value that is not valid text, for sources that keep raw bytes. It
+    /// holds the value as the request wrote it (escaped as the source
+    /// chooses), and is reported as a `string_unicode` error with that text
+    /// as `input`.
+    NotUnicode(Cow<'a, str>),
+}
+
+/// A place of the request that holds named values: the query string, the
+/// headers, the cookies.
+///
+/// # Examples
+///
+/// A source over a fixed list of pairs:
+///
+/// ```
+/// use std::borrow::Cow;
+///
+/// use rastapi::params::{self, ParamSource, RawParam};
+/// use rastapi::{Field, ParamValues, ParameterLocation, Params};
+///
+/// struct Pairs(Vec<(&'static str, &'static str)>);
+///
+/// impl ParamSource for Pairs {
+///     fn location(&self) -> ParameterLocation {
+///         ParameterLocation::Query
+///     }
+///
+///     fn values<'s>(&'s self, name: &str) -> impl Iterator<Item = RawParam<'s>> {
+///         self.0
+///             .iter()
+///             .filter(move |(key, _)| *key == name)
+///             .map(|(_, value)| RawParam::Text(Cow::Borrowed(*value)))
+///     }
+/// }
+///
+/// struct Id(u32);
+///
+/// impl Params for Id {
+///     type Values = (u32,);
+///
+///     fn fields() -> <Self::Values as ParamValues>::Fields {
+///         (Field::new("id"),)
+///     }
+///
+///     fn from_values((id,): Self::Values) -> Self {
+///         Self(id)
+///     }
+/// }
+///
+/// let id: Id = params::extract(&Pairs(vec![("id", "7")]))?;
+/// assert_eq!(id.0, 7);
+/// # Ok::<(), rastapi::ValidationError>(())
+/// ```
+pub trait ParamSource {
+    /// The part of the request the values come from; the first key of the
+    /// `loc` of every error, and the `in` of every documented parameter.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{ParamSource, ParameterLocation, QuerySource};
+    ///
+    /// assert_eq!(QuerySource::new("").location(), ParameterLocation::Query);
+    /// ```
+    fn location(&self) -> ParameterLocation;
+
+    /// Every value sent under `name`, in request order.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::borrow::Cow;
+    ///
+    /// use rastapi::{ParamSource, QuerySource, RawParam};
+    ///
+    /// let source = QuerySource::new("tag=a&x=1&tag=b");
+    /// let tags: Vec<RawParam<'_>> = source.values("tag").collect();
+    ///
+    /// assert_eq!(tags, [RawParam::Text(Cow::Borrowed("a")), RawParam::Text(Cow::Borrowed("b"))]);
+    /// ```
+    fn values<'s>(&'s self, name: &str) -> impl Iterator<Item = RawParam<'s>>;
+}
+
+/// Reads and validates `P` from `source`, collecting every error.
+///
+/// # Errors
+///
+/// A [`ValidationError`] with every problem of every parameter, in
+/// declaration order: a required parameter that is absent (`missing`), a
+/// value its type does not accept, an item of a repeated parameter
+/// (located at its index), a value that is not valid text
+/// (`string_unicode`).
+///
+/// # Examples
+///
+/// ```
+/// use rastapi::params::{self, Field, ParamValues, Params};
+/// use rastapi::QuerySource;
+///
+/// struct Search {
+///     q: String,
+///     limit: u32,
+/// }
+///
+/// impl Params for Search {
+///     type Values = (String, u32);
+///
+///     fn fields() -> <Self::Values as ParamValues>::Fields {
+///         (Field::new("q"), Field::new("limit").default(10))
+///     }
+///
+///     fn from_values((q, limit): Self::Values) -> Self {
+///         Self { q, limit }
+///     }
+/// }
+///
+/// let search: Search = params::extract(&QuerySource::new("q=rust"))?;
+/// assert_eq!((search.q.as_str(), search.limit), ("rust", 10));
+///
+/// let error = params::extract::<Search>(&QuerySource::new("limit=x")).err().unwrap();
+/// assert_eq!(error.details()[0].kind(), "missing");
+/// assert_eq!(error.details()[1].kind(), "int_parsing");
+/// # Ok::<(), rastapi::ValidationError>(())
+/// ```
+pub fn extract<P: Params>(source: &impl ParamSource) -> Result<P, ValidationError> {
+    P::Values::read(P::fields(), source).map(P::from_values)
+}
+
+/// Adds one parameter per field of `P` to `operation`, in `location`, and
+/// documents the `422` response.
+///
+/// A field with a default is documented `required: false`, its default
+/// published as `schema.default`; an `Option` or `Vec` field is
+/// `required: false`; any other field `required: true`.
+///
+/// # Errors
+///
+/// The [`OperationError`] of [`Operation::add_parameter`]: two fields with
+/// one name, an empty name, or a name another argument already declared in
+/// `location`.
+///
+/// # Examples
+///
+/// ```
+/// use rastapi::params::{self, Field, ParamValues, Params};
+/// use rastapi::{Operation, ParameterLocation};
+///
+/// struct Page {
+///     skip: u32,
+/// }
+///
+/// impl Params for Page {
+///     type Values = (u32,);
+///
+///     fn fields() -> <Self::Values as ParamValues>::Fields {
+///         (Field::new("skip").default(0),)
+///     }
+///
+///     fn from_values((skip,): Self::Values) -> Self {
+///         Self { skip }
+///     }
+/// }
+///
+/// let mut operation = Operation::default();
+/// params::describe::<Page>(ParameterLocation::Query, &mut operation)?;
+/// let parameter = &operation.to_value()["parameters"][0];
+///
+/// assert_eq!(parameter["required"], false);
+/// assert_eq!(parameter["schema"]["default"], 0);
+/// # Ok::<(), rastapi::OperationError>(())
+/// ```
+pub fn describe<P: Params>(
+    location: ParameterLocation,
+    operation: &mut Operation,
+) -> Result<(), OperationError> {
+    operation.may_fail_validation();
+    P::Values::describe(P::fields(), location, operation)
+}
+
+/// The location of a parameter: `[location, name]`.
+fn field_loc(location: ParameterLocation, name: &str) -> Loc {
+    Loc::new().key(&location.to_string()).key(name)
+}
+
+/// The error for a required parameter the request did not send.
+fn missing(loc: Loc) -> ErrorDetail {
+    ErrorDetail::new("missing", loc, "Field required", ())
+}
+
+/// Converts one raw value, or pushes its error, located at `loc()`.
+fn parse<T: FromParam>(
+    raw: RawParam<'_>,
+    loc: impl FnOnce() -> Loc,
+    errors: &mut Vec<ErrorDetail>,
+) -> Option<T> {
+    match raw {
+        RawParam::Text(text) => match T::from_param(&text) {
+            Ok(value) => Some(value),
+            Err(error) => {
+                errors.push(ErrorDetail::from_param(loc(), &text, &error));
+                None
+            }
+        },
+        RawParam::NotUnicode(raw) => {
+            errors.push(not_unicode(loc(), &raw));
+            None
+        }
+    }
+}
+
+// One value; the last one wins when the request sends several, as in
+// FastAPI.
+impl<T: FromParam> ParamValue for T {
+    fn read<'r>(
+        field: Field<Self>,
+        location: ParameterLocation,
+        raw: impl Iterator<Item = RawParam<'r>>,
+        errors: &mut Vec<ErrorDetail>,
+    ) -> Option<Self> {
+        let name = field.name;
+        if let Some(raw) = raw.last() {
+            return parse(raw, || field_loc(location, name), errors);
+        }
+        let default = field.into_default();
+        if default.is_none() {
+            errors.push(missing(field_loc(location, name)));
+        }
+        default
+    }
+
+    fn parameter(field: &Field<Self>, location: ParameterLocation) -> Parameter {
+        let parameter = Parameter::new(location, field.name, !field.has_default(), T::schema());
+        match field.default_json() {
+            Some(default) => parameter.with_default(default),
+            None => parameter,
+        }
+    }
+}
+
+// Zero or one value: `None` when absent, the last one when sent several
+// times. A value that does not convert is an error, not `None`. Documented
+// with the schema of `T`, not required.
+impl<T: FromParam> ParamValue for Option<T> {
+    fn read<'r>(
+        field: Field<Self>,
+        location: ParameterLocation,
+        raw: impl Iterator<Item = RawParam<'r>>,
+        errors: &mut Vec<ErrorDetail>,
+    ) -> Option<Self> {
+        match raw.last() {
+            Some(raw) => parse(raw, || field_loc(location, field.name), errors).map(Some),
+            None => Some(None),
+        }
+    }
+
+    fn parameter(field: &Field<Self>, location: ParameterLocation) -> Parameter {
+        Parameter::new(location, field.name, false, T::schema())
+    }
+}
+
+// Zero or more values, in request order; none is an empty vector. An item
+// that does not convert is located at its index. Documented as an array, not
+// required.
+impl<T: FromParam> ParamValue for Vec<T> {
+    fn read<'r>(
+        field: Field<Self>,
+        location: ParameterLocation,
+        raw: impl Iterator<Item = RawParam<'r>>,
+        errors: &mut Vec<ErrorDetail>,
+    ) -> Option<Self> {
+        let before = errors.len();
+        let items: Vec<T> = raw
+            .enumerate()
+            .filter_map(|(index, raw)| {
+                parse(raw, || field_loc(location, field.name).index(index), errors)
+            })
+            .collect();
+        (errors.len() == before).then_some(items)
+    }
+
+    fn parameter(field: &Field<Self>, location: ParameterLocation) -> Parameter {
+        Parameter::new(location, field.name, false, <Vec<T>>::schema())
+    }
+}
+
+/// Reads one field from `source`.
+///
+/// A [`ParamValue`] promises to push an error whenever it returns `None`;
+/// if an implementation breaks that promise, an error is reported here
+/// anyway, so a request is never rejected with an empty `detail`.
+fn read_field<V: ParamValue>(
+    field: Field<V>,
+    source: &impl ParamSource,
+    errors: &mut Vec<ErrorDetail>,
+) -> Option<V> {
+    let name = field.name;
+    let location = source.location();
+    let before = errors.len();
+    let value = V::read(field, location, source.values(name), errors);
+    if value.is_none() && errors.len() == before {
+        errors.push(ErrorDetail::new(
+            "value_error",
+            field_loc(location, name),
+            "Value error, the value could not be read",
+            (),
+        ));
+    }
+    value
+}
+
+/// Implements `ParamValues` for the tuple of the listed types.
+macro_rules! impl_param_values {
+    ($($ty:ident),+) => {
+        impl<$($ty: ParamValue,)+> ParamValues for ($($ty,)+) {
+            type Fields = ($(Field<$ty>,)+);
+
+            #[allow(non_snake_case)]
+            fn read(
+                fields: Self::Fields,
+                source: &impl ParamSource,
+            ) -> Result<Self, ValidationError> {
+                let ($($ty,)+) = fields;
+                let mut errors = Vec::new();
+                // In declaration order, every field read even after an
+                // error, so that every problem is reported.
+                $(let $ty = read_field::<$ty>($ty, source, &mut errors);)+
+                match ($($ty,)+) {
+                    ($(Some($ty),)+) if errors.is_empty() => Ok(($($ty,)+)),
+                    _ => Err(rejection(errors)),
+                }
+            }
+
+            #[allow(non_snake_case)]
+            fn describe(
+                fields: Self::Fields,
+                location: ParameterLocation,
+                operation: &mut Operation,
+            ) -> Result<(), OperationError> {
+                let ($($ty,)+) = fields;
+                $(operation.add_parameter($ty::parameter(&$ty, location))?;)+
+                Ok(())
+            }
+        }
+    };
+}
+
+/// The error for a group whose fields were read with `errors`. `read_field`
+/// pushes at least one error for every field that failed, so `errors` is
+/// never empty here; the fallback keeps the function total.
+fn rejection(errors: Vec<ErrorDetail>) -> ValidationError {
+    ValidationError::from_details(errors).unwrap_or_else(|| {
+        ValidationError::new(ErrorDetail::new(
+            "value_error",
+            Loc::new(),
+            "Value error, the value could not be read",
+            (),
+        ))
+    })
+}
+
+impl_param_values!(T1);
+impl_param_values!(T1, T2);
+impl_param_values!(T1, T2, T3);
+impl_param_values!(T1, T2, T3, T4);
+impl_param_values!(T1, T2, T3, T4, T5);
+impl_param_values!(T1, T2, T3, T4, T5, T6);
+impl_param_values!(T1, T2, T3, T4, T5, T6, T7);
+impl_param_values!(T1, T2, T3, T4, T5, T6, T7, T8);
+impl_param_values!(T1, T2, T3, T4, T5, T6, T7, T8, T9);
+impl_param_values!(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10);
+impl_param_values!(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11);
+impl_param_values!(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12);
+impl_param_values!(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13);
+impl_param_values!(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14);
+impl_param_values!(
+    T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15
+);
+impl_param_values!(
+    T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16
+);

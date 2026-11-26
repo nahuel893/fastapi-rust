@@ -34,8 +34,10 @@ mod error;
 mod openapi;
 mod operation;
 mod param;
+pub mod params;
 mod path;
 mod path_template;
+mod query;
 mod registry;
 mod schema;
 mod validation;
@@ -48,8 +50,10 @@ pub use operation::{
     Operation, OperationError, OperationInput, Parameter, ParameterLocation, RequestBody, RouteInfo,
 };
 pub use param::{FromParam, ParamError};
+pub use params::{Field, ParamSource, ParamValue, ParamValues, Params, RawParam};
 pub use path::{Path, PathParams, PathRejection, PathSegment};
 pub use path_template::{PathTemplate, PathTemplateError, Segment};
+pub use query::{Query, QuerySource};
 pub use registry::{Method, RegistryError, RouteRegistry};
 pub use schema::{JsonSchema, Schema};
 pub use validation::{ErrorDetail, Loc, LocSegment, ValidationError};

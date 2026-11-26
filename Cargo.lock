@@ -471,6 +471,7 @@ name = "rastapi"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "form_urlencoded",
  "http-body-util",
  "proptest",
  "serde_json",

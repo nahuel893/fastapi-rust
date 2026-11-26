@@ -235,7 +235,9 @@ fn next_param<'a, T: FromParam, V: Into<PathSegment<'a>>>(
 }
 
 /// The error for a value that is not valid UTF-8 once percent-decoded.
-fn not_unicode(loc: Loc, raw: &str) -> ErrorDetail {
+/// Shared with the other parameter sources, so the message is the same
+/// wherever such a value is found.
+pub(crate) fn not_unicode(loc: Loc, raw: &str) -> ErrorDetail {
     ErrorDetail::new(
         "string_unicode",
         loc,
