@@ -487,6 +487,24 @@ impl ValidationError {
         self.details.push(detail);
     }
 
+    /// Adds the details of `other` after the ones already held.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{ErrorDetail, Loc, ValidationError};
+    ///
+    /// let query = ErrorDetail::new("missing", Loc::new().key("query").key("q"), "Field required", ());
+    /// let body = ErrorDetail::new("missing", Loc::new().key("body"), "Field required", ());
+    /// let mut error = ValidationError::new(query.clone());
+    /// error.extend(ValidationError::new(body.clone()));
+    ///
+    /// assert_eq!(error.details(), [query, body]);
+    /// ```
+    pub fn extend(&mut self, other: Self) {
+        self.details.extend(other.details);
+    }
+
     /// The details, in the order they were found. Never empty.
     ///
     /// # Examples
@@ -542,9 +560,29 @@ impl fmt::Display for ValidationError {
 
 impl std::error::Error for ValidationError {}
 
+/// Answers `422` with [`to_value`](ValidationError::to_value) as the body.
+///
+/// The response also carries the error itself in its
+/// [extensions](Response::extensions). That is how RastApi tells the
+/// rejection of an argument that failed validation from any other rejection,
+/// whatever type wraps it, and joins those of several arguments into one
+/// `422`; a middleware can read it the same way.
+///
+/// # Examples
+///
+/// ```
+/// use axum::response::IntoResponse;
+/// use rastapi::{ErrorDetail, Loc, ValidationError};
+///
+/// let error = ValidationError::new(ErrorDetail::new("missing", Loc::new(), "Field required", ()));
+/// let response = error.clone().into_response();
+///
+/// assert_eq!(response.status(), 422);
+/// assert_eq!(response.extensions().get::<ValidationError>(), Some(&error));
+/// ```
 impl IntoResponse for ValidationError {
     fn into_response(self) -> Response {
-        (
+        let mut response = (
             StatusCode::UNPROCESSABLE_ENTITY,
             [(
                 header::CONTENT_TYPE,
@@ -552,6 +590,8 @@ impl IntoResponse for ValidationError {
             )],
             self.to_value().to_string(),
         )
-            .into_response()
+            .into_response();
+        response.extensions_mut().insert(self);
+        response
     }
 }

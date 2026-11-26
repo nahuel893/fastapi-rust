@@ -1,3 +1,4 @@
+import RastapiProofs.Collect
 import RastapiProofs.Cookie
 import RastapiProofs.ErrorLoc
 import RastapiProofs.PathTemplate

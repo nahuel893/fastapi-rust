@@ -581,11 +581,9 @@ async fn a_finite_float_default_is_still_published_and_used() {
 }
 
 #[tokio::test]
-async fn known_difference_a_later_argument_s_errors_are_not_reported_once_an_earlier_one_rejects() {
-    // FastAPI reports the errors of every parameter of the handler in one
-    // answer. In RastApi each argument is its own `axum` extractor, and
-    // `axum` stops at the first one that rejects: the errors of the later
-    // arguments are not in the 422. Within one `Query<T>`, every error is.
+async fn the_errors_of_every_argument_are_reported_in_one_422() {
+    // Each argument is its own extractor; RastApi reads them all and joins
+    // their errors in argument order, as FastAPI reports every parameter.
     let two_queries = RastApi::new().get(
         "/two",
         |Query(_): Query<Required>, Query(_): Query<Numbers>| async { "" },
@@ -596,23 +594,38 @@ async fn known_difference_a_later_argument_s_errors_are_not_reported_once_an_ear
     );
 
     let (status, body) = get_json(two_queries, "/two?limit=x&page=y").await;
-    let (_, path_body) = get_json(path_and_query, "/items/abc?limit=x").await;
+    let (path_status, path_body) = get_json(path_and_query, "/items/abc?limit=x").await;
 
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(path_status, StatusCode::UNPROCESSABLE_ENTITY);
     let locs: Vec<&Value> = body["detail"]
         .as_array()
         .unwrap()
         .iter()
         .map(|d| &d["loc"])
         .collect();
-    assert_eq!(locs, [&json!(["query", "q"]), &json!(["query", "limit"])]);
+    assert_eq!(
+        locs,
+        [
+            &json!(["query", "q"]),
+            &json!(["query", "limit"]),
+            &json!(["query", "page"]),
+        ]
+    );
     let path_locs: Vec<&Value> = path_body["detail"]
         .as_array()
         .unwrap()
         .iter()
         .map(|d| &d["loc"])
         .collect();
-    assert_eq!(path_locs, [&json!(["path", "id"])]);
+    assert_eq!(
+        path_locs,
+        [
+            &json!(["path", "id"]),
+            &json!(["query", "q"]),
+            &json!(["query", "limit"]),
+        ]
+    );
 }
 
 /// Query parameters whose schema is a named component.

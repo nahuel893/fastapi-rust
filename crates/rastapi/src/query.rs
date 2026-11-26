@@ -32,10 +32,10 @@ use crate::validation::ValidationError;
 /// Every problem is reported in one `422` answer ([`ValidationError`]), in
 /// declaration order. Several `Query` arguments can share a handler as long as
 /// their names do not overlap; an overlap is rejected when the route is
-/// registered ([`OperationError::DuplicateParameter`]). Each argument is its
-/// own `axum` extractor, and `axum` answers with the first one that rejects:
-/// the errors of a later argument (another `Query`, or a `Query` after a
-/// `Path`) are not in the same `422`.
+/// registered ([`OperationError::DuplicateParameter`]). The errors of the
+/// other arguments of the handler (another `Query`, a `Path`, a body) are in
+/// the same `422`, in argument order: see
+/// [`Endpoint`](crate::Endpoint#rejected-arguments).
 ///
 /// # Examples
 ///

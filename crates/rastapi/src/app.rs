@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use axum::Router;
 use axum::body::Bytes;
+use axum::extract::Request;
 use axum::http::{HeaderValue, header};
 use axum::routing::{self, MethodRouter};
 use tokio::net::{TcpListener, ToSocketAddrs};
@@ -150,7 +151,12 @@ impl RastApi {
         H: Endpoint<T>,
         T: 'static,
     {
-        self.route(Method::Get, path, H::describe, routing::get(handler))
+        self.route(
+            Method::Get,
+            path,
+            H::describe,
+            routing::get(move |request: Request| handler.call(request)),
+        )
     }
 
     /// Registers a handler for `POST` requests to `path`.
@@ -169,7 +175,12 @@ impl RastApi {
         H: Endpoint<T>,
         T: 'static,
     {
-        self.route(Method::Post, path, H::describe, routing::post(handler))
+        self.route(
+            Method::Post,
+            path,
+            H::describe,
+            routing::post(move |request: Request| handler.call(request)),
+        )
     }
 
     /// Registers a handler for `PUT` requests to `path`.
@@ -188,7 +199,12 @@ impl RastApi {
         H: Endpoint<T>,
         T: 'static,
     {
-        self.route(Method::Put, path, H::describe, routing::put(handler))
+        self.route(
+            Method::Put,
+            path,
+            H::describe,
+            routing::put(move |request: Request| handler.call(request)),
+        )
     }
 
     /// Registers a handler for `PATCH` requests to `path`.
@@ -207,7 +223,12 @@ impl RastApi {
         H: Endpoint<T>,
         T: 'static,
     {
-        self.route(Method::Patch, path, H::describe, routing::patch(handler))
+        self.route(
+            Method::Patch,
+            path,
+            H::describe,
+            routing::patch(move |request: Request| handler.call(request)),
+        )
     }
 
     /// Registers a handler for `DELETE` requests to `path`.
@@ -226,7 +247,12 @@ impl RastApi {
         H: Endpoint<T>,
         T: 'static,
     {
-        self.route(Method::Delete, path, H::describe, routing::delete(handler))
+        self.route(
+            Method::Delete,
+            path,
+            H::describe,
+            routing::delete(move |request: Request| handler.call(request)),
+        )
     }
 
     /// Converts the app into the `axum` router it is built on, with

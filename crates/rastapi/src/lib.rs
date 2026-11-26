@@ -30,6 +30,7 @@
 //! ```
 
 mod app;
+mod collect;
 mod definitions;
 mod docs;
 mod endpoint;
