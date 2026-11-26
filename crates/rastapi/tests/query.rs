@@ -614,3 +614,99 @@ async fn known_difference_a_later_argument_s_errors_are_not_reported_once_an_ear
         .collect();
     assert_eq!(path_locs, [&json!(["path", "id"])]);
 }
+
+/// Query parameters whose schema is a named component.
+mod named_schema {
+    use rastapi::{
+        Definitions, Field, FromParam, JsonSchema, ParamError, ParamValues, Params, Query, RastApi,
+        Schema,
+    };
+    use serde_json::json;
+
+    use super::get_json;
+
+    #[derive(Debug)]
+    struct UserId(u32);
+
+    impl Schema for UserId {
+        fn schema() -> JsonSchema {
+            JsonSchema::reference("UserId")
+        }
+
+        fn definitions(definitions: &mut Definitions) {
+            definitions.define::<Self>("UserId", Definitions::schema_of::<u32>);
+        }
+    }
+
+    impl FromParam for UserId {
+        fn from_param(text: &str) -> Result<Self, ParamError> {
+            u32::from_param(text).map(UserId)
+        }
+    }
+
+    struct ByUser {
+        uid: UserId,
+        also: Option<UserId>,
+        many: Vec<UserId>,
+    }
+
+    impl Params for ByUser {
+        type Values = (UserId, Option<UserId>, Vec<UserId>);
+
+        fn fields() -> <Self::Values as ParamValues>::Fields {
+            (Field::new("uid"), Field::new("also"), Field::new("many"))
+        }
+
+        fn from_values((uid, also, many): Self::Values) -> Self {
+            Self { uid, also, many }
+        }
+    }
+
+    fn app() -> RastApi {
+        RastApi::new().get("/search", |Query(by): Query<ByUser>| async move {
+            format!(
+                "{} {:?} {}",
+                by.uid.0,
+                by.also.map(|uid| uid.0),
+                by.many.len()
+            )
+        })
+    }
+
+    #[tokio::test]
+    async fn named_parameter_schemas_are_published_as_a_component() {
+        let (_, document) = get_json(app(), "/openapi.json").await;
+        let parameters = &document["paths"]["/search"]["get"]["parameters"];
+
+        assert_eq!(
+            parameters[0]["schema"],
+            json!({"$ref": "#/components/schemas/UserId"})
+        );
+        assert_eq!(
+            parameters[1]["schema"],
+            json!({"$ref": "#/components/schemas/UserId"})
+        );
+        assert_eq!(
+            parameters[2]["schema"],
+            json!({"type": "array", "items": {"$ref": "#/components/schemas/UserId"}}),
+        );
+        assert_eq!(
+            document["components"]["schemas"],
+            json!({"UserId": u32::schema().to_value()})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_named_parameter_still_reads_its_value() {
+        let app = app().into_router().unwrap();
+        let request = axum::http::Request::get("/search?uid=3&many=1&many=2")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = tower::ServiceExt::oneshot(app, request).await.unwrap();
+        let body = http_body_util::BodyExt::collect(response.into_body())
+            .await
+            .unwrap();
+
+        assert_eq!(body.to_bytes(), "3 None 2");
+    }
+}

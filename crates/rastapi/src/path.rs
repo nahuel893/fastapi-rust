@@ -117,6 +117,25 @@ pub trait PathParams: Sized {
     /// ```
     fn schemas() -> Vec<JsonSchema>;
 
+    /// [`schemas`](Self::schemas), each read through
+    /// [`Operation::schema_of`], so that the named schemas they refer to are
+    /// registered in `operation` and published. The default returns
+    /// `schemas()` and registers nothing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{Operation, PathParams, Schema};
+    ///
+    /// let mut operation = Operation::default();
+    ///
+    /// assert_eq!(<(u8, String)>::schemas_in(&mut operation), <(u8, String)>::schemas());
+    /// ```
+    fn schemas_in(operation: &mut Operation) -> Vec<JsonSchema> {
+        let _ = operation;
+        Self::schemas()
+    }
+
     /// Converts the `(name, value)` pairs of the matched route, in template
     /// order. A value is a `&str` (percent-decoded text) or a
     /// [`PathSegment`].
@@ -269,6 +288,10 @@ impl<T: FromParam> PathParams for T {
         vec![T::schema()]
     }
 
+    fn schemas_in(operation: &mut Operation) -> Vec<JsonSchema> {
+        vec![operation.schema_of::<T>()]
+    }
+
     fn from_params<'a, V: Into<PathSegment<'a>>>(
         params: impl IntoIterator<Item = (&'a str, V)>,
     ) -> Result<Self, PathRejection> {
@@ -282,6 +305,10 @@ macro_rules! impl_path_params {
         impl<$($ty: FromParam,)+> PathParams for ($($ty,)+) {
             fn schemas() -> Vec<JsonSchema> {
                 vec![$($ty::schema(),)+]
+            }
+
+            fn schemas_in(operation: &mut Operation) -> Vec<JsonSchema> {
+                vec![$(operation.schema_of::<$ty>(),)+]
             }
 
             #[allow(non_snake_case)]
@@ -321,7 +348,8 @@ impl_path_params!(16; T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T1
 
 impl<T: PathParams> OperationInput for Path<T> {
     fn describe(route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
-        operation.set_path_parameters(route, T::schemas())?;
+        let schemas = T::schemas_in(operation);
+        operation.set_path_parameters(route, schemas)?;
         operation.may_fail_validation();
         Ok(())
     }

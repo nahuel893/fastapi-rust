@@ -703,3 +703,66 @@ mod properties {
         }
     }
 }
+
+/// A path parameter whose schema is a named component.
+mod named_schema {
+    use rastapi::{Definitions, FromParam, JsonSchema, ParamError, Path, RastApi, Schema};
+    use serde_json::json;
+
+    use super::send;
+
+    #[derive(Debug)]
+    pub(crate) struct UserId(pub(crate) u32);
+
+    impl Schema for UserId {
+        fn schema() -> JsonSchema {
+            JsonSchema::reference("UserId")
+        }
+
+        fn definitions(definitions: &mut Definitions) {
+            definitions.define::<Self>("UserId", Definitions::schema_of::<u32>);
+        }
+    }
+
+    impl FromParam for UserId {
+        fn from_param(text: &str) -> Result<Self, ParamError> {
+            u32::from_param(text).map(UserId)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_named_parameter_schema_is_published_as_a_component() {
+        let app = || {
+            RastApi::new().get("/users/{uid}", |Path(uid): Path<UserId>| async move {
+                uid.0.to_string()
+            })
+        };
+        let (_, _, body) = send(app(), "GET", "/openapi.json").await;
+        let document: serde_json::Value = serde_json::from_str(&body).unwrap();
+
+        assert_eq!(
+            document["paths"]["/users/{uid}"]["get"]["parameters"][0]["schema"],
+            json!({"$ref": "#/components/schemas/UserId"}),
+        );
+        assert_eq!(
+            document["components"]["schemas"]["UserId"],
+            u32::schema().to_value()
+        );
+        assert_eq!(send(app(), "GET", "/users/7").await.2, "7");
+    }
+
+    #[tokio::test]
+    async fn a_named_schema_in_a_tuple_is_published_too() {
+        let app = RastApi::new().get(
+            "/users/{uid}/posts/{n}",
+            |Path((uid, n)): Path<(UserId, u8)>| async move { format!("{} {n}", uid.0) },
+        );
+        let (_, _, body) = send(app, "GET", "/openapi.json").await;
+        let document: serde_json::Value = serde_json::from_str(&body).unwrap();
+
+        assert_eq!(
+            document["components"]["schemas"]["UserId"],
+            u32::schema().to_value()
+        );
+    }
+}

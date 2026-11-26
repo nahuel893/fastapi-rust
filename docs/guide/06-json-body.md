@@ -255,9 +255,15 @@ which registers `T`'s named schemas in the operation, then
 "responses": {"200": {...}, "422": {"description": "Validation Error"}}
 ```
 
-An extractor written outside the crate documents its own schemas the same
-way: `operation.schema_of::<T>()` rather than `T::schema()`, so that the named
-schemas reach the document.
+`Path<T>` and `Query<T>` document their parameters the same way, so a
+`FromParam` type with a named schema (a `UserId` newtype, say) is published
+under `components.schemas` too. An extractor written outside the crate
+documents its own schemas the same way: `operation.schema_of::<T>()` rather
+than `T::schema()`, so that the named schemas reach the document. A custom
+`PathParams` or `ParamValue` implementation does it by overriding
+`PathParams::schemas_in` or `ParamValue::register_schemas`; their defaults
+register nothing, so a named schema there is reported as a
+`DanglingReference` when the app is built.
 
 ## What the Lean proofs guarantee
 

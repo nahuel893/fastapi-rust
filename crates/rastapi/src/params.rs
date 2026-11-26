@@ -369,6 +369,25 @@ pub trait ParamValue: Sized {
     /// );
     /// ```
     fn parameter(field: &Field<Self>, location: ParameterLocation) -> Parameter;
+
+    /// Registers in `operation` the named schemas that the schema of
+    /// [`parameter`](Self::parameter) refers to, through
+    /// [`Operation::schema_of`], so that they are published. The default
+    /// registers nothing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{Operation, ParamValue};
+    ///
+    /// let mut operation = Operation::default();
+    /// <Vec<u8>>::register_schemas(&mut operation);
+    ///
+    /// assert!(operation.to_value().get("parameters").is_none());
+    /// ```
+    fn register_schemas(operation: &mut Operation) {
+        let _ = operation;
+    }
 }
 
 /// A tuple of 1 to 16 [`ParamValue`]s; `Fields` is the matching tuple of
@@ -437,6 +456,24 @@ pub trait ParamValues: Sized {
         location: ParameterLocation,
         operation: &mut Operation,
     ) -> Result<(), OperationError>;
+
+    /// [`ParamValue::register_schemas`] of every value, in declaration
+    /// order. [`params::describe`](describe) calls it; the default registers
+    /// nothing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{Operation, ParamValues};
+    ///
+    /// let mut operation = Operation::default();
+    /// <(String, u32)>::register_schemas(&mut operation);
+    ///
+    /// assert!(operation.to_value().get("parameters").is_none());
+    /// ```
+    fn register_schemas(operation: &mut Operation) {
+        let _ = operation;
+    }
 }
 
 /// One raw value as the request carried it.
@@ -597,7 +634,9 @@ pub fn extract<P: Params>(source: &impl ParamSource) -> Result<P, ValidationErro
 ///
 /// A field with a default is documented `required: false`, its default
 /// published as `schema.default`; an `Option` or `Vec` field is
-/// `required: false`; any other field `required: true`.
+/// `required: false`; any other field `required: true`. The named schemas
+/// the fields refer to are registered through [`Operation::schema_of`]
+/// ([`ParamValues::register_schemas`]), so they are published.
 ///
 /// # Errors
 ///
@@ -641,6 +680,7 @@ pub fn describe<P: Params>(
     operation: &mut Operation,
 ) -> Result<(), OperationError> {
     operation.may_fail_validation();
+    P::Values::register_schemas(operation);
     P::Values::describe(P::fields(), location, operation)
 }
 
@@ -702,6 +742,10 @@ impl<T: FromParam> ParamValue for T {
             None => parameter,
         }
     }
+
+    fn register_schemas(operation: &mut Operation) {
+        operation.schema_of::<T>();
+    }
 }
 
 // Zero or one value: `None` when absent, the last one when sent several
@@ -722,6 +766,10 @@ impl<T: FromParam> ParamValue for Option<T> {
 
     fn parameter(field: &Field<Self>, location: ParameterLocation) -> Parameter {
         Parameter::new(location, field.name, false, T::schema())
+    }
+
+    fn register_schemas(operation: &mut Operation) {
+        operation.schema_of::<T>();
     }
 }
 
@@ -747,6 +795,10 @@ impl<T: FromParam> ParamValue for Vec<T> {
 
     fn parameter(field: &Field<Self>, location: ParameterLocation) -> Parameter {
         Parameter::new(location, field.name, false, <Vec<T>>::schema())
+    }
+
+    fn register_schemas(operation: &mut Operation) {
+        operation.schema_of::<Vec<T>>();
     }
 }
 
@@ -811,6 +863,10 @@ macro_rules! impl_param_values {
     ($($ty:ident),+) => {
         impl<$($ty: ParamValue,)+> ParamValues for ($($ty,)+) {
             type Fields = ($(Field<$ty>,)+);
+
+            fn register_schemas(operation: &mut Operation) {
+                $($ty::register_schemas(operation);)+
+            }
 
             #[allow(non_snake_case)]
             fn read(
