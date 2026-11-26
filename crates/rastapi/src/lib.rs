@@ -47,6 +47,8 @@ mod response;
 mod schema;
 mod validation;
 
+pub mod cookie;
+
 pub use app::RastApi;
 pub use definitions::{Definitions, SchemaError};
 pub use endpoint::Endpoint;
