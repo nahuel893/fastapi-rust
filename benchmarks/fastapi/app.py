@@ -21,3 +21,9 @@ async def plain_json():
 async def path_param(item_id: int):
     """Scenario ``path-param``."""
     return {"item_id": item_id}
+
+
+@app.get("/search")
+async def query_params(q: str, skip: int = 0, limit: int = 10):
+    """Scenario ``query-params``."""
+    return {"q": q, "skip": skip, "limit": limit}

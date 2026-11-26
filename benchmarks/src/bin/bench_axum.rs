@@ -4,10 +4,12 @@
 //! Every scenario in `benchmarks/run.py` has one route here, one in
 //! `bench_rastapi.rs` and one in `fastapi/app.py`, all with the same behavior.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::process::ExitCode;
 
-use axum::extract::Path;
+use axum::extract::{Path, Query};
+use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
 use rastapi_bench::{config_from_env_or_exit, run_on_runtime};
@@ -24,10 +26,29 @@ async fn path_param(Path(item_id): Path<u32>) -> Json<Value> {
     Json(json!({"item_id": item_id}))
 }
 
+/// Scenario `query-params`. The benchmark crate has no `serde` derive, so the
+/// query is read as a map and each parameter converted by hand: `q`
+/// required, `skip` and `limit` unsigned with defaults 0 and 10.
+async fn query_params(
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, StatusCode> {
+    let number = |name: &str, default: u32| {
+        query.get(name).map_or(Ok(default), |text| {
+            text.parse::<u32>()
+                .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)
+        })
+    };
+    let q = query.get("q").ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+    let skip = number("skip", 0)?;
+    let limit = number("limit", 10)?;
+    Ok(Json(json!({"q": q, "skip": skip, "limit": limit})))
+}
+
 async fn serve(addr: SocketAddr) -> std::io::Result<()> {
     let router = Router::new()
         .route("/", get(plain_json))
-        .route("/items/{item_id}", get(path_param));
+        .route("/items/{item_id}", get(path_param))
+        .route("/search", get(query_params));
     let listener = TcpListener::bind(addr).await?;
     axum::serve(listener, router).await
 }

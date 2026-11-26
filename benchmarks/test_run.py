@@ -135,6 +135,7 @@ class ScenarioListTests(unittest.TestCase):
         paths = {scenario.name: (scenario.method, scenario.path) for scenario in run.SCENARIOS}
         self.assertEqual(paths["plain-json"], ("GET", "/"))
         self.assertEqual(paths["path-param"], ("GET", "/items/42"))
+        self.assertEqual(paths["query-params"], ("GET", "/search?q=rust&limit=25"))
 
 
 class StrictJsonTests(unittest.TestCase):

@@ -123,6 +123,18 @@ SCENARIOS = [
             "RastApi and `axum`, `item_id: int` in FastAPI)."
         ),
     ),
+    Scenario(
+        name="query-params",
+        method="GET",
+        path="/search?q=rust&limit=25",
+        description=(
+            "`GET /search?q=rust&limit=25` returning "
+            "`{\"q\":\"rust\",\"skip\":0,\"limit\":25}`: three query parameters, "
+            "`q` required, `skip` and `limit` with defaults 0 and 10 (`Query<T>` in "
+            "RastApi, `Query<HashMap<String, String>>` converted by hand in `axum`, "
+            "`q: str, skip: int = 0, limit: int = 10` in FastAPI)."
+        ),
+    ),
 ]
 
 
