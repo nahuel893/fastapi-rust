@@ -4,8 +4,9 @@
 //! OpenAPI documentation from the types.
 //!
 //! The crate is in its first steps: it checks and registers routes, serves
-//! them, and serves an OpenAPI document listing them at `/openapi.json`.
-//! Typed path parameters ([`Path`]) are converted, rejected with a
+//! them, serves an OpenAPI document listing them at `/openapi.json`, and
+//! serves Swagger UI, interactive documentation drawn from that document, at
+//! `/docs`. Typed path parameters ([`Path`]) are converted, rejected with a
 //! FastAPI-style `422` ([`ValidationError`]) when invalid, and documented.
 //! Every handler argument describes itself through [`OperationInput`], the
 //! extension point later extractors plug into. See the design document in
@@ -27,6 +28,7 @@
 //! ```
 
 mod app;
+mod docs;
 mod endpoint;
 mod error;
 mod openapi;

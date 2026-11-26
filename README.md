@@ -8,8 +8,9 @@ types.
 
 ## Status
 
-Pre-release. The app checks and registers routes, serves them, and publishes
-an OpenAPI 3.1 document listing them at `/openapi.json`. A malformed or
+Pre-release. The app checks and registers routes, serves them, publishes an
+OpenAPI 3.1 document listing them at `/openapi.json`, and serves interactive
+Swagger UI documentation drawn from it at `/docs`. A malformed or
 clashing route is a typed error reported when the app is built, never a panic.
 Typed path parameters (`Path<T>`) are converted, answered with FastAPI-style
 `422` errors when invalid, and documented. Query parameters, bodies and
@@ -38,6 +39,10 @@ curl http://127.0.0.1:8000/
 curl http://127.0.0.1:8000/openapi.json
 # {"openapi":"3.1.0","info":{"title":"RastApi","version":"0.1.0"},"paths":{"/":{"get":{"responses":{"200":{"description":"Successful Response"}}}}}}
 ```
+
+Open <http://127.0.0.1:8000/docs> in a browser for the Swagger UI page. Its
+assets load from a CDN, so it needs network access; see
+[step 12 of the guide](docs/guide/12-docs.md).
 
 ### Path parameters
 

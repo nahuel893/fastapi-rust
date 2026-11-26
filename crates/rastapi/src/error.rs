@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use crate::docs::DOCS_PATH;
 use crate::operation::OperationError;
 use crate::path_template::PathTemplateError;
 use crate::registry::Method;
@@ -57,7 +58,7 @@ pub enum RouteError {
         /// The registered path it clashes with.
         existing: String,
     },
-    /// The path is one RastApi serves itself, such as `/openapi.json`.
+    /// The path is one RastApi serves itself: `/openapi.json` or `/docs`.
     ReservedPath {
         /// The method of the route.
         method: Method,
@@ -179,10 +180,14 @@ impl fmt::Display for RouteError {
                 "{method} `{path}`: names its parameters differently from the \
                  registered `{existing}`; use the same names"
             ),
-            Self::ReservedPath { method, path } => write!(
-                f,
-                "{method} `{path}`: this path is reserved for the OpenAPI document"
-            ),
+            Self::ReservedPath { method, path } => {
+                let owner = if path == DOCS_PATH {
+                    "the Swagger UI page"
+                } else {
+                    "the OpenAPI document"
+                };
+                write!(f, "{method} `{path}`: this path is reserved for {owner}")
+            }
             Self::InvalidHandler {
                 method,
                 path,

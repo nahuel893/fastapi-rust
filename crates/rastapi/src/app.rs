@@ -8,6 +8,7 @@ use axum::http::{HeaderValue, header};
 use axum::routing::{self, MethodRouter};
 use tokio::net::{TcpListener, ToSocketAddrs};
 
+use crate::docs::{self, DOCS_PATH};
 use crate::endpoint::Endpoint;
 use crate::error::{BuildError, RouteError, ServeError};
 use crate::openapi::{self, OPENAPI_PATH};
@@ -24,7 +25,8 @@ type Describe = fn(&RouteInfo<'_>, &mut Operation) -> Result<(), OperationError>
 /// HTTP method ([`get`](RastApi::get), [`post`](RastApi::post), ...), then
 /// start it with [`serve`](RastApi::serve).
 ///
-/// The app also serves its OpenAPI document at `/openapi.json`.
+/// The app also serves its OpenAPI document at `/openapi.json` and a Swagger
+/// UI page drawn from it at `/docs`.
 ///
 /// # Invalid routes
 ///
@@ -87,8 +89,8 @@ impl RastApi {
         Self::default()
     }
 
-    /// Sets the title shown in the OpenAPI document. The default is
-    /// `RastApi`.
+    /// Sets the title shown in the OpenAPI document and the `/docs` page. The
+    /// default is `RastApi`.
     ///
     /// # Examples
     ///
@@ -224,10 +226,10 @@ impl RastApi {
     }
 
     /// Converts the app into the `axum` router it is built on, with
-    /// `/openapi.json` added.
+    /// `/openapi.json` and `/docs` added.
     ///
-    /// The OpenAPI document is built and serialized here, once; every request
-    /// to `/openapi.json` gets the same cached bytes.
+    /// The OpenAPI document and the `/docs` page are built and serialized
+    /// here, once; every request to them gets the same cached bytes.
     ///
     /// Use it to send requests to the app in tests without opening a socket,
     /// or to mount the app inside a larger `axum` application.
@@ -272,9 +274,23 @@ impl RastApi {
                 )
             }
         };
+        let page = Bytes::from(docs::page(&self.title));
+        let serve_page = move || {
+            let page = page.clone();
+            async move {
+                (
+                    [(
+                        header::CONTENT_TYPE,
+                        HeaderValue::from_static("text/html; charset=utf-8"),
+                    )],
+                    page,
+                )
+            }
+        };
         Ok(self
             .router
-            .route(OPENAPI_PATH, routing::get(serve_document)))
+            .route(OPENAPI_PATH, routing::get(serve_document))
+            .route(DOCS_PATH, routing::get(serve_page)))
     }
 
     /// Listens on `addr` and serves requests until the process stops.
@@ -334,7 +350,7 @@ impl RastApi {
             path: path.to_owned(),
             error,
         })?;
-        if path == OPENAPI_PATH {
+        if path == OPENAPI_PATH || path == DOCS_PATH {
             return Err(RouteError::ReservedPath {
                 method,
                 path: path.to_owned(),
