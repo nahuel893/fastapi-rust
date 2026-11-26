@@ -247,9 +247,12 @@ impl<T> OperationOutput for Undocumented<T> {
     }
 }
 
+// The schema goes through `schema_of`, so a struct's named schema is
+// registered and published under `components.schemas`.
 impl<T: Schema> OperationOutput for crate::Json<T> {
     fn describe(_: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
-        operation.add_response(200, ResponseDoc::content("application/json", T::schema()))
+        let schema = operation.schema_of::<T>();
+        operation.add_response(200, ResponseDoc::content("application/json", schema))
     }
 }
 

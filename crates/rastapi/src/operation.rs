@@ -934,6 +934,11 @@ impl ResponseDoc {
 
     /// A response whose body is `content_type`, described by `schema`.
     ///
+    /// Build `schema` with [`Operation::schema_of`], not `T::schema()`: that
+    /// is what publishes the named schemas it refers to, such as a struct's.
+    /// A reference to a name nobody registered rejects the route with
+    /// [`RouteError::InvalidSchema`](crate::RouteError::InvalidSchema).
+    ///
     /// # Examples
     ///
     /// ```

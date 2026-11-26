@@ -671,3 +671,157 @@ fn an_output_can_be_described_without_an_app() {
         "Conflict"
     );
 }
+
+// Struct responses: published as `$ref`s with their component.
+
+/// `struct User { id: u32, name: String }`
+#[derive(serde::Serialize, serde::Deserialize)]
+struct User {
+    id: u32,
+    name: String,
+}
+
+impl Schema for User {
+    fn schema() -> JsonSchema {
+        JsonSchema::reference("User")
+    }
+
+    fn definitions(definitions: &mut rastapi::Definitions) {
+        definitions.define::<Self>("User", |definitions| {
+            JsonSchema::Object(
+                rastapi::ObjectSchema::new()
+                    .required("id", definitions.schema_of::<u32>())
+                    .required("name", definitions.schema_of::<String>()),
+            )
+        });
+    }
+}
+
+/// `struct Problem { detail: String }`, only ever answered.
+#[derive(serde::Serialize)]
+struct Problem {
+    detail: String,
+}
+
+impl Schema for Problem {
+    fn schema() -> JsonSchema {
+        JsonSchema::reference("Problem")
+    }
+
+    fn definitions(definitions: &mut rastapi::Definitions) {
+        definitions.define::<Self>("Problem", |definitions| {
+            JsonSchema::Object(
+                rastapi::ObjectSchema::new().required("detail", definitions.schema_of::<String>()),
+            )
+        });
+    }
+}
+
+const USER_COMPONENT: &str = r#"{"type":"object","properties":{"id":{"type":"integer","minimum":0,"maximum":4294967295},"name":{"type":"string"}},"required":["id","name"]}"#;
+const PROBLEM_COMPONENT: &str =
+    r#"{"type":"object","properties":{"detail":{"type":"string"}},"required":["detail"]}"#;
+const USER_REF: &str = r##"{"$ref":"#/components/schemas/User"}"##;
+
+/// The whole OpenAPI document of `app`, parsed.
+async fn document(app: RastApi) -> Value {
+    let (status, _, body) = send(app, "GET", "/openapi.json").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    serde_json::from_str(&body).unwrap()
+}
+
+async fn read_user(Path(id): Path<u32>) -> Json<User> {
+    Json(User {
+        id,
+        name: "Ada".to_owned(),
+    })
+}
+
+#[tokio::test]
+async fn a_struct_response_is_a_reference_to_its_component() {
+    let app = || RastApi::new().get("/users/{id}", read_user);
+
+    let document = document(app()).await;
+
+    assert_eq!(
+        document["paths"]["/users/{id}"]["get"]["responses"]["200"]["content"]["application/json"]
+            ["schema"]
+            .to_string(),
+        USER_REF
+    );
+    assert_eq!(
+        document["components"]["schemas"].to_string(),
+        format!(r#"{{"User":{USER_COMPONENT}}}"#)
+    );
+    let (status, _, body) = send(app(), "GET", "/users/7").await;
+    assert_eq!(
+        (status, body.as_str()),
+        (StatusCode::OK, r#"{"id":7,"name":"Ada"}"#)
+    );
+}
+
+async fn replace_user(Json(user): Json<User>) -> Created<Json<User>> {
+    Status(Json(user))
+}
+
+#[tokio::test]
+async fn the_same_struct_as_body_and_response_is_one_component() {
+    let document = document(RastApi::new().put("/users", replace_user)).await;
+    let operation = &document["paths"]["/users"]["put"];
+
+    assert_eq!(
+        operation["requestBody"]["content"]["application/json"]["schema"].to_string(),
+        USER_REF
+    );
+    assert_eq!(
+        operation["responses"]["201"]["content"]["application/json"]["schema"].to_string(),
+        USER_REF
+    );
+    assert_eq!(
+        document["components"]["schemas"].to_string(),
+        format!(r#"{{"User":{USER_COMPONENT}}}"#)
+    );
+}
+
+async fn find_user(Path(id): Path<u32>) -> Result<Json<User>, Status<404, Json<Problem>>> {
+    Err(Status(Json(Problem {
+        detail: format!("no user {id}"),
+    })))
+}
+
+async fn list_users() -> Json<Vec<User>> {
+    Json(Vec::new())
+}
+
+#[tokio::test]
+async fn structs_used_across_routes_are_published_once_each() {
+    let app = || {
+        RastApi::new()
+            .get("/users", list_users)
+            .post("/users", replace_user)
+            .get("/users/{id}", find_user)
+    };
+
+    let document = document(app()).await;
+
+    assert_eq!(
+        document["paths"]["/users"]["get"]["responses"]["200"]["content"]["application/json"]
+            ["schema"]
+            .to_string(),
+        format!(r#"{{"type":"array","items":{USER_REF}}}"#)
+    );
+    assert_eq!(
+        document["paths"]["/users/{id}"]["get"]["responses"]["404"]["content"]["application/json"]
+            ["schema"]
+            .to_string(),
+        r##"{"$ref":"#/components/schemas/Problem"}"##
+    );
+    assert_eq!(
+        document["components"]["schemas"].to_string(),
+        format!(r#"{{"Problem":{PROBLEM_COMPONENT},"User":{USER_COMPONENT}}}"#)
+    );
+    let (status, _, body) = send(app(), "GET", "/users/3").await;
+    assert_eq!(
+        (status, body.as_str()),
+        (StatusCode::NOT_FOUND, r#"{"detail":"no user 3"}"#)
+    );
+}
