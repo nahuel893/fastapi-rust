@@ -29,6 +29,7 @@ mod param;
 mod path_template;
 mod registry;
 mod schema;
+mod validation;
 
 pub use app::RastApi;
 pub use axum::Json;
@@ -37,3 +38,4 @@ pub use param::{FromParam, ParamError};
 pub use path_template::{PathTemplate, PathTemplateError, Segment};
 pub use registry::{Method, RegistryError, RouteRegistry};
 pub use schema::{JsonSchema, Schema};
+pub use validation::{ErrorDetail, Loc, LocSegment, ValidationError};
