@@ -196,7 +196,8 @@ parser is a pure function:
 | `i8` to `i64`, `isize`, `u8` to `u64`, `usize` | an optional `+` or `-`, then ASCII digits | `int_parsing` |
 | the same, out of the type's range | | `greater_than_equal` (`ctx: {"ge": min}`) or `less_than_equal` (`ctx: {"le": max}`) |
 | `f32`, `f64` | what Rust's `str::parse` accepts | `float_parsing` |
-| the same, not finite (`nan`, `inf`, `1e39` for `f32`) | | `finite_number` |
+| the same, `nan`, `inf` or `infinity` (any case or sign) | | `finite_number` |
+| the same, out of the type's finite range (`1e39` for `f32`) | | `greater_than_equal` or `less_than_equal`, as for integers |
 | `bool` | `true`, `false`, `1`, `0`, `on`, `off`, `yes`, `no`, `t`, `f`, `y`, `n`, any case | `bool_parsing` |
 | `String` | anything | |
 
@@ -205,6 +206,14 @@ and `maximum` published in OpenAPI and the numbers in the error message come
 from the same place and cannot drift apart. Digits are accumulated with
 checked arithmetic: `4294967296` for a `u32`, or a number of sixty digits,
 is a `less_than_equal` error, never an overflow or a panic.
+
+Floats work the same way. `f32` publishes `minimum` and `maximum` of
+±3.4028234663852886e+38 (`f32::MAX`) and `f64` ±1.7976931348623157e+308,
+because `format` alone does not constrain anything: `1e39` is a valid JSON
+number, but not an `f32`. The text is compared with the bounds as an `f64`,
+so `1e400`, which does not even fit an `f64`, is still a range error and not
+an infinity. An `f32` is then parsed directly from the text, so it is rounded
+once, not twice through `f64`.
 
 Your own types implement `FromParam` (and `Schema`) to be usable in
 `Path<T>`; the trait's documentation has an example.
@@ -251,11 +260,20 @@ An operation with no parameters is rendered exactly as before step 4.
 Two more cases answer without running the handler:
 
 - A parameter that is not valid UTF-8 once decoded (`/files/a%FFb`) is a
-  `422` with type `string_unicode`, located at that parameter, with the raw
-  segment as `input`.
-- `Path<T>` used on a plain `axum` router whose route has another number of
-  parameters is a `500`: a server mistake, not the client's. Inside `RastApi`
-  this cannot happen, because the count is checked at registration.
+  `string_unicode` error, located at that parameter, with its raw segment
+  (`a%FFb`) as `input`. The other parameters are still read, so every bad
+  parameter is reported, in template order. `axum` stops at the first such
+  parameter and does not say which segment it was, so `Path` rebuilds the
+  pairs from the matched route pattern and the request path when this
+  happens.
+- `Path<T>` seeing another number of parameters than it reads is a `500`: a
+  server mistake, not the client's. `RastApi` checks the count against the
+  template at registration, so it only happens outside that check: on a
+  plain `axum` router, or when the app's router is nested under a prefix
+  that has parameters of its own (`nest("/tenants/{tenant}", router)`), since
+  `axum` then hands the prefix's parameters to the inner routes too. Nesting
+  under a parameterized prefix is not supported; `axum`'s own `Path` has the
+  same limit. A prefix without parameters (`nest("/api", router)`) works.
 
 ## What the Lean proofs guarantee
 
@@ -276,9 +294,10 @@ Together they are C6 for path parameters: every reported location is a real
 path into the input and points at the offending value. Names are unique
 because the path template parser rejects duplicates (C1). Each theorem has a
 property test of the same name: `resolve_append` on random JSON values in
-`tests/validation.rs`, and the `collect_` ones through HTTP in
-`tests/path.rs`, sending random mixes of valid and invalid segments to
-`/{a}/{b}/{c}/{d}` read as `(u8, bool, i16, f32)`.
+`tests/validation.rs`, and the four `collect_` ones through HTTP in
+`tests/path.rs`, sending random mixes of valid and invalid segments, some of
+them not valid UTF-8 once decoded, to `/{a}/{b}/{c}/{d}` read as
+`(u8, bool, i16, f32)`.
 
 ## Benchmark scenario
 
@@ -297,7 +316,7 @@ reading and validating one parameter. The numbers are in
 | A template parameter the handler does not read | left out of the operation, which makes the document invalid | documented as a required string |
 | Range of an integer | unbounded `int` unless constrained | the Rust type's range, published as `minimum`/`maximum` and checked |
 | The `422` response in OpenAPI | has a `content` schema (`HTTPValidationError`) | description only, until object schemas arrive (step 6) |
-| Invalid UTF-8 in two parameters | | only the first is reported: `axum` stops at the first one |
+| Mounting routes under a parameterized prefix | works (`include_router(router, prefix="/tenants/{tenant}")`): parameters are matched by name | not supported with `nest`: `Path` answers `500` |
 | An argument type nobody described | introspected | does not compile until it implements `OperationInput` |
 
 ## Running it

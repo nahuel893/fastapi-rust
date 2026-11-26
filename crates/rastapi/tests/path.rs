@@ -163,6 +163,97 @@ async fn text_that_is_not_utf_8_is_a_string_unicode_error() {
     );
 }
 
+const NOT_UNICODE: &str =
+    "Input should be a valid string, unable to parse raw data as a unicode string";
+
+#[tokio::test]
+async fn text_that_is_not_utf_8_does_not_hide_the_other_parameters_errors() {
+    // Review Focus 3, with one parameter that is not UTF-8 once decoded.
+    let app = || {
+        RastApi::new()
+            .get("/pair/{a}/{b}", |Path(_): Path<(u32, String)>| async {
+                "ok"
+            })
+            .get("/rev/{a}/{b}", |Path(_): Path<(String, u32)>| async {
+                "ok"
+            })
+            .get(
+                "/both/{a}/{b}/{c}",
+                |Path(_): Path<(String, u8, String)>| async { "ok" },
+            )
+    };
+
+    let (pair_status, _, pair) = send(app(), "GET", "/pair/abc/a%FFb").await;
+    let (_, _, rev) = send(app(), "GET", "/rev/a%FFb/abc").await;
+    let (_, _, both) = send(app(), "GET", "/both/x%FE/7/caf%C3%A9%FF").await;
+
+    assert_eq!(pair_status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        serde_json::from_str::<Value>(&pair).unwrap(),
+        json!({"detail": [
+            {"type": "int_parsing", "loc": ["path", "a"], "msg": INT_PARSING, "input": "abc"},
+            {"type": "string_unicode", "loc": ["path", "b"], "msg": NOT_UNICODE, "input": "a%FFb"},
+        ]})
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&rev).unwrap(),
+        json!({"detail": [
+            {"type": "string_unicode", "loc": ["path", "a"], "msg": NOT_UNICODE, "input": "a%FFb"},
+            {"type": "int_parsing", "loc": ["path", "b"], "msg": INT_PARSING, "input": "abc"},
+        ]})
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&both).unwrap(),
+        json!({"detail": [
+            {"type": "string_unicode", "loc": ["path", "a"], "msg": NOT_UNICODE, "input": "x%FE"},
+            {"type": "string_unicode", "loc": ["path", "c"], "msg": NOT_UNICODE, "input": "caf%C3%A9%FF"},
+        ]})
+    );
+}
+
+#[tokio::test]
+async fn a_literal_holding_an_invalid_escape_is_not_taken_for_the_parameter() {
+    // `PathTemplate` rejects `%`, but a plain `axum` router accepts it.
+    let router = axum::Router::new().route(
+        "/a%FFb/{id}",
+        axum::routing::get(|Path(id): Path<String>| async move { id }),
+    );
+
+    let (status, _, body) = send_to(router, "GET", "/a%FFb/c%FEb").await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        json!({"detail": [
+            {"type": "string_unicode", "loc": ["path", "id"], "msg": NOT_UNICODE, "input": "c%FEb"},
+        ]})
+    );
+}
+
+#[tokio::test]
+async fn nesting_under_a_parameterized_prefix_is_not_supported() {
+    // `axum` hands the prefix's parameters to the inner routes too, so
+    // `Path<u32>` sees two values. `axum`'s own `Path` has the same limit.
+    let inner = RastApi::new()
+        .get("/items/{id}", |Path(id): Path<u32>| async move {
+            format!("item {id}")
+        })
+        .into_router()
+        .unwrap();
+    let outer = axum::Router::new().nest("/tenants/{tenant}", inner);
+
+    let (valid, _, valid_body) = send_to(outer.clone(), "GET", "/tenants/acme/items/42").await;
+    let (not_unicode, _, not_unicode_body) = send_to(outer, "GET", "/tenants/a%FFb/items/42").await;
+
+    assert_eq!(valid, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        valid_body,
+        "wrong number of path parameters: `Path` reads 1, the route has 2"
+    );
+    assert_eq!(not_unicode, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(not_unicode_body, valid_body);
+}
+
 #[tokio::test]
 async fn out_of_range_integers_are_rejected_with_the_published_bounds() {
     // Review Focus 4.
@@ -249,13 +340,22 @@ async fn the_parameter_is_documented_with_its_type_s_schema() {
         schema_of::<usize>().await,
         json!({"type": "integer", "minimum": 0, "maximum": usize::MAX})
     );
+    // The document is read back with `serde_json`'s default float parser,
+    // which may be one unit off in the last place; parse the expected text
+    // the same way.
+    let reparsed = |value: Value| serde_json::from_str::<Value>(&value.to_string()).unwrap();
     assert_eq!(
         schema_of::<f32>().await,
-        json!({"type": "number", "format": "float"})
+        reparsed(json!({
+            "type": "number", "format": "float",
+            "minimum": f64::from(f32::MIN), "maximum": f64::from(f32::MAX),
+        }))
     );
     assert_eq!(
         schema_of::<f64>().await,
-        json!({"type": "number", "format": "double"})
+        reparsed(json!({
+            "type": "number", "format": "double", "minimum": f64::MIN, "maximum": f64::MAX,
+        }))
     );
     assert_eq!(schema_of::<String>().await, json!({"type": "string"}));
 }
@@ -392,28 +492,65 @@ mod properties {
 
     const NAMES: [&str; 4] = ["a", "b", "c", "d"];
 
-    /// Texts that some of the parameter types accept and others refuse.
+    /// Raw segments: texts some parameter types accept and others refuse,
+    /// valid escapes, and escapes that do not decode to UTF-8.
     fn segment() -> impl Strategy<Value = String> {
         prop_oneof![
             "[0-9]{1,3}",
             "-[0-9]{1,2}",
             "(true|false|yes|no|maybe|on|x)",
             "[a-z0-9.]{1,4}",
+            "[a-z]{0,2}%(C3%A9|31|2E)[a-z0-9]{0,2}",
+            "[a-z0-9]{0,2}%(FF|FE|80|C3)[a-z]{0,2}",
         ]
     }
 
-    /// Whether the parameter at `index` accepts `text`: the Lean `ok`.
-    fn ok(index: usize, text: &str) -> bool {
+    /// Decodes `%XX` escapes, as the server does.
+    fn decode(raw: &str) -> Vec<u8> {
+        let bytes = raw.as_bytes();
+        let mut decoded = Vec::new();
+        let mut index = 0;
+        while index < bytes.len() {
+            if bytes[index] == b'%' && index + 2 < bytes.len() {
+                let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).unwrap_or("");
+                if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                    decoded.push(byte);
+                    index += 3;
+                    continue;
+                }
+            }
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+        decoded
+    }
+
+    /// What the server reports as `input` for a raw segment: the decoded
+    /// text, or the raw segment when it is not UTF-8. `None` is not UTF-8.
+    fn decoded(raw: &str) -> Option<String> {
+        String::from_utf8(decode(raw)).ok()
+    }
+
+    fn input_of(raw: &str) -> String {
+        decoded(raw).unwrap_or_else(|| raw.to_owned())
+    }
+
+    /// Whether the parameter at `index` accepts the raw segment: the Lean
+    /// `ok`. Text that is not UTF-8 is never accepted.
+    fn ok(index: usize, raw: &str) -> bool {
+        let Some(text) = decoded(raw) else {
+            return false;
+        };
         match index {
-            0 => u8::from_param(text).is_ok(),
-            1 => bool::from_param(text).is_ok(),
-            2 => i16::from_param(text).is_ok(),
-            _ => f32::from_param(text).is_ok(),
+            0 => u8::from_param(&text).is_ok(),
+            1 => bool::from_param(&text).is_ok(),
+            2 => i16::from_param(&text).is_ok(),
+            _ => f32::from_param(&text).is_ok(),
         }
     }
 
     /// Sends `/{a}/{b}/{c}/{d}` read as `(u8, bool, i16, f32)` and returns
-    /// the `(name, input)` pairs the 422 body reports, with their `loc`s.
+    /// the status and the `(name, input, loc)` of every reported error.
     fn reported(segments: &[String]) -> (StatusCode, Vec<(String, String, Loc)>) {
         let app = RastApi::new().get(
             "/{a}/{b}/{c}/{d}",
@@ -437,7 +574,7 @@ mod properties {
         }
         let body: Value = serde_json::from_slice(&body).unwrap();
         let details = body["detail"].as_array().unwrap();
-        let pairs = details
+        let errors = details
             .iter()
             .map(|detail| {
                 let loc = detail["loc"].as_array().unwrap();
@@ -448,15 +585,27 @@ mod properties {
                 (name.clone(), input, Loc::new().key("path").key(&name))
             })
             .collect();
-        (status, pairs)
+        (status, errors)
     }
 
+    /// The request's `(name, input)` pairs, inputs as the server reports
+    /// them.
     fn request_pairs(segments: &[String]) -> Vec<(String, String)> {
         NAMES
             .iter()
             .zip(segments)
-            .map(|(name, text)| ((*name).to_owned(), text.clone()))
+            .map(|(name, raw)| ((*name).to_owned(), input_of(raw)))
             .collect()
+    }
+
+    /// The object the parameters form: `{name: input, ...}`.
+    fn params_object(segments: &[String]) -> Value {
+        Value::Object(
+            request_pairs(segments)
+                .into_iter()
+                .map(|(name, input)| (name, Value::String(input)))
+                .collect::<Map<String, Value>>(),
+        )
     }
 
     fn segments() -> impl Strategy<Value = Vec<String>> {
@@ -476,7 +625,7 @@ mod properties {
             for (name, input, _) in reported {
                 let index = pairs.iter().position(|pair| *pair == (name.clone(), input.clone()));
                 prop_assert!(index.is_some(), "{} {} not in {:?}", name, input, pairs);
-                prop_assert!(!ok(index.unwrap(), &input));
+                prop_assert!(!ok(index.unwrap(), &segments[index.unwrap()]));
             }
         }
 
@@ -485,12 +634,11 @@ mod properties {
         /// succeeds.
         #[test]
         fn collect_complete(segments in segments()) {
-            let pairs = request_pairs(&segments);
-            let expected: Vec<(String, String)> = pairs
-                .iter()
+            let expected: Vec<(String, String)> = request_pairs(&segments)
+                .into_iter()
                 .enumerate()
-                .filter(|(index, (_, input))| !ok(*index, input))
-                .map(|(_, pair)| pair.clone())
+                .filter(|(index, _)| !ok(*index, &segments[*index]))
+                .map(|(_, pair)| pair)
                 .collect();
             let (status, reported) = reported(&segments);
             let reported: Vec<(String, String)> = reported
@@ -506,19 +654,27 @@ mod properties {
             prop_assert_eq!(reported, expected);
         }
 
-        /// Mirrors the Lean theorems `collect_loc_resolves` and
-        /// `collect_path_loc_resolves`: the `loc` of every reported error
-        /// resolves, in the request's input `{"path": {name: input}}`, to
-        /// exactly the reported input.
+        /// Mirrors the Lean theorem `collect_loc_resolves`: the name of every
+        /// reported error, as a location, resolves in the object the
+        /// parameters form to exactly the reported input.
         #[test]
         fn collect_loc_resolves(segments in segments()) {
-            let params: Map<String, Value> = request_pairs(&segments)
-                .into_iter()
-                .map(|(name, input)| (name, Value::String(input)))
-                .collect();
-            let mut object = Map::new();
-            object.insert("path".to_owned(), Value::Object(params));
-            let input_value = Value::Object(object);
+            let object = params_object(&segments);
+            let (_, reported) = reported(&segments);
+
+            for (name, input, _) in reported {
+                prop_assert_eq!(Loc::new().key(&name).resolve(&object), Some(&Value::String(input)));
+            }
+        }
+
+        /// Mirrors the Lean theorem `collect_path_loc_resolves`: the reported
+        /// `loc`, `["path", name]`, resolves in the request's input
+        /// `{"path": {name: input, ...}}` to exactly the reported input.
+        #[test]
+        fn collect_path_loc_resolves(segments in segments()) {
+            let mut input_value = Map::new();
+            input_value.insert("path".to_owned(), params_object(&segments));
+            let input_value = Value::Object(input_value);
             let (_, reported) = reported(&segments);
 
             for (_, input, loc) in reported {

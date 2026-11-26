@@ -19,8 +19,8 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, Uri};
 use http_body_util::BodyExt;
 use rastapi::{
-    JsonSchema, Method, Operation, OperationError, OperationInput, Parameter, ParameterLocation,
-    RastApi, RequestBody, RouteError, RouteInfo, Schema,
+    Endpoint, JsonSchema, Method, Operation, OperationError, OperationInput, Parameter,
+    ParameterLocation, PathTemplate, RastApi, RequestBody, RouteError, RouteInfo, Schema,
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -513,4 +513,105 @@ fn the_same_name_in_two_locations_is_not_a_duplicate() {
         .into_router();
 
     assert!(router.is_ok());
+}
+
+/// A parameter with an empty name.
+struct EmptyName;
+
+impl Description for EmptyName {
+    fn describe(_route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
+        operation.add_parameter(Parameter::new(
+            ParameterLocation::Query,
+            "",
+            false,
+            JsonSchema::String,
+        ))
+    }
+}
+
+/// A request body with an empty content type.
+struct EmptyContentType;
+
+impl Description for EmptyContentType {
+    fn describe(_route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
+        operation.set_request_body(RequestBody::new("", true, JsonSchema::String))
+    }
+}
+
+#[test]
+fn empty_parameter_names_and_content_types_are_rejected() {
+    let errors = build_errors(
+        RastApi::new()
+            .get("/a", |_: Declare<EmptyName>| async { "name" })
+            .post("/b", |_: Declare<EmptyContentType>| async { "body" }),
+    );
+
+    assert_eq!(
+        errors,
+        [
+            RouteError::InvalidHandler {
+                method: Method::Get,
+                path: "/a".to_owned(),
+                error: OperationError::EmptyParameterName,
+            },
+            RouteError::InvalidHandler {
+                method: Method::Post,
+                path: "/b".to_owned(),
+                error: OperationError::EmptyContentType,
+            },
+        ]
+    );
+    assert_eq!(
+        errors.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        [
+            "GET `/a`: the handler declares a parameter with an empty name",
+            "POST `/b`: the handler declares a request body with an empty content type",
+        ]
+    );
+}
+
+#[test]
+fn an_extractor_can_be_described_without_an_app() {
+    let template = PathTemplate::parse("/users/{user_id}/items/{item_id}").unwrap();
+    let route = RouteInfo::new(Method::Get, &template);
+    let mut operation = Operation::default();
+
+    <Declare<IntegerPath> as OperationInput>::describe(&route, &mut operation).unwrap();
+    ApiKey::describe(&route, &mut operation).unwrap();
+
+    assert_eq!(route.method(), Method::Get);
+    assert_eq!(route.template(), &template);
+    assert_eq!(
+        operation.to_value(),
+        json!({
+            "parameters": [
+                {"name": "user_id", "in": "path", "required": true,
+                 "schema": {"type": "integer", "minimum": 0, "maximum": 4_294_967_295_u32}},
+                {"name": "item_id", "in": "path", "required": true,
+                 "schema": {"type": "integer", "minimum": 0, "maximum": 4_294_967_295_u32}},
+                {"name": "x-api-key", "in": "header", "required": true,
+                 "schema": {"type": "string"}},
+            ],
+            "responses": {"200": {"description": "Successful Response"}},
+        })
+    );
+}
+
+#[test]
+fn a_handler_can_be_described_without_an_app() {
+    fn describe<H: Endpoint<T>, T>(_handler: &H, route: &RouteInfo<'_>) -> Operation {
+        let mut operation = Operation::default();
+        H::describe(route, &mut operation).unwrap();
+        operation
+    }
+    let template = PathTemplate::parse("/notes").unwrap();
+    let route = RouteInfo::new(Method::Post, &template);
+
+    let operation = describe(&|_: ApiKey, _: Text| async { "ok" }, &route);
+
+    assert_eq!(
+        operation.to_value()["requestBody"],
+        json!({"content": {"text/plain": {"schema": {"type": "string"}}}, "required": true})
+    );
+    assert_eq!(operation.to_value()["parameters"][0]["name"], "x-api-key");
 }

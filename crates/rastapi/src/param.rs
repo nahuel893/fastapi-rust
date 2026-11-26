@@ -145,8 +145,11 @@ impl std::error::Error for ParamError {}
 ///   spaces, no `_`, no `1.0`); a value outside the type's range is a
 ///   `greater_than_equal` or `less_than_equal` error whose bound is the
 ///   `minimum` or `maximum` the type's [`Schema`] publishes;
-/// - floats: what Rust's `str::parse` accepts, if the result is finite in the
-///   target type;
+/// - floats: what Rust's `str::parse` accepts, except `nan`, `inf` and
+///   `infinity` (`finite_number`); a number outside the finite range the
+///   type's [`Schema`] publishes is a `greater_than_equal` or
+///   `less_than_equal` error, compared as `f64`; an `f32` is parsed directly,
+///   rounded once;
 /// - `bool`: `true`, `false`, `1`, `0`, `on`, `off`, `yes`, `no`, `t`, `f`,
 ///   `y`, `n`, in any case;
 /// - `String`: any text.
@@ -344,24 +347,87 @@ macro_rules! from_param_integer {
 
 from_param_integer!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
 
-/// Parses float text with Rust's grammar and rejects non-finite results.
-fn parse_float<T: std::str::FromStr>(
-    text: &str,
-    is_finite: fn(&T) -> bool,
-) -> Result<T, ParamError> {
-    let value: T = text.parse().map_err(|_| {
+/// The finite range a float type publishes in its schema.
+fn published_float_range<T: Schema>() -> (Option<f64>, Option<f64>) {
+    match T::schema() {
+        JsonSchema::Number {
+            minimum, maximum, ..
+        } => (minimum, maximum),
+        _ => (None, None),
+    }
+}
+
+/// True for the spellings of `NaN` and the infinities that Rust's float
+/// parser accepts: `nan`, `inf` and `infinity`, any case, optionally signed.
+fn is_non_finite_literal(text: &str) -> bool {
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    ["nan", "inf", "infinity"]
+        .iter()
+        .any(|word| word.eq_ignore_ascii_case(unsigned))
+}
+
+/// A float bound as JSON, the same text the schema publishes.
+fn float_bound(value: f64) -> Value {
+    Number::from_f64(value).map_or(Value::Null, Value::Number)
+}
+
+/// Checks float text against Rust's grammar and the inclusive bounds the
+/// type publishes. The comparison is done on the text read as `f64`, so a
+/// number too large even for `f64` (`1e400`) is still out of range, not
+/// infinite.
+fn check_float(text: &str, minimum: Option<f64>, maximum: Option<f64>) -> Result<(), ParamError> {
+    let wide: f64 = text.parse().map_err(|_| {
         ParamError::new(
             "float_parsing",
             "Input should be a valid number, unable to parse string as a number",
         )
     })?;
-    if is_finite(&value) {
-        Ok(value)
-    } else {
-        Err(ParamError::new(
+    if is_non_finite_literal(text) {
+        return Err(ParamError::new(
             "finite_number",
             "Input should be a finite number",
-        ))
+        ));
+    }
+    if let Some(min) = minimum.filter(|&min| wide < min) {
+        let min = float_bound(min);
+        return Err(ParamError::new(
+            "greater_than_equal",
+            format!("Input should be greater than or equal to {min}"),
+        )
+        .with_context("ge", min));
+    }
+    if let Some(max) = maximum.filter(|&max| wide > max) {
+        let max = float_bound(max);
+        return Err(ParamError::new(
+            "less_than_equal",
+            format!("Input should be less than or equal to {max}"),
+        )
+        .with_context("le", max));
+    }
+    Ok(())
+}
+
+/// Parses float text as `T` once it passed `check_float`.
+///
+/// `T` is parsed directly from the text, so an `f32` is rounded once, not
+/// through `f64`. Text within the published bounds always gives a finite
+/// value; the `finite_number` error is only a guard.
+fn parse_float<T: std::str::FromStr + Schema>(
+    text: &str,
+    is_finite: fn(&T) -> bool,
+) -> Result<T, ParamError> {
+    let (minimum, maximum) = published_float_range::<T>();
+    check_float(text, minimum, maximum)?;
+    match text.parse::<T>() {
+        Ok(value) if is_finite(&value) => Ok(value),
+        Ok(_) => Err(ParamError::new(
+            "finite_number",
+            "Input should be a finite number",
+        )),
+        Err(_) => Err(ParamError::new(
+            "float_parsing",
+            "Input should be a valid number, unable to parse string as a number",
+        )),
     }
 }
 
@@ -371,8 +437,9 @@ impl FromParam for f64 {
     }
 }
 
-// Parsed as `f32` directly, so the value is rounded once; text that is finite
-// as `f64` but overflows `f32` (`1e39`) is not finite here.
+// Parsed as `f32` directly, so the value is rounded once. Text above the
+// published maximum (`1e39`, or `3.4028235e38`, which would round to
+// `f32::MAX`) is a range error.
 impl FromParam for f32 {
     fn from_param(text: &str) -> Result<Self, ParamError> {
         parse_float(text, |value: &f32| value.is_finite())

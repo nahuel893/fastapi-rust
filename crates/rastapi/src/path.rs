@@ -15,7 +15,7 @@
 use std::fmt;
 
 use axum::extract::rejection::RawPathParamsRejection;
-use axum::extract::{FromRequestParts, RawPathParams};
+use axum::extract::{FromRequestParts, MatchedPath, OriginalUri, RawPathParams};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
@@ -35,7 +35,18 @@ use crate::validation::{ErrorDetail, Loc, ValidationError};
 /// its type's schema, and the route is rejected with
 /// [`OperationError::PathParameterCount`] if `T` does not hold one value per
 /// template parameter. At request time, every parameter that does not
-/// convert is reported in one `422` answer ([`PathRejection::Invalid`]).
+/// convert is reported in one `422` answer ([`PathRejection::Invalid`]),
+/// including parameters that are not valid UTF-8 once decoded
+/// (`string_unicode`, with the raw segment as `input`).
+///
+/// # Nesting
+///
+/// Mounting the router of an app under a prefix that has parameters of its
+/// own, as `axum::Router::nest("/tenants/{tenant}", router)`, is not
+/// supported: `axum` hands the prefix's parameters to the inner routes too,
+/// so `Path<T>` sees more values than its template declares and answers
+/// `500` ([`PathRejection::WrongCount`]). `axum`'s own `Path` has the same
+/// limit. A prefix without parameters (`nest("/api", router)`) works.
 ///
 /// # Examples
 ///
@@ -56,6 +67,30 @@ use crate::validation::{ErrorDetail, Loc, ValidationError};
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Path<T>(pub T);
+
+/// The value of one path parameter, as [`Path`] receives it.
+///
+/// # Examples
+///
+/// ```
+/// use rastapi::PathSegment;
+///
+/// assert_eq!(PathSegment::from("café"), PathSegment::Text("café"));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathSegment<'a> {
+    /// The percent-decoded text.
+    Text(&'a str),
+    /// A segment that is not valid UTF-8 once percent-decoded, as it appears
+    /// in the URL (still percent-encoded, as `a%FFb`).
+    NotUnicode(&'a str),
+}
+
+impl<'a> From<&'a str> for PathSegment<'a> {
+    fn from(text: &'a str) -> Self {
+        Self::Text(text)
+    }
+}
 
 /// Values that [`Path`] can read: one [`FromParam`] value, or a tuple of 1
 /// to 16 of them.
@@ -83,12 +118,15 @@ pub trait PathParams: Sized {
     fn schemas() -> Vec<JsonSchema>;
 
     /// Converts the `(name, value)` pairs of the matched route, in template
-    /// order and already percent-decoded.
+    /// order. A value is a `&str` (percent-decoded text) or a
+    /// [`PathSegment`].
     ///
     /// # Errors
     ///
     /// - [`PathRejection::Invalid`] with one detail per value that does not
-    ///   convert, in order, located at `["path", name]`.
+    ///   convert, in order, located at `["path", name]`. A
+    ///   [`PathSegment::NotUnicode`] value is a `string_unicode` error whose
+    ///   `input` is the raw segment.
     /// - [`PathRejection::WrongCount`] when the number of pairs is not the
     ///   number of values `Self` holds. `RastApi` rules this out when the
     ///   route is registered.
@@ -103,8 +141,8 @@ pub trait PathParams: Sized {
     /// let PathRejection::Invalid(error) = error else { unreachable!() };
     /// assert_eq!(error.details().len(), 2);
     /// ```
-    fn from_params<'a>(
-        params: impl IntoIterator<Item = (&'a str, &'a str)>,
+    fn from_params<'a, V: Into<PathSegment<'a>>>(
+        params: impl IntoIterator<Item = (&'a str, V)>,
     ) -> Result<Self, PathRejection>;
 }
 
@@ -174,20 +212,36 @@ fn path_loc(name: &str) -> Loc {
 /// Reads the next pair as a `T`, counting it in `found`. A pair that does
 /// not convert adds its error to `errors` and gives `None`, so the next
 /// positions are still read and every bad parameter is reported.
-fn next_param<'a, T: FromParam>(
-    params: &mut impl Iterator<Item = (&'a str, &'a str)>,
+fn next_param<'a, T: FromParam, V: Into<PathSegment<'a>>>(
+    params: &mut impl Iterator<Item = (&'a str, V)>,
     found: &mut usize,
     errors: &mut Vec<ErrorDetail>,
 ) -> Option<T> {
-    let (name, text) = params.next()?;
+    let (name, value) = params.next()?;
     *found += 1;
-    match T::from_param(text) {
-        Ok(value) => Some(value),
-        Err(error) => {
-            errors.push(ErrorDetail::from_param(path_loc(name), text, &error));
+    match value.into() {
+        PathSegment::Text(text) => match T::from_param(text) {
+            Ok(value) => Some(value),
+            Err(error) => {
+                errors.push(ErrorDetail::from_param(path_loc(name), text, &error));
+                None
+            }
+        },
+        PathSegment::NotUnicode(raw) => {
+            errors.push(not_unicode(path_loc(name), raw));
             None
         }
     }
+}
+
+/// The error for a value that is not valid UTF-8 once percent-decoded.
+fn not_unicode(loc: Loc, raw: &str) -> ErrorDetail {
+    ErrorDetail::new(
+        "string_unicode",
+        loc,
+        "Input should be a valid string, unable to parse raw data as a unicode string",
+        raw,
+    )
 }
 
 /// The rejection once every position was read: a count mismatch first,
@@ -213,8 +267,8 @@ impl<T: FromParam> PathParams for T {
         vec![T::schema()]
     }
 
-    fn from_params<'a>(
-        params: impl IntoIterator<Item = (&'a str, &'a str)>,
+    fn from_params<'a, V: Into<PathSegment<'a>>>(
+        params: impl IntoIterator<Item = (&'a str, V)>,
     ) -> Result<Self, PathRejection> {
         <(T,)>::from_params(params).map(|(value,)| value)
     }
@@ -229,13 +283,13 @@ macro_rules! impl_path_params {
             }
 
             #[allow(non_snake_case)]
-            fn from_params<'a>(
-                params: impl IntoIterator<Item = (&'a str, &'a str)>,
+            fn from_params<'a, V: Into<PathSegment<'a>>>(
+                params: impl IntoIterator<Item = (&'a str, V)>,
             ) -> Result<Self, PathRejection> {
                 let mut params = params.into_iter();
                 let mut found = 0;
                 let mut errors = Vec::new();
-                $(let $ty = next_param::<$ty>(&mut params, &mut found, &mut errors);)+
+                $(let $ty = next_param::<$ty, V>(&mut params, &mut found, &mut errors);)+
                 let remaining = params.count();
                 match ($($ty,)+) {
                     ($(Some($ty),)+) if remaining == 0 => Ok(($($ty,)+)),
@@ -277,45 +331,86 @@ impl<S: Send + Sync, T: PathParams> FromRequestParts<S> for Path<T> {
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         match RawPathParams::from_request_parts(parts, state).await {
             Ok(params) => T::from_params(&params).map(Path),
-            Err(RawPathParamsRejection::InvalidUtf8InPathParam(error)) => {
-                Err(PathRejection::Invalid(ValidationError::new(not_unicode(
-                    &error.to_string(),
-                    parts.uri.path(),
-                ))))
+            Err(RawPathParamsRejection::InvalidUtf8InPathParam(_)) => {
+                from_raw_segments::<T>(parts).map(Path)
             }
             // No parameters at all: the handler is not behind a router.
-            Err(_) => T::from_params([]).map(Path),
+            Err(_) => T::from_params::<&str>([]).map(Path),
         }
     }
 }
 
-/// The error for a parameter that is not valid UTF-8 once percent-decoded.
+/// Reads the parameters again when `axum` refused one as not UTF-8.
 ///
-/// `axum` keeps the parameter's name private and only shows it in its
-/// message, ``Invalid UTF-8 in `name` ``, so the name is read from there;
-/// if the message ever changes, the location falls back to `["path"]`. The
-/// input is the first raw path segment that does not decode to UTF-8: only
-/// parameter segments can (a template literal never holds `%`), and `axum`
-/// reports the first such parameter.
-fn not_unicode(message: &str, raw_path: &str) -> ErrorDetail {
-    let loc = message
-        .strip_prefix("Invalid UTF-8 in `")
-        .and_then(|rest| rest.strip_suffix('`'))
-        .map_or_else(|| Loc::new().key("path"), path_loc);
-    let input = raw_path
-        .split('/')
-        .find(|segment| std::str::from_utf8(&percent_decode(segment)).is_err())
-        .unwrap_or_default();
-    ErrorDetail::new(
-        "string_unicode",
-        loc,
-        "Input should be a valid string, unable to parse raw data as a unicode string",
-        input,
-    )
+/// `axum` stops at the first such parameter and keeps its name private, so
+/// the `(name, raw segment)` pairs are rebuilt from the matched route pattern
+/// and the request's path: RastApi templates only have whole-segment
+/// parameters, so the segments line up. Every value is then decoded here,
+/// and `PathParams` reports all the bad ones, in template order. When the
+/// pattern is not available, or does not line up, the answer is one
+/// `string_unicode` error at `["path"]` with an empty input: less precise,
+/// never wrong.
+fn from_raw_segments<T: PathParams>(parts: &Parts) -> Result<T, PathRejection> {
+    let raw_path = parts
+        .extensions
+        .get::<OriginalUri>()
+        .map_or_else(|| parts.uri.path(), |original| original.0.path());
+    let pairs = parts
+        .extensions
+        .get::<MatchedPath>()
+        .and_then(|matched| raw_segments(matched.as_str(), raw_path));
+    let Some(pairs) = pairs else {
+        return Err(PathRejection::Invalid(ValidationError::new(not_unicode(
+            Loc::new().key("path"),
+            "",
+        ))));
+    };
+    let decoded: Vec<(&str, Result<String, &str>)> = pairs
+        .into_iter()
+        .map(|(name, raw)| {
+            (
+                name,
+                String::from_utf8(percent_decode(raw)).map_err(|_| raw),
+            )
+        })
+        .collect();
+    T::from_params(decoded.iter().map(|(name, value)| {
+        let segment = match value {
+            Ok(text) => PathSegment::Text(text.as_str()),
+            Err(raw) => PathSegment::NotUnicode(raw),
+        };
+        (*name, segment)
+    }))
+}
+
+/// Pairs each `{name}` segment of a route pattern with the raw segment of
+/// `path` at the same position. `None` when the two do not have the same
+/// number of segments, or the pattern has a catch-all (`{*rest}`).
+fn raw_segments<'p, 'r>(pattern: &'p str, path: &'r str) -> Option<Vec<(&'p str, &'r str)>> {
+    let mut pattern_segments = pattern.split('/');
+    let mut path_segments = path.split('/');
+    let mut pairs = Vec::new();
+    loop {
+        match (pattern_segments.next(), path_segments.next()) {
+            (None, None) => return Some(pairs),
+            (Some(pattern), Some(raw)) => {
+                if let Some(name) = pattern
+                    .strip_prefix('{')
+                    .and_then(|rest| rest.strip_suffix('}'))
+                {
+                    if name.starts_with('*') {
+                        return None;
+                    }
+                    pairs.push((name, raw));
+                }
+            }
+            _ => return None,
+        }
+    }
 }
 
 /// Decodes `%XX` escapes; anything else, including a malformed escape, is
-/// kept as it is.
+/// kept as it is, as `axum` does.
 fn percent_decode(text: &str) -> Vec<u8> {
     let bytes = text.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());

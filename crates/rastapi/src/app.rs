@@ -29,8 +29,11 @@ type Describe = fn(&RouteInfo<'_>, &mut Operation) -> Result<(), OperationError>
 /// # Invalid routes
 ///
 /// The route methods never panic and never fail. A route whose path is
-/// invalid, or that clashes with a route registered before it, is left out and
-/// its [`RouteError`] is recorded. [`into_router`](RastApi::into_router) and
+/// invalid, that clashes with a route registered before it, or whose
+/// handler's arguments do not describe a consistent operation
+/// ([`RouteError::InvalidHandler`], such as two `Path` arguments, or a
+/// `Path<T>` with another number of values than the path has parameters), is
+/// left out and its [`RouteError`] is recorded. [`into_router`](RastApi::into_router) and
 /// [`serve`](RastApi::serve) then report every recorded error at once, so one
 /// run shows all the mistakes. See [`PathTemplate`] for the path grammar.
 ///
@@ -228,6 +231,12 @@ impl RastApi {
     ///
     /// Use it to send requests to the app in tests without opening a socket,
     /// or to mount the app inside a larger `axum` application.
+    ///
+    /// Mount it at the root or under a prefix without parameters
+    /// (`nest("/api", router)`). Under a prefix that has parameters of its
+    /// own (`nest("/tenants/{tenant}", router)`), `axum` hands them to the
+    /// inner routes too, and every route that reads [`Path`](crate::Path)
+    /// answers `500`; see [Nesting](crate::Path#nesting).
     ///
     /// # Errors
     ///

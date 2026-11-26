@@ -101,13 +101,35 @@ fn isize_is_an_integer_with_the_range_of_this_platform() {
 }
 
 #[test]
-fn f32_is_a_number_with_float_format() {
-    assert_eq!(render::<f32>(), r#"{"type":"number","format":"float"}"#);
+fn f32_is_a_number_with_float_format_and_its_finite_range() {
+    assert_eq!(
+        f32::schema(),
+        JsonSchema::Number {
+            format: Some("float"),
+            minimum: Some(f64::from(f32::MIN)),
+            maximum: Some(f64::from(f32::MAX)),
+        }
+    );
+    assert_eq!(
+        render::<f32>(),
+        r#"{"type":"number","format":"float","minimum":-3.4028234663852886e+38,"maximum":3.4028234663852886e+38}"#
+    );
 }
 
 #[test]
-fn f64_is_a_number_with_double_format() {
-    assert_eq!(render::<f64>(), r#"{"type":"number","format":"double"}"#);
+fn f64_is_a_number_with_double_format_and_its_finite_range() {
+    assert_eq!(
+        f64::schema(),
+        JsonSchema::Number {
+            format: Some("double"),
+            minimum: Some(f64::MIN),
+            maximum: Some(f64::MAX),
+        }
+    );
+    assert_eq!(
+        render::<f64>(),
+        r#"{"type":"number","format":"double","minimum":-1.7976931348623157e+308,"maximum":1.7976931348623157e+308}"#
+    );
 }
 
 #[test]
@@ -217,10 +239,34 @@ fn integer_renders_format_before_bounds() {
 }
 
 #[test]
-fn number_without_format_is_a_plain_number() {
-    let schema = JsonSchema::Number { format: None };
+fn number_without_format_or_bounds_is_a_plain_number() {
+    let schema = JsonSchema::Number {
+        format: None,
+        minimum: None,
+        maximum: None,
+    };
 
     assert_eq!(schema.to_value().to_string(), r#"{"type":"number"}"#);
+}
+
+#[test]
+fn number_bounds_are_rendered_and_non_finite_ones_omitted() {
+    let bounded = JsonSchema::Number {
+        format: None,
+        minimum: Some(-0.5),
+        maximum: Some(2.0),
+    };
+    let not_finite = JsonSchema::Number {
+        format: None,
+        minimum: Some(f64::NEG_INFINITY),
+        maximum: Some(f64::NAN),
+    };
+
+    assert_eq!(
+        bounded.to_value().to_string(),
+        r#"{"type":"number","minimum":-0.5,"maximum":2.0}"#
+    );
+    assert_eq!(not_finite.to_value().to_string(), r#"{"type":"number"}"#);
 }
 
 #[test]

@@ -70,22 +70,36 @@ pub enum JsonSchema {
         /// The largest accepted value, inclusive.
         maximum: Option<i128>,
     },
-    /// A number that may have a fractional part.
+    /// A number that may have a fractional part, optionally with an OpenAPI
+    /// format and inclusive bounds.
     ///
     /// Only finite numbers have a JSON representation: `serde_json` writes
     /// `NaN` and the infinities of `f32` and `f64` as `null`, which this
-    /// schema does not accept.
+    /// schema does not accept. As for integers, `format` is only an
+    /// annotation, so `f32` and `f64` publish their finite range as bounds:
+    /// `1e39` is a JSON number, but not an `f32`.
+    ///
+    /// [`to_value`](JsonSchema::to_value) omits a bound that is not finite,
+    /// since JSON cannot write it.
     ///
     /// # Examples
     ///
     /// ```
     /// use rastapi::{JsonSchema, Schema};
     ///
-    /// assert_eq!(f64::schema(), JsonSchema::Number { format: Some("double") });
+    /// assert_eq!(f64::schema(), JsonSchema::Number {
+    ///     format: Some("double"),
+    ///     minimum: Some(f64::MIN),
+    ///     maximum: Some(f64::MAX),
+    /// });
     /// ```
     Number {
         /// The OpenAPI format, such as `"float"` or `"double"`.
         format: Option<&'static str>,
+        /// The smallest accepted value, inclusive.
+        minimum: Option<f64>,
+        /// The largest accepted value, inclusive.
+        maximum: Option<f64>,
     },
     /// Text; the schema of `String`.
     ///
@@ -199,11 +213,21 @@ impl JsonSchema {
                 }
                 Value::Object(object)
             }
-            JsonSchema::Number { format } => {
+            JsonSchema::Number {
+                format,
+                minimum,
+                maximum,
+            } => {
                 let mut object = Map::new();
                 object.insert("type".to_owned(), Value::from("number"));
                 if let Some(format) = format {
                     object.insert("format".to_owned(), Value::from(*format));
+                }
+                if let Some(minimum) = minimum.and_then(finite_number) {
+                    object.insert("minimum".to_owned(), minimum);
+                }
+                if let Some(maximum) = maximum.and_then(finite_number) {
+                    object.insert("maximum".to_owned(), maximum);
                 }
                 Value::Object(object)
             }
@@ -228,6 +252,12 @@ impl JsonSchema {
 /// `u64::MAX`).
 fn exact_integer(bound: i128) -> Option<Value> {
     Number::from_i128(bound).map(Value::Number)
+}
+
+/// Writes a float bound as a JSON number, or returns `None` when it is not
+/// finite (JSON has no `NaN` or infinity).
+fn finite_number(bound: f64) -> Option<Value> {
+    Number::from_f64(bound).map(Value::Number)
 }
 
 /// A type that can describe itself as JSON Schema.
@@ -379,10 +409,13 @@ impl Schema for usize {
 
 // Non-finite values (`NaN`, the infinities) are written as `null` by
 // `serde_json`, which this schema does not accept; see `JsonSchema::Number`.
+// The bounds are the finite range, widened to `f64` exactly.
 impl Schema for f32 {
     fn schema() -> JsonSchema {
         JsonSchema::Number {
             format: Some("float"),
+            minimum: Some(f64::from(f32::MIN)),
+            maximum: Some(f64::from(f32::MAX)),
         }
     }
 }
@@ -392,6 +425,8 @@ impl Schema for f64 {
     fn schema() -> JsonSchema {
         JsonSchema::Number {
             format: Some("double"),
+            minimum: Some(f64::MIN),
+            maximum: Some(f64::MAX),
         }
     }
 }

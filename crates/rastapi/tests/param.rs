@@ -222,14 +222,44 @@ fn floats_reject_text_that_is_not_a_number() {
 
 #[test]
 fn floats_reject_values_that_are_not_finite() {
-    for text in ["nan", "NaN", "inf", "-inf", "infinity", "1e309"] {
-        let error = f64::from_param(text).unwrap_err();
-        assert_eq!(parts(&error), ("finite_number", FINITE, None), "{text:?}");
+    for text in [
+        "nan",
+        "NaN",
+        "-NaN",
+        "inf",
+        "-inf",
+        "+inf",
+        "INF",
+        "infinity",
+        "-Infinity",
+    ] {
+        for error in [
+            f64::from_param(text).unwrap_err(),
+            f32::from_param(text).unwrap_err(),
+        ] {
+            assert_eq!(parts(&error), ("finite_number", FINITE, None), "{text:?}");
+        }
     }
-    for text in ["nan", "inf", "1e39", "-1e39"] {
-        let error = f32::from_param(text).unwrap_err();
-        assert_eq!(parts(&error), ("finite_number", FINITE, None), "{text:?}");
-    }
+}
+
+#[test]
+fn floats_outside_the_published_range_are_range_errors() {
+    let f32_max = f64::from(f32::MAX);
+    below::<f32>("-1e39", json!(-f32_max));
+    above::<f32>("1e39", json!(f32_max));
+    // Rounds to `f32::MAX`, but is above the published maximum.
+    above::<f32>("3.4028235e38", json!(f32_max));
+    below::<f64>("-1e309", json!(-f64::MAX));
+    above::<f64>("1e400", json!(f64::MAX));
+}
+
+#[test]
+fn floats_at_the_published_bounds_are_accepted() {
+    let f32_max = f64::from(f32::MAX);
+    assert_eq!(f32::from_param(&f32_max.to_string()), Ok(f32::MAX));
+    assert_eq!(f32::from_param(&(-f32_max).to_string()), Ok(f32::MIN));
+    assert_eq!(f64::from_param(&f64::MAX.to_string()), Ok(f64::MAX));
+    assert_eq!(f64::from_param(&f64::MIN.to_string()), Ok(f64::MIN));
 }
 
 // Booleans.
@@ -282,4 +312,53 @@ fn a_param_error_can_be_built_for_your_own_types() {
     assert_eq!(error.message(), "String should match pattern");
     assert_eq!(error.context(), Some(&context));
     assert_eq!(error.to_string(), "String should match pattern");
+}
+
+// Property tests: the float parsers agree with the bounds their schema
+// publishes.
+
+mod properties {
+    use proptest::prelude::*;
+    use rastapi::{FromParam, JsonSchema, Schema};
+
+    /// Decimal text, with exponents wide enough to pass both float ranges,
+    /// and text right at the edge of `f32`'s range.
+    fn decimal() -> impl Strategy<Value = String> {
+        prop_oneof![
+            "[+-]?[0-9]{1,3}(\\.[0-9]{1,3})?(e[+-]?[0-9]{1,3})?",
+            "[+-]?3\\.40282[0-9]{0,12}e38",
+            "[+-]?1\\.797693134862315[0-9]{0,4}e308",
+        ]
+    }
+
+    fn bounds<T: Schema>() -> (f64, f64) {
+        match T::schema() {
+            JsonSchema::Number {
+                minimum: Some(minimum),
+                maximum: Some(maximum),
+                ..
+            } => (minimum, maximum),
+            other => unreachable!("{other:?}"),
+        }
+    }
+
+    fn check<T: FromParam>(text: &str) -> Result<(), TestCaseError> {
+        let (minimum, maximum) = bounds::<T>();
+        let value: f64 = text.parse().unwrap();
+        let within = minimum <= value && value <= maximum;
+        prop_assert_eq!(T::from_param(text).is_ok(), within, "{}", text);
+        Ok(())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(4096))]
+
+        /// Text the parser accepts is within the published bounds, and
+        /// decimal text within the bounds is accepted (compared as `f64`).
+        #[test]
+        fn floats_agree_with_their_published_bounds(text in decimal()) {
+            check::<f32>(&text)?;
+            check::<f64>(&text)?;
+        }
+    }
 }

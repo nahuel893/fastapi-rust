@@ -98,6 +98,17 @@ async fn an_index_renders_as_a_number_and_a_key_as_a_string() {
 }
 
 #[test]
+fn an_empty_ctx_is_left_out() {
+    let detail = ErrorDetail::new("custom", path_loc("id"), "msg", "x").with_ctx(Map::new());
+
+    assert_eq!(detail.ctx(), None);
+    assert_eq!(
+        detail.to_value().to_string(),
+        r#"{"type":"custom","loc":["path","id"],"msg":"msg","input":"x"}"#
+    );
+}
+
+#[test]
 fn a_validation_error_is_never_empty() {
     assert!(ValidationError::from_details(Vec::new()).is_none());
 

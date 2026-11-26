@@ -43,7 +43,7 @@ pub trait Endpoint<T>: Handler<T, ()> {
     /// # Examples
     ///
     /// ```
-    /// use rastapi::{Endpoint, Operation, OperationError, RouteInfo};
+    /// use rastapi::{Endpoint, Method, Operation, OperationError, Path, PathTemplate, RouteInfo};
     ///
     /// fn describe_with<H: Endpoint<T>, T>(
     ///     _handler: &H,
@@ -52,6 +52,14 @@ pub trait Endpoint<T>: Handler<T, ()> {
     /// ) -> Result<(), OperationError> {
     ///     H::describe(route, operation)
     /// }
+    ///
+    /// let template = PathTemplate::parse("/items/{id}").unwrap();
+    /// let route = RouteInfo::new(Method::Get, &template);
+    /// let mut operation = Operation::default();
+    /// describe_with(&|Path(id): Path<u32>| async move { id.to_string() }, &route, &mut operation)?;
+    ///
+    /// assert_eq!(operation.to_value()["parameters"][0]["schema"]["type"], "integer");
+    /// # Ok::<(), OperationError>(())
     /// ```
     fn describe(route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError>;
 }

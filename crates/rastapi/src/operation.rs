@@ -24,18 +24,23 @@ use crate::schema::JsonSchema;
 /// # Examples
 ///
 /// ```
-/// use rastapi::{Operation, OperationError, OperationInput, RouteInfo};
+/// use rastapi::{JsonSchema, Method, Operation, OperationError, OperationInput, PathTemplate, RouteInfo};
 ///
-/// /// An argument that only documents routes with exactly one parameter.
-/// struct OneParam;
+/// /// Every path parameter is a string.
+/// struct Strings;
 ///
-/// impl OperationInput for OneParam {
-///     fn describe(route: &RouteInfo<'_>, _operation: &mut Operation) -> Result<(), OperationError> {
+/// impl OperationInput for Strings {
+///     fn describe(route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
 ///         let count = route.template().param_names().count();
-///         println!("{} {} has {count} parameters", route.method(), route.template());
-///         Ok(())
+///         operation.set_path_parameters(route, vec![JsonSchema::String; count])
 ///     }
 /// }
+///
+/// let template = PathTemplate::parse("/a/{x}/b/{y}").unwrap();
+/// let mut operation = Operation::default();
+/// Strings::describe(&RouteInfo::new(Method::Get, &template), &mut operation).unwrap();
+///
+/// assert_eq!(operation.to_value()["parameters"][1]["name"], "y");
 /// ```
 #[derive(Debug, Clone, Copy)]
 pub struct RouteInfo<'a> {
@@ -44,7 +49,24 @@ pub struct RouteInfo<'a> {
 }
 
 impl<'a> RouteInfo<'a> {
-    pub(crate) fn new(method: Method, template: &'a PathTemplate) -> Self {
+    /// Creates the route information for `method` and `template`.
+    ///
+    /// `RastApi` builds it when a route is registered; build one yourself to
+    /// test an extractor's [`OperationInput::describe`] without an app.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{Method, PathTemplate, RouteInfo};
+    ///
+    /// let template = PathTemplate::parse("/items/{id}")?;
+    /// let route = RouteInfo::new(Method::Get, &template);
+    ///
+    /// assert_eq!(route.template().to_string(), "/items/{id}");
+    /// # Ok::<(), rastapi::PathTemplateError>(())
+    /// ```
+    #[must_use]
+    pub fn new(method: Method, template: &'a PathTemplate) -> Self {
         Self { method, template }
     }
 
@@ -53,12 +75,12 @@ impl<'a> RouteInfo<'a> {
     /// # Examples
     ///
     /// ```
-    /// use rastapi::{Method, Operation, OperationError, RouteInfo};
+    /// use rastapi::{Method, PathTemplate, RouteInfo};
     ///
-    /// fn only_get(route: &RouteInfo<'_>, _: &mut Operation) -> Result<(), OperationError> {
-    ///     assert_eq!(route.method(), Method::Get);
-    ///     Ok(())
-    /// }
+    /// let template = PathTemplate::parse("/items")?;
+    ///
+    /// assert_eq!(RouteInfo::new(Method::Post, &template).method(), Method::Post);
+    /// # Ok::<(), rastapi::PathTemplateError>(())
     /// ```
     #[must_use]
     pub fn method(&self) -> Method {
@@ -70,13 +92,14 @@ impl<'a> RouteInfo<'a> {
     /// # Examples
     ///
     /// ```
-    /// use rastapi::{Operation, OperationError, RouteInfo};
+    /// use rastapi::{Method, PathTemplate, RouteInfo};
     ///
-    /// fn names(route: &RouteInfo<'_>, _: &mut Operation) -> Result<(), OperationError> {
-    ///     let names: Vec<&str> = route.template().param_names().collect();
-    ///     println!("{names:?}");
-    ///     Ok(())
-    /// }
+    /// let template = PathTemplate::parse("/users/{user_id}/items/{item_id}")?;
+    /// let route = RouteInfo::new(Method::Get, &template);
+    /// let names: Vec<&str> = route.template().param_names().collect();
+    ///
+    /// assert_eq!(names, ["user_id", "item_id"]);
+    /// # Ok::<(), rastapi::PathTemplateError>(())
     /// ```
     #[must_use]
     pub fn template(&self) -> &'a PathTemplate {
@@ -300,6 +323,12 @@ pub enum OperationError {
     /// [`ParameterLocation::Path`]; path parameters come from the template
     /// and are declared with [`Operation::set_path_parameters`].
     PathParameterNotAllowed,
+    /// [`Operation::add_parameter`] was called with a parameter whose name
+    /// is empty.
+    EmptyParameterName,
+    /// [`Operation::set_request_body`] was called with a body whose content
+    /// type is empty.
+    EmptyContentType,
 }
 
 impl fmt::Display for OperationError {
@@ -322,6 +351,12 @@ impl fmt::Display for OperationError {
             Self::PathParameterNotAllowed => f.write_str(
                 "path parameters are declared with `set_path_parameters`, not `add_parameter`",
             ),
+            Self::EmptyParameterName => {
+                f.write_str("the handler declares a parameter with an empty name")
+            }
+            Self::EmptyContentType => {
+                f.write_str("the handler declares a request body with an empty content type")
+            }
         }
     }
 }
@@ -422,6 +457,8 @@ impl Operation {
     ///
     /// - [`OperationError::PathParameterNotAllowed`] for a
     ///   [`ParameterLocation::Path`] parameter.
+    /// - [`OperationError::EmptyParameterName`] for a parameter whose name is
+    ///   empty.
     /// - [`OperationError::DuplicateParameter`] if a parameter with the same
     ///   location and name was already added (header names are compared
     ///   without regard to case).
@@ -446,6 +483,9 @@ impl Operation {
         if parameter.location == ParameterLocation::Path {
             return Err(OperationError::PathParameterNotAllowed);
         }
+        if parameter.name.is_empty() {
+            return Err(OperationError::EmptyParameterName);
+        }
         if self
             .parameters
             .iter()
@@ -464,8 +504,12 @@ impl Operation {
     ///
     /// # Errors
     ///
-    /// [`OperationError::DuplicateRequestBody`] if a body was already
-    /// declared. On error the operation is left unchanged.
+    /// - [`OperationError::EmptyContentType`] if the body's content type is
+    ///   empty.
+    /// - [`OperationError::DuplicateRequestBody`] if a body was already
+    ///   declared.
+    ///
+    /// On error the operation is left unchanged.
     ///
     /// # Examples
     ///
@@ -482,6 +526,9 @@ impl Operation {
     /// }
     /// ```
     pub fn set_request_body(&mut self, body: RequestBody) -> Result<(), OperationError> {
+        if body.content_type.is_empty() {
+            return Err(OperationError::EmptyContentType);
+        }
         if self.request_body.is_some() {
             return Err(OperationError::DuplicateRequestBody);
         }
@@ -529,9 +576,26 @@ impl Operation {
         }
     }
 
-    /// Renders the operation: `parameters` (path parameters first),
-    /// `requestBody` and `responses`, the first two only when present.
-    pub(crate) fn to_value(&self) -> Value {
+    /// Renders the operation as an OpenAPI operation object: `parameters`
+    /// (path parameters first, in template order, then the others in the
+    /// order added), `requestBody` and `responses`, the first two only when
+    /// present.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::Operation;
+    ///
+    /// let mut operation = Operation::default();
+    /// operation.may_fail_validation();
+    ///
+    /// assert_eq!(
+    ///     operation.to_value().to_string(),
+    ///     r#"{"responses":{"200":{"description":"Successful Response"},"422":{"description":"Validation Error"}}}"#,
+    /// );
+    /// ```
+    #[must_use]
+    pub fn to_value(&self) -> Value {
         let mut object = Map::new();
         let parameters: Vec<Value> = self
             .path_parameters

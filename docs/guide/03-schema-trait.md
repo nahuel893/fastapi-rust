@@ -146,8 +146,8 @@ always in the same order, so the same type always produces the same text.
 | `u64` | `{"type":"integer","minimum":0,"maximum":18446744073709551615}` |
 | `isize` | `{"type":"integer","minimum":<isize::MIN>,"maximum":<isize::MAX>}` |
 | `usize` | `{"type":"integer","minimum":0,"maximum":<usize::MAX>}` |
-| `f32` | `{"type":"number","format":"float"}` |
-| `f64` | `{"type":"number","format":"double"}` |
+| `f32` | `{"type":"number","format":"float","minimum":-3.4028234663852886e+38,"maximum":3.4028234663852886e+38}` |
+| `f64` | `{"type":"number","format":"double","minimum":-1.7976931348623157e+308,"maximum":1.7976931348623157e+308}` |
 | `String` | `{"type":"string"}` |
 | `Vec<T>` | `{"type":"array","items":<T>}` |
 | `Option<T>` | `{"anyOf":[<T>,{"type":"null"}]}` |
@@ -228,7 +228,7 @@ exactly yet. Each one is owned by a later roadmap step.
 | Case | Pydantic | RastApi today |
 |------|----------|---------------|
 | `int` / any integer type | `{"type":"integer"}` | Adds the exact range of the Rust type as bounds, and the OpenAPI format for `i32` and `i64` |
-| `float` / `f64` | `{"type":"number"}` | Adds `"format":"double"` (`"float"` for `f32`) |
+| `float` / `f64` | `{"type":"number"}` | Adds `"format":"double"` (`"float"` for `f32`) and the finite range of the Rust type as bounds |
 | `Optional[Optional[str]]` | One `anyOf` with `null` | Same |
 | `list[str]` / `Vec<String>` | `{"type":"array","items":{"type":"string"}}` | Same |
 | Custom types | Derived from the class at run time | Implement `Schema` by hand; derived from step 7 |

@@ -279,7 +279,8 @@ impl ErrorDetail {
         }
     }
 
-    /// Sets the values the message refers to.
+    /// Sets the values the message refers to. An empty map leaves `ctx`
+    /// out, as if it had never been set.
     ///
     /// # Examples
     ///
@@ -296,7 +297,7 @@ impl ErrorDetail {
     /// ```
     #[must_use]
     pub fn with_ctx(mut self, ctx: Map<String, Value>) -> Self {
-        self.ctx = Some(ctx);
+        self.ctx = (!ctx.is_empty()).then_some(ctx);
         self
     }
 

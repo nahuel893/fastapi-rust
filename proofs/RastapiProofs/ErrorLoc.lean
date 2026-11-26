@@ -21,14 +21,16 @@ thing for such lists.
 
 In `collect`, `ok name input` says whether the parameter `name` accepts the
 text `input`: in Rust, whether the `FromParam` type at that position parses
-it. Path parameter names are unique because `PathTemplate` rejects
+it. A segment that is not valid UTF-8 once decoded (`PathSegment::NotUnicode`)
+is a pair whose `ok` is false, reported with its raw segment as `input`. Path parameter names are unique because `PathTemplate` rejects
 duplicates (`DuplicateParamName`, proven in `PathTemplate.lean`).
 
 Theorems: `resolve_append`, `collect_sound`, `collect_complete`,
-`collect_loc_resolves`. `resolve_append` has a property test of the same name
-in `crates/rastapi/tests/validation.rs`; the three `collect_` theorems have
-property tests of the same names in `crates/rastapi/tests/path.rs`, which go
-through HTTP.
+`collect_loc_resolves`, `collect_path_loc_resolves`. `resolve_append` has a
+property test of the same name in `crates/rastapi/tests/validation.rs`; the
+four `collect_` theorems have property tests of the same names in
+`crates/rastapi/tests/path.rs`, which go through HTTP, with segments that are
+and are not valid UTF-8.
 -/
 
 namespace RastapiProofs.ErrorLoc

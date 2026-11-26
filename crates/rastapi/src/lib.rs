@@ -46,7 +46,7 @@ pub use operation::{
     Operation, OperationError, OperationInput, Parameter, ParameterLocation, RequestBody, RouteInfo,
 };
 pub use param::{FromParam, ParamError};
-pub use path::{Path, PathParams, PathRejection};
+pub use path::{Path, PathParams, PathRejection, PathSegment};
 pub use path_template::{PathTemplate, PathTemplateError, Segment};
 pub use registry::{Method, RegistryError, RouteRegistry};
 pub use schema::{JsonSchema, Schema};
