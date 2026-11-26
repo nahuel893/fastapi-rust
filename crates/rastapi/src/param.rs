@@ -1,0 +1,408 @@
+//! How a parameter value is read from its text, as found in a URL.
+//!
+//! Path parameters (and, from step 5, query parameters) arrive as text. A
+//! type that implements [`FromParam`] turns that text into a value or says
+//! why it cannot, with the error `type` and message FastAPI (Pydantic) uses
+//! for the same mistake. The parsers here are pure functions: text in, value
+//! or [`ParamError`] out.
+
+use std::fmt;
+
+use serde_json::{Map, Number, Value};
+
+use crate::schema::{JsonSchema, Schema};
+
+/// Why a parameter's text could not be read as a value of its type.
+///
+/// It holds what the 422 response reports for the parameter: a machine
+/// readable `kind` (the `type` of a FastAPI error, such as `int_parsing`),
+/// a human readable `message`, and an optional `context` with the values the
+/// message refers to (such as `{"le": 255}`).
+///
+/// # Examples
+///
+/// ```
+/// use rastapi::FromParam;
+///
+/// let error = u8::from_param("256").unwrap_err();
+///
+/// assert_eq!(error.kind(), "less_than_equal");
+/// assert_eq!(error.message(), "Input should be less than or equal to 255");
+/// assert_eq!(error.context().unwrap()["le"], 255);
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParamError {
+    kind: &'static str,
+    message: String,
+    context: Option<Map<String, Value>>,
+}
+
+impl ParamError {
+    /// Creates an error with no context.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::ParamError;
+    ///
+    /// let error = ParamError::new("uuid_parsing", "Input should be a valid UUID");
+    ///
+    /// assert_eq!(error.kind(), "uuid_parsing");
+    /// assert!(error.context().is_none());
+    /// ```
+    #[must_use]
+    pub fn new(kind: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+            context: None,
+        }
+    }
+
+    /// Adds `key: value` to the context, keeping the keys in the order they
+    /// were added.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::ParamError;
+    ///
+    /// let error = ParamError::new("too_long", "String should have at most 8 characters")
+    ///     .with_context("max_length", 8);
+    ///
+    /// assert_eq!(error.context().unwrap()["max_length"], 8);
+    /// ```
+    #[must_use]
+    pub fn with_context(mut self, key: &str, value: impl Into<Value>) -> Self {
+        self.context
+            .get_or_insert_with(Map::new)
+            .insert(key.to_owned(), value.into());
+        self
+    }
+
+    /// The error `type`, such as `int_parsing`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::FromParam;
+    ///
+    /// assert_eq!(bool::from_param("maybe").unwrap_err().kind(), "bool_parsing");
+    /// ```
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        self.kind
+    }
+
+    /// The human readable message.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::FromParam;
+    ///
+    /// assert_eq!(
+    ///     f64::from_param("inf").unwrap_err().message(),
+    ///     "Input should be a finite number",
+    /// );
+    /// ```
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// The values the message refers to, if any.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::FromParam;
+    ///
+    /// assert!(u8::from_param("x").unwrap_err().context().is_none());
+    /// assert_eq!(u8::from_param("-1").unwrap_err().context().unwrap()["ge"], 0);
+    /// ```
+    #[must_use]
+    pub fn context(&self) -> Option<&Map<String, Value>> {
+        self.context.as_ref()
+    }
+}
+
+impl fmt::Display for ParamError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ParamError {}
+
+/// A type that can be read from the text of a parameter.
+///
+/// Implemented for the integer types that implement [`Schema`] (`i8` to
+/// `i64`, `isize`, `u8` to `u64`, `usize`), `f32`, `f64`, `bool` and
+/// `String`. The rules follow Pydantic, a little stricter for integers:
+///
+/// - integers: an optional `+` or `-` and then ASCII digits, nothing else (no
+///   spaces, no `_`, no `1.0`); a value outside the type's range is a
+///   `greater_than_equal` or `less_than_equal` error whose bound is the
+///   `minimum` or `maximum` the type's [`Schema`] publishes;
+/// - floats: what Rust's `str::parse` accepts, if the result is finite in the
+///   target type;
+/// - `bool`: `true`, `false`, `1`, `0`, `on`, `off`, `yes`, `no`, `t`, `f`,
+///   `y`, `n`, in any case;
+/// - `String`: any text.
+///
+/// The [`Schema`] bound is what documents the parameter in OpenAPI.
+///
+/// # Examples
+///
+/// Implementing it for your own type:
+///
+/// ```
+/// use rastapi::{FromParam, JsonSchema, ParamError, Schema};
+///
+/// /// A lowercase slug such as `red-shoes`.
+/// #[derive(Debug, PartialEq)]
+/// struct Slug(String);
+///
+/// impl Schema for Slug {
+///     fn schema() -> JsonSchema {
+///         JsonSchema::String
+///     }
+/// }
+///
+/// impl FromParam for Slug {
+///     fn from_param(text: &str) -> Result<Self, ParamError> {
+///         if !text.is_empty() && text.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') {
+///             Ok(Slug(text.to_owned()))
+///         } else {
+///             Err(ParamError::new("slug_parsing", "Input should be a lowercase slug"))
+///         }
+///     }
+/// }
+///
+/// assert_eq!(Slug::from_param("red-shoes"), Ok(Slug("red-shoes".to_owned())));
+/// assert_eq!(Slug::from_param("Red").unwrap_err().kind(), "slug_parsing");
+/// ```
+pub trait FromParam: Schema + Sized {
+    /// Reads a value from `text`, which is already percent-decoded.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ParamError`] when `text` is not a valid value of the type.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::FromParam;
+    ///
+    /// assert_eq!(u32::from_param("42"), Ok(42));
+    /// assert!(u32::from_param("4.2").is_err());
+    /// ```
+    fn from_param(text: &str) -> Result<Self, ParamError>;
+}
+
+/// Where an integer that is well formed lies with respect to a range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Magnitude {
+    /// Exactly representable as `i128`.
+    Exact(i128),
+    /// Below `i128::MIN`.
+    TooSmall,
+    /// Above `i128::MAX`.
+    TooLarge,
+}
+
+/// Reads integer text: an optional sign and one or more ASCII digits.
+///
+/// Returns `None` when the text is not of that form. Values beyond `i128`
+/// are not lost: they are reported as `TooSmall` or `TooLarge`, so the range
+/// check can still reject them with the right bound.
+fn integer_text(text: &str) -> Option<Magnitude> {
+    let bytes = text.as_bytes();
+    let (negative, digits) = match bytes.split_first() {
+        Some((b'-', rest)) => (true, rest),
+        Some((b'+', rest)) => (false, rest),
+        _ => (false, bytes),
+    };
+    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let mut magnitude: u128 = 0;
+    for digit in digits {
+        let next = magnitude
+            .checked_mul(10)
+            .and_then(|value| value.checked_add(u128::from(digit - b'0')));
+        match next {
+            Some(value) => magnitude = value,
+            None => return Some(beyond(negative)),
+        }
+    }
+    if negative {
+        // `0 - magnitude` fits unless the magnitude passes `i128::MIN`'s.
+        match i128::try_from(magnitude) {
+            Ok(value) => Some(Magnitude::Exact(-value)),
+            Err(_) if magnitude == i128::MIN.unsigned_abs() => Some(Magnitude::Exact(i128::MIN)),
+            Err(_) => Some(Magnitude::TooSmall),
+        }
+    } else {
+        Some(i128::try_from(magnitude).map_or(Magnitude::TooLarge, Magnitude::Exact))
+    }
+}
+
+/// The magnitude of a number with more digits than `u128` holds.
+fn beyond(negative: bool) -> Magnitude {
+    if negative {
+        Magnitude::TooSmall
+    } else {
+        Magnitude::TooLarge
+    }
+}
+
+/// Parses integer text and checks it against the inclusive bounds `minimum`
+/// and `maximum` (`None` is no bound).
+fn parse_integer(
+    text: &str,
+    minimum: Option<i128>,
+    maximum: Option<i128>,
+) -> Result<i128, ParamError> {
+    let magnitude = integer_text(text).ok_or_else(|| {
+        ParamError::new(
+            "int_parsing",
+            "Input should be a valid integer, unable to parse string as an integer",
+        )
+    })?;
+    let below = |min: i128| match magnitude {
+        Magnitude::Exact(value) => value < min,
+        Magnitude::TooSmall => true,
+        Magnitude::TooLarge => false,
+    };
+    let above = |max: i128| match magnitude {
+        Magnitude::Exact(value) => value > max,
+        Magnitude::TooSmall => false,
+        Magnitude::TooLarge => true,
+    };
+    if let Some(min) = minimum.filter(|&min| below(min)) {
+        return Err(ParamError::new(
+            "greater_than_equal",
+            format!("Input should be greater than or equal to {min}"),
+        )
+        .with_context("ge", bound(min)));
+    }
+    if let Some(max) = maximum.filter(|&max| above(max)) {
+        return Err(ParamError::new(
+            "less_than_equal",
+            format!("Input should be less than or equal to {max}"),
+        )
+        .with_context("le", bound(max)));
+    }
+    match magnitude {
+        Magnitude::Exact(value) => Ok(value),
+        // Only reachable with a missing bound on that side; no type of this
+        // crate has one.
+        Magnitude::TooSmall | Magnitude::TooLarge => Err(ParamError::new(
+            "int_parsing",
+            "Input should be a valid integer, unable to parse string as an integer",
+        )),
+    }
+}
+
+/// A bound as a JSON number, exact when `serde_json` can write it.
+fn bound(value: i128) -> Value {
+    Number::from_i128(value).map_or_else(|| Value::String(value.to_string()), Value::Number)
+}
+
+/// The range an integer type publishes in its schema.
+fn published_range<T: Schema>() -> (Option<i128>, Option<i128>) {
+    match T::schema() {
+        JsonSchema::Integer {
+            minimum, maximum, ..
+        } => (minimum, maximum),
+        _ => (None, None),
+    }
+}
+
+macro_rules! from_param_integer {
+    ($($ty:ty),*) => {
+        $(
+            impl FromParam for $ty {
+                fn from_param(text: &str) -> Result<Self, ParamError> {
+                    // The bounds come from the schema, so the check and the
+                    // published `minimum` and `maximum` cannot disagree.
+                    let (minimum, maximum) = published_range::<$ty>();
+                    let value = parse_integer(text, minimum, maximum)?;
+                    <$ty>::try_from(value).map_err(|_| {
+                        ParamError::new(
+                            "int_parsing",
+                            "Input should be a valid integer, unable to parse string as an integer",
+                        )
+                    })
+                }
+            }
+        )*
+    };
+}
+
+from_param_integer!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
+
+/// Parses float text with Rust's grammar and rejects non-finite results.
+fn parse_float<T: std::str::FromStr>(
+    text: &str,
+    is_finite: fn(&T) -> bool,
+) -> Result<T, ParamError> {
+    let value: T = text.parse().map_err(|_| {
+        ParamError::new(
+            "float_parsing",
+            "Input should be a valid number, unable to parse string as a number",
+        )
+    })?;
+    if is_finite(&value) {
+        Ok(value)
+    } else {
+        Err(ParamError::new(
+            "finite_number",
+            "Input should be a finite number",
+        ))
+    }
+}
+
+impl FromParam for f64 {
+    fn from_param(text: &str) -> Result<Self, ParamError> {
+        parse_float(text, |value: &f64| value.is_finite())
+    }
+}
+
+// Parsed as `f32` directly, so the value is rounded once; text that is finite
+// as `f64` but overflows `f32` (`1e39`) is not finite here.
+impl FromParam for f32 {
+    fn from_param(text: &str) -> Result<Self, ParamError> {
+        parse_float(text, |value: &f32| value.is_finite())
+    }
+}
+
+/// Pydantic's words for a boolean, compared without regard to ASCII case.
+fn parse_bool(text: &str) -> Result<bool, ParamError> {
+    const TRUE: [&str; 6] = ["true", "1", "on", "yes", "t", "y"];
+    const FALSE: [&str; 6] = ["false", "0", "off", "no", "f", "n"];
+    if TRUE.iter().any(|word| word.eq_ignore_ascii_case(text)) {
+        Ok(true)
+    } else if FALSE.iter().any(|word| word.eq_ignore_ascii_case(text)) {
+        Ok(false)
+    } else {
+        Err(ParamError::new(
+            "bool_parsing",
+            "Input should be a valid boolean, unable to interpret input",
+        ))
+    }
+}
+
+impl FromParam for bool {
+    fn from_param(text: &str) -> Result<Self, ParamError> {
+        parse_bool(text)
+    }
+}
+
+impl FromParam for String {
+    fn from_param(text: &str) -> Result<Self, ParamError> {
+        Ok(text.to_owned())
+    }
+}

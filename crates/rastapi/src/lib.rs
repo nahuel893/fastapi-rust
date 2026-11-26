@@ -25,6 +25,7 @@
 mod app;
 mod error;
 mod openapi;
+mod param;
 mod path_template;
 mod registry;
 mod schema;
@@ -32,6 +33,7 @@ mod schema;
 pub use app::RastApi;
 pub use axum::Json;
 pub use error::{BuildError, RouteError, ServeError};
+pub use param::{FromParam, ParamError};
 pub use path_template::{PathTemplate, PathTemplateError, Segment};
 pub use registry::{Method, RegistryError, RouteRegistry};
 pub use schema::{JsonSchema, Schema};
