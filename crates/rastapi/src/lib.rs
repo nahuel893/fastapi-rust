@@ -4,8 +4,12 @@
 //! OpenAPI documentation from the types.
 //!
 //! The crate is in its first steps: it checks and registers routes, serves
-//! them, and serves an OpenAPI document listing them at `/openapi.json`. See
-//! the design document in `docs/superpowers/specs/` for the roadmap.
+//! them, and serves an OpenAPI document listing them at `/openapi.json`.
+//! Typed path parameters ([`Path`]) are converted, rejected with a
+//! FastAPI-style `422` ([`ValidationError`]) when invalid, and documented.
+//! Every handler argument describes itself through [`OperationInput`], the
+//! extension point later extractors plug into. See the design document in
+//! `docs/superpowers/specs/` for the roadmap.
 //!
 //! # Examples
 //!

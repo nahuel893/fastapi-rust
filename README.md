@@ -11,7 +11,9 @@ types.
 Pre-release. The app checks and registers routes, serves them, and publishes
 an OpenAPI 3.1 document listing them at `/openapi.json`. A malformed or
 clashing route is a typed error reported when the app is built, never a panic.
-Typed parameters and validation are the next steps of the roadmap.
+Typed path parameters (`Path<T>`) are converted, answered with FastAPI-style
+`422` errors when invalid, and documented. Query parameters, bodies and
+validation constraints are the next steps of the roadmap.
 
 ## Quick start
 
@@ -36,6 +38,36 @@ curl http://127.0.0.1:8000/
 curl http://127.0.0.1:8000/openapi.json
 # {"openapi":"3.1.0","info":{"title":"RastApi","version":"0.1.0"},"paths":{"/":{"get":{"responses":{"200":{"description":"Successful Response"}}}}}}
 ```
+
+### Path parameters
+
+```rust
+use rastapi::{Json, Path, RastApi, ServeError};
+use serde_json::{Value, json};
+
+async fn read_item(Path(item_id): Path<u32>) -> Json<Value> {
+    Json(json!({"item_id": item_id}))
+}
+
+#[tokio::main]
+async fn main() -> Result<(), ServeError> {
+    RastApi::new()
+        .get("/items/{item_id}", read_item)
+        .serve("127.0.0.1:8000")
+        .await
+}
+```
+
+```bash
+cargo run -p rastapi --example items
+curl http://127.0.0.1:8000/items/42
+# {"item_id":42}
+curl http://127.0.0.1:8000/items/abc
+# {"detail":[{"type":"int_parsing","loc":["path","item_id"],"msg":"Input should be a valid integer, unable to parse string as an integer","input":"abc"}]}
+```
+
+See [step 4 of the guide](docs/guide/04-path-parameters.md) for how handler
+arguments describe themselves, and how to write your own extractor.
 
 ## Documentation
 
