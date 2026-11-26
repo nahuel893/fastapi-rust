@@ -277,6 +277,11 @@ impl<T: FromParam + Into<Value> + Clone> Field<T> {
     /// A value sent by the request is still validated; only an absent one
     /// takes the default.
     ///
+    /// A default whose JSON form is `null`, such as a NaN or infinite float,
+    /// cannot be published under the parameter's schema: the route that
+    /// reads it is rejected when registered, with
+    /// [`OperationError::InvalidDefault`].
+    ///
     /// # Examples
     ///
     /// ```
@@ -409,7 +414,8 @@ pub trait ParamValues: Sized {
     /// # Errors
     ///
     /// The [`OperationError`] of [`Operation::add_parameter`]: two fields
-    /// with one name, an empty name, or a name another argument declared.
+    /// with one name, an empty name, a name another argument declared, or a
+    /// default with no JSON form ([`OperationError::InvalidDefault`]).
     ///
     /// # Examples
     ///
@@ -505,8 +511,15 @@ pub enum RawParam<'a> {
 /// # Ok::<(), rastapi::ValidationError>(())
 /// ```
 pub trait ParamSource {
-    /// The part of the request the values come from; the first key of the
-    /// `loc` of every error, and the `in` of every documented parameter.
+    /// The part of the request the values come from: the first key of the
+    /// `loc` of every error [`extract`] reports. It is read once per
+    /// extraction, so all the errors of one group share it.
+    ///
+    /// [`describe`] does not read it: it takes its own `location`, since it
+    /// runs when the route is registered, before any request (and any
+    /// source) exists. An extractor passes the same location to both, as
+    /// [`Query`](crate::Query) does with [`ParameterLocation::Query`];
+    /// nothing checks that they agree.
     ///
     /// # Examples
     ///
@@ -589,8 +602,9 @@ pub fn extract<P: Params>(source: &impl ParamSource) -> Result<P, ValidationErro
 /// # Errors
 ///
 /// The [`OperationError`] of [`Operation::add_parameter`]: two fields with
-/// one name, an empty name, or a name another argument already declared in
-/// `location`.
+/// one name, an empty name, a name another argument already declared in
+/// `location`, or a default with no JSON form, such as a NaN or infinite
+/// float ([`OperationError::InvalidDefault`]).
 ///
 /// # Examples
 ///
@@ -738,9 +752,12 @@ impl<T: FromParam> ParamValue for Vec<T> {
 
 /// Reads one field from `source`.
 ///
-/// A [`ParamValue`] promises to push an error whenever it returns `None`;
-/// if an implementation breaks that promise, an error is reported here
-/// anyway, so a request is never rejected with an empty `detail`.
+/// The field reads into its own list of errors, appended to `errors` after,
+/// so an implementation cannot remove the errors of other fields. A
+/// [`ParamValue`] promises to push an error whenever it returns `None`; if an
+/// implementation breaks that promise, an error located at the field is
+/// reported here anyway, so a request is never rejected with an empty
+/// `detail` nor with an error that names no field.
 fn read_field<V: ParamValue>(
     field: Field<V>,
     source: &impl ParamSource,
@@ -748,17 +765,45 @@ fn read_field<V: ParamValue>(
 ) -> Option<V> {
     let name = field.name;
     let location = source.location();
-    let before = errors.len();
-    let value = V::read(field, location, source.values(name), errors);
-    if value.is_none() && errors.len() == before {
-        errors.push(ErrorDetail::new(
+    // Empty until the field has an error: no allocation on success.
+    let mut own = Vec::new();
+    let value = V::read(field, location, source.values(name), &mut own);
+    if value.is_none() && own.is_empty() {
+        own.push(ErrorDetail::new(
             "value_error",
             field_loc(location, name),
             "Value error, the value could not be read",
             (),
         ));
     }
+    errors.append(&mut own);
     value
+}
+
+/// A source whose location was read once, so that every field of one group
+/// is read, and every error located, in the same place.
+struct Located<'s, S> {
+    source: &'s S,
+    location: ParameterLocation,
+}
+
+impl<'s, S: ParamSource> Located<'s, S> {
+    fn new(source: &'s S) -> Self {
+        Self {
+            source,
+            location: source.location(),
+        }
+    }
+}
+
+impl<S: ParamSource> ParamSource for Located<'_, S> {
+    fn location(&self) -> ParameterLocation {
+        self.location
+    }
+
+    fn values<'v>(&'v self, name: &str) -> impl Iterator<Item = RawParam<'v>> {
+        self.source.values(name)
+    }
 }
 
 /// Implements `ParamValues` for the tuple of the listed types.
@@ -773,6 +818,7 @@ macro_rules! impl_param_values {
                 source: &impl ParamSource,
             ) -> Result<Self, ValidationError> {
                 let ($($ty,)+) = fields;
+                let source = &Located::new(source);
                 let mut errors = Vec::new();
                 // In declaration order, every field read even after an
                 // error, so that every problem is reported.

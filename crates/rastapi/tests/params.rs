@@ -295,3 +295,152 @@ fn a_value_that_fails_without_an_error_is_still_reported_at_its_field() {
                 "msg": "Value error, the value could not be read", "input": Value::Null}])
     );
 }
+
+#[test]
+fn a_custom_value_that_clears_the_errors_cannot_hide_any_field_s_error() {
+    // A `read` that wipes the errors it was handed and returns `None`.
+    struct Wiper;
+    impl ParamValue for Wiper {
+        fn read<'r>(
+            _: Field<Self>,
+            _: ParameterLocation,
+            _: impl Iterator<Item = RawParam<'r>>,
+            errors: &mut Vec<ErrorDetail>,
+        ) -> Option<Self> {
+            errors.clear();
+            None
+        }
+
+        fn parameter(field: &Field<Self>, location: ParameterLocation) -> Parameter {
+            Parameter::new(location, field.name(), true, String::schema())
+        }
+    }
+    struct Group;
+    impl Params for Group {
+        type Values = (u8, Wiper);
+        fn fields() -> <Self::Values as ParamValues>::Fields {
+            (Field::new("first"), Field::new("second"))
+        }
+        fn from_values(_: Self::Values) -> Self {
+            Self
+        }
+    }
+
+    let error = params::extract::<Group>(&header(vec![])).err().unwrap();
+
+    assert_eq!(
+        error.to_value()["detail"],
+        json!([
+            {"type": "missing", "loc": ["header", "first"], "msg": "Field required", "input": Value::Null},
+            {"type": "value_error", "loc": ["header", "second"],
+             "msg": "Value error, the value could not be read", "input": Value::Null},
+        ])
+    );
+}
+
+/// A source whose `location` answers `Query` the first time and `Header`
+/// after, counting the calls.
+struct Shifty(std::cell::Cell<usize>);
+
+impl ParamSource for Shifty {
+    fn location(&self) -> ParameterLocation {
+        let calls = self.0.get();
+        self.0.set(calls + 1);
+        if calls == 0 {
+            ParameterLocation::Query
+        } else {
+            ParameterLocation::Header
+        }
+    }
+
+    fn values<'s>(&'s self, _: &str) -> impl Iterator<Item = RawParam<'s>> {
+        std::iter::empty()
+    }
+}
+
+/// Two required numbers, `a` and `b`.
+struct Pair;
+
+impl Params for Pair {
+    type Values = (u8, u8);
+
+    fn fields() -> <Self::Values as ParamValues>::Fields {
+        (Field::new("a"), Field::new("b"))
+    }
+
+    fn from_values(_: Self::Values) -> Self {
+        Self
+    }
+}
+
+#[test]
+fn extract_asks_the_source_for_its_location_once() {
+    let source = Shifty(std::cell::Cell::new(0));
+
+    let error = params::extract::<Pair>(&source).err().unwrap();
+
+    let locs: Vec<Value> = error.details().iter().map(|d| d.loc().to_value()).collect();
+    assert_eq!(locs, [json!(["query", "a"]), json!(["query", "b"])]);
+    assert_eq!(source.0.get(), 1);
+}
+
+#[test]
+fn param_values_read_asks_the_source_for_its_location_once() {
+    let source = Shifty(std::cell::Cell::new(0));
+
+    let error = <(u8, u8, u8)>::read((Field::new("a"), Field::new("b"), Field::new("c")), &source)
+        .unwrap_err();
+
+    assert!(
+        error
+            .details()
+            .iter()
+            .all(|d| d.loc().segments()[0] == rastapi::LocSegment::Key("query".to_owned()))
+    );
+    assert_eq!(source.0.get(), 1);
+}
+
+#[test]
+fn a_null_default_on_a_schema_that_does_not_accept_null_is_refused() {
+    let mut operation = Operation::default();
+
+    let refused = operation.add_parameter(
+        Parameter::new(ParameterLocation::Query, "x", false, f64::schema())
+            .with_default(Value::Null),
+    );
+
+    assert_eq!(
+        refused,
+        Err(OperationError::InvalidDefault {
+            location: ParameterLocation::Query,
+            name: "x".to_owned(),
+        })
+    );
+    assert_eq!(operation, Operation::default());
+    assert_eq!(
+        refused.unwrap_err().to_string(),
+        "the handler declares the query parameter `x` with a default that has no JSON form, such as a NaN or infinite float"
+    );
+}
+
+#[test]
+fn a_null_default_on_a_nullable_schema_is_accepted() {
+    let mut operation = Operation::default();
+
+    operation
+        .add_parameter(
+            Parameter::new(
+                ParameterLocation::Query,
+                "x",
+                false,
+                <Option<f64>>::schema(),
+            )
+            .with_default(Value::Null),
+        )
+        .unwrap();
+
+    assert_eq!(
+        operation.to_value()["parameters"][0]["schema"]["default"],
+        Value::Null
+    );
+}

@@ -360,6 +360,16 @@ pub enum OperationError {
     /// [`Operation::set_request_body`] was called with a body whose content
     /// type is empty.
     EmptyContentType,
+    /// [`Operation::add_parameter`] was called with a parameter whose
+    /// default is `null` while its schema does not accept `null`: the
+    /// default has no JSON form, such as a NaN or infinite float, which
+    /// `serde_json` writes as `null`.
+    InvalidDefault {
+        /// Where the parameter is read from.
+        location: ParameterLocation,
+        /// Its name.
+        name: String,
+    },
 }
 
 impl fmt::Display for OperationError {
@@ -388,6 +398,10 @@ impl fmt::Display for OperationError {
             Self::EmptyContentType => {
                 f.write_str("the handler declares a request body with an empty content type")
             }
+            Self::InvalidDefault { location, name } => write!(
+                f,
+                "the handler declares the {location} parameter `{name}` with a default that has no JSON form, such as a NaN or infinite float"
+            ),
         }
     }
 }
@@ -490,6 +504,9 @@ impl Operation {
     ///   [`ParameterLocation::Path`] parameter.
     /// - [`OperationError::EmptyParameterName`] for a parameter whose name is
     ///   empty.
+    /// - [`OperationError::InvalidDefault`] for a parameter whose default is
+    ///   `null` while its schema does not accept `null` (a NaN or infinite
+    ///   float, which JSON cannot write, becomes `null`).
     /// - [`OperationError::DuplicateParameter`] if a parameter with the same
     ///   location and name was already added (header names are compared
     ///   without regard to case).
@@ -516,6 +533,14 @@ impl Operation {
         }
         if parameter.name.is_empty() {
             return Err(OperationError::EmptyParameterName);
+        }
+        if parameter.default == Some(Value::Null)
+            && !matches!(parameter.schema, JsonSchema::Nullable(_))
+        {
+            return Err(OperationError::InvalidDefault {
+                location: parameter.location,
+                name: parameter.name,
+            });
         }
         if self
             .parameters

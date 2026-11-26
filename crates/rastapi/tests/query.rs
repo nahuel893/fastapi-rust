@@ -511,3 +511,106 @@ async fn the_query_string_does_not_change_routing_or_path_parameters() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, json!({"id": 7, "sort": "a"}));
 }
+
+/// Defines a `Params` type with one `$ty` field named `$name` whose default
+/// is `$default`, and checks that a route reading it is rejected with
+/// `InvalidDefault` naming the field.
+macro_rules! assert_default_refused {
+    ($group:ident, $ty:ty, $name:literal, $default:expr) => {{
+        struct $group;
+        impl Params for $group {
+            type Values = ($ty,);
+            fn fields() -> <Self::Values as ParamValues>::Fields {
+                (Field::new($name).default($default),)
+            }
+            fn from_values(_: Self::Values) -> Self {
+                Self
+            }
+        }
+        let app = RastApi::new().get("/f", |Query(_): Query<$group>| async { "" });
+
+        let errors = app.into_router().unwrap_err().errors().to_vec();
+
+        assert!(
+            matches!(
+                &errors[..],
+                [RouteError::InvalidHandler {
+                    error: OperationError::InvalidDefault { name, .. },
+                    ..
+                }] if name == $name
+            ),
+            "{errors:?}"
+        );
+    }};
+}
+
+#[test]
+fn a_default_without_a_json_form_is_a_registration_error() {
+    assert_default_refused!(Nan64, f64, "nan64", f64::NAN);
+    assert_default_refused!(Inf64, f64, "inf64", f64::INFINITY);
+    assert_default_refused!(NegInf64, f64, "ninf64", f64::NEG_INFINITY);
+    assert_default_refused!(Nan32, f32, "nan32", f32::NAN);
+    assert_default_refused!(Inf32, f32, "inf32", f32::INFINITY);
+    assert_default_refused!(NegInf32, f32, "ninf32", f32::NEG_INFINITY);
+}
+
+#[tokio::test]
+async fn a_finite_float_default_is_still_published_and_used() {
+    struct Ratio(f64);
+    impl Params for Ratio {
+        type Values = (f64,);
+        fn fields() -> <Self::Values as ParamValues>::Fields {
+            (Field::new("ratio").default(0.5),)
+        }
+        fn from_values((ratio,): Self::Values) -> Self {
+            Self(ratio)
+        }
+    }
+    let app = || {
+        RastApi::new().get("/r", |Query(Ratio(ratio)): Query<Ratio>| async move {
+            Json(json!(ratio))
+        })
+    };
+
+    let (status, body) = get_json(app(), "/r").await;
+    let operation = get_operation(app(), "/r").await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!(0.5));
+    assert_eq!(operation["parameters"][0]["schema"]["default"], json!(0.5));
+}
+
+#[tokio::test]
+async fn known_difference_a_later_argument_s_errors_are_not_reported_once_an_earlier_one_rejects() {
+    // FastAPI reports the errors of every parameter of the handler in one
+    // answer. In RastApi each argument is its own `axum` extractor, and
+    // `axum` stops at the first one that rejects: the errors of the later
+    // arguments are not in the 422. Within one `Query<T>`, every error is.
+    let two_queries = RastApi::new().get(
+        "/two",
+        |Query(_): Query<Required>, Query(_): Query<Numbers>| async { "" },
+    );
+    let path_and_query = RastApi::new().get(
+        "/items/{id}",
+        |rastapi::Path(_): rastapi::Path<u32>, Query(_): Query<Required>| async { "" },
+    );
+
+    let (status, body) = get_json(two_queries, "/two?limit=x&page=y").await;
+    let (_, path_body) = get_json(path_and_query, "/items/abc?limit=x").await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let locs: Vec<&Value> = body["detail"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| &d["loc"])
+        .collect();
+    assert_eq!(locs, [&json!(["query", "q"]), &json!(["query", "limit"])]);
+    let path_locs: Vec<&Value> = path_body["detail"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| &d["loc"])
+        .collect();
+    assert_eq!(path_locs, [&json!(["path", "id"])]);
+}
