@@ -32,6 +32,7 @@ mod definitions;
 mod docs;
 mod endpoint;
 mod error;
+mod json;
 mod openapi;
 mod operation;
 mod param;
@@ -44,10 +45,10 @@ mod schema;
 mod validation;
 
 pub use app::RastApi;
-pub use axum::Json;
 pub use definitions::{Definitions, SchemaError};
 pub use endpoint::Endpoint;
 pub use error::{BuildError, RouteError, ServeError};
+pub use json::{Json, JsonRejection};
 pub use operation::{
     Operation, OperationError, OperationInput, Parameter, ParameterLocation, RequestBody, RouteInfo,
 };

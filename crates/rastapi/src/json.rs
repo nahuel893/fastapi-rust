@@ -1,0 +1,392 @@
+//! `Json<T>`: a JSON request body read into `T`, and a JSON response.
+//!
+//! As an argument, `Json<T>` checks the `Content-Type`, reads the body
+//! (within `axum`'s body limit) and deserializes it into `T` in one pass over
+//! the bytes. When that fails, the body is parsed again, only then, to say
+//! where and why, in FastAPI's `422` format. The route documents the body
+//! with `T`'s schema.
+//!
+//! As a return value it is `axum`'s `Json`: the same bytes and headers.
+
+use std::ops::{Deref, DerefMut};
+use std::{fmt, str};
+
+use axum::body::Bytes;
+use axum::extract::rejection::BytesRejection;
+use axum::extract::{FromRequest, Request};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
+
+use crate::operation::{Operation, OperationError, OperationInput, RequestBody, RouteInfo};
+use crate::schema::Schema;
+use crate::validation::{ErrorDetail, Loc, LocSegment, ValidationError};
+
+/// The message of a `415` answer.
+const UNSUPPORTED_MEDIA_TYPE: &str = "Expected request with `Content-Type: application/json`";
+
+/// A JSON body, as a handler argument or as a return value.
+///
+/// As an argument (the last one, since it reads the body), `Json<T>`:
+///
+/// - answers `415` unless the `Content-Type` is `application/json` or
+///   `application/<anything>+json` ([`JsonRejection::UnsupportedMediaType`]);
+/// - answers `413` for a body over `axum`'s limit, 2 MiB unless changed with
+///   [`DefaultBodyLimit`](axum::extract::DefaultBodyLimit)
+///   ([`JsonRejection::Body`]);
+/// - answers `422` ([`JsonRejection::Invalid`]) for an empty body (`missing`
+///   at `["body"]`), a body that is not JSON (`json_invalid` at
+///   `["body", <byte offset>]`), a missing field (`missing` at the field,
+///   with the object that lacks it as `input`) or any other mismatch with
+///   `T` (`value_error` at the offending value);
+/// - documents the route's request body as `application/json`, required,
+///   with the schema of `T`, and the `422` answer.
+///
+/// As a return value, `T` is serialized with `serde_json` and sent with
+/// `content-type: application/json`, exactly as `axum::Json` does.
+///
+/// # Examples
+///
+/// ```
+/// use rastapi::{Definitions, Json, JsonSchema, ObjectSchema, RastApi, Schema};
+/// use serde::{Deserialize, Serialize};
+///
+/// #[derive(Serialize, Deserialize)]
+/// struct Item {
+///     name: String,
+///     price: f64,
+/// }
+///
+/// impl Schema for Item {
+///     fn schema() -> JsonSchema {
+///         JsonSchema::reference("Item")
+///     }
+///
+///     fn definitions(definitions: &mut Definitions) {
+///         definitions.define::<Self>("Item", |definitions| {
+///             JsonSchema::Object(ObjectSchema::new()
+///                 .required("name", definitions.schema_of::<String>())
+///                 .required("price", definitions.schema_of::<f64>()))
+///         });
+///     }
+/// }
+///
+/// async fn create_item(Json(item): Json<Item>) -> Json<Item> {
+///     Json(item)
+/// }
+///
+/// let app = RastApi::new().post("/items", create_item);
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct Json<T>(pub T);
+
+impl<T> Deref for Json<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> DerefMut for Json<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.0
+    }
+}
+
+impl<T> From<T> for Json<T> {
+    fn from(value: T) -> Self {
+        Json(value)
+    }
+}
+
+impl<T: DeserializeOwned> Json<T> {
+    /// Reads a JSON body from its bytes, as the extractor does once the
+    /// `Content-Type` is checked and the body is read.
+    ///
+    /// # Errors
+    ///
+    /// The `422` error the extractor answers with: see [`Json`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::Json;
+    ///
+    /// let Json(numbers) = Json::<Vec<u8>>::from_bytes(b"[1, 2]").unwrap();
+    /// assert_eq!(numbers, [1, 2]);
+    ///
+    /// let error = Json::<Vec<u8>>::from_bytes(b"[1, 300]").unwrap_err();
+    /// assert_eq!(
+    ///     error.to_value().to_string(),
+    ///     r#"{"detail":[{"type":"value_error","loc":["body",1],"msg":"invalid value: integer `300`, expected u8","input":300}]}"#,
+    /// );
+    /// ```
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, ValidationError> {
+        if bytes.is_empty() {
+            return Err(ValidationError::new(ErrorDetail::new(
+                "missing",
+                Loc::new().key("body"),
+                "Field required",
+                Value::Null,
+            )));
+        }
+        // The success path: one pass over the bytes, no intermediate value.
+        serde_json::from_slice(bytes)
+            .map(Json)
+            .map_err(|error| ValidationError::new(explain::<T>(bytes, &error)))
+    }
+}
+
+/// Why [`Json`] rejected a request.
+///
+/// # Examples
+///
+/// ```
+/// use axum::response::IntoResponse;
+/// use rastapi::JsonRejection;
+///
+/// assert_eq!(JsonRejection::UnsupportedMediaType.into_response().status(), 415);
+/// ```
+#[non_exhaustive]
+#[derive(Debug)]
+pub enum JsonRejection {
+    /// The `Content-Type` is absent, or not `application/json` nor
+    /// `application/<anything>+json`. Answered `415` with
+    /// `{"detail": "Expected request with `Content-Type: application/json`"}`.
+    UnsupportedMediaType,
+    /// The body could not be read: over the size limit (`413`) or a failure
+    /// of the connection. Answered as `axum` answers it.
+    Body(BytesRejection),
+    /// The body is empty, not JSON, or not a `T`. Answered `422`.
+    Invalid(ValidationError),
+}
+
+impl fmt::Display for JsonRejection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsupportedMediaType => f.write_str(UNSUPPORTED_MEDIA_TYPE),
+            Self::Body(rejection) => rejection.fmt(f),
+            Self::Invalid(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for JsonRejection {}
+
+impl IntoResponse for JsonRejection {
+    fn into_response(self) -> Response {
+        match self {
+            Self::UnsupportedMediaType => {
+                let mut body = Map::new();
+                body.insert("detail".to_owned(), Value::from(UNSUPPORTED_MEDIA_TYPE));
+                (
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    [(
+                        header::CONTENT_TYPE,
+                        HeaderValue::from_static("application/json"),
+                    )],
+                    Value::Object(body).to_string(),
+                )
+                    .into_response()
+            }
+            Self::Body(rejection) => rejection.into_response(),
+            Self::Invalid(error) => error.into_response(),
+        }
+    }
+}
+
+impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for Json<T> {
+    type Rejection = JsonRejection;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        if !is_json(request.headers()) {
+            return Err(JsonRejection::UnsupportedMediaType);
+        }
+        let bytes = Bytes::from_request(request, state)
+            .await
+            .map_err(JsonRejection::Body)?;
+        Json::from_bytes(&bytes).map_err(JsonRejection::Invalid)
+    }
+}
+
+impl<T: Serialize> IntoResponse for Json<T> {
+    fn into_response(self) -> Response {
+        axum::Json(self.0).into_response()
+    }
+}
+
+impl<T: Schema> OperationInput for Json<T> {
+    fn describe(_route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
+        let schema = operation.schema_of::<T>();
+        operation.set_request_body(RequestBody::new("application/json", true, schema))?;
+        operation.may_fail_validation();
+        Ok(())
+    }
+}
+
+/// True for `application/json` and `application/<anything>+json`, with any
+/// parameters and in any case.
+fn is_json(headers: &HeaderMap) -> bool {
+    let Some(text) = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    let essence = text.split(';').next().unwrap_or_default().trim();
+    let Some((kind, subtype)) = essence.split_once('/') else {
+        return false;
+    };
+    kind.eq_ignore_ascii_case("application")
+        && (subtype.eq_ignore_ascii_case("json")
+            || subtype
+                .rsplit_once('+')
+                .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("json")))
+}
+
+/// The `422` detail for a body that `serde_json` refused as a `T` with
+/// `error`. Only reached on failure, so it may parse the body again.
+fn explain<T: DeserializeOwned>(bytes: &[u8], error: &serde_json::Error) -> ErrorDetail {
+    // Not JSON at all: reported first, as FastAPI decodes before validating.
+    let value = match serde_json::from_slice::<Value>(bytes) {
+        Ok(value) => value,
+        Err(syntax) => return json_invalid(bytes, &syntax),
+    };
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    match serde_path_to_error::deserialize::<_, T>(&mut deserializer) {
+        Err(located) => shape_error(path_segments(located.path()), located.inner(), &value),
+        // Only a `Deserialize` that does not always give the same answer for
+        // the same bytes gets here: report the first error at the body.
+        Ok(_) => shape_error(Vec::new(), error, &value),
+    }
+}
+
+/// `json_invalid` at `["body", <byte offset>]`.
+fn json_invalid(bytes: &[u8], error: &serde_json::Error) -> ErrorDetail {
+    let offset = if error.classify() == serde_json::error::Category::Eof {
+        bytes.len()
+    } else {
+        byte_offset(bytes, error.line(), error.column())
+    };
+    let mut ctx = Map::new();
+    ctx.insert("error".to_owned(), Value::from(error.to_string()));
+    ErrorDetail::new(
+        "json_invalid",
+        Loc::new().key("body").index(offset),
+        "JSON decode error",
+        Value::Object(Map::new()),
+    )
+    .with_ctx(ctx)
+}
+
+/// The byte offset of `serde_json`'s 1-based `line` and `column`, where the
+/// column counts bytes from the start of the line.
+fn byte_offset(bytes: &[u8], line: usize, column: usize) -> usize {
+    let line_start = match line.checked_sub(2) {
+        None => 0,
+        Some(newlines_before) => bytes
+            .iter()
+            .enumerate()
+            .filter(|(_, byte)| **byte == b'\n')
+            .nth(newlines_before)
+            .map_or(bytes.len(), |(index, _)| index + 1),
+    };
+    (line_start + column.saturating_sub(1)).min(bytes.len())
+}
+
+/// The steps of a `serde_path_to_error` path, up to the first one it could
+/// not name.
+fn path_segments(path: &serde_path_to_error::Path) -> Vec<LocSegment> {
+    let mut segments = Vec::new();
+    for segment in path {
+        segments.push(match segment {
+            serde_path_to_error::Segment::Seq { index } => LocSegment::Index(*index),
+            serde_path_to_error::Segment::Map { key } => LocSegment::Key(key.clone()),
+            serde_path_to_error::Segment::Enum { variant } => LocSegment::Key(variant.clone()),
+            serde_path_to_error::Segment::Unknown => break,
+        });
+    }
+    segments
+}
+
+/// `missing` or `value_error` for JSON of the wrong shape, located at the
+/// longest prefix of `segments` that is a real path into `value`.
+fn shape_error(segments: Vec<LocSegment>, error: &serde_json::Error, value: &Value) -> ErrorDetail {
+    let mut path = Loc::new();
+    for segment in segments {
+        let longer: Loc = path.segments().iter().cloned().chain([segment]).collect();
+        if longer.resolve(value).is_none() {
+            break;
+        }
+        path = longer;
+    }
+    let input = path.resolve(value).cloned().unwrap_or(Value::Null);
+    let message = without_position(error);
+    let mut loc = Loc::new().key("body");
+    loc.extend(path.segments().iter().cloned());
+    match missing_field(&message) {
+        Some(field) => ErrorDetail::new("missing", loc.key(field), "Field required", input),
+        None => ErrorDetail::new("value_error", loc, message, input),
+    }
+}
+
+/// `serde_json`'s message without its ` at line L column C` suffix.
+fn without_position(error: &serde_json::Error) -> String {
+    let text = error.to_string();
+    let suffix = format!(" at line {} column {}", error.line(), error.column());
+    match text.strip_suffix(&suffix) {
+        Some(message) if error.line() != 0 => message.to_owned(),
+        _ => text,
+    }
+}
+
+/// The field name of serde's "missing field `<name>`" message. The name is
+/// everything between the first and the last backtick, so a name that holds
+/// a backtick is read whole.
+fn missing_field(message: &str) -> Option<&str> {
+    message.strip_prefix("missing field `")?.strip_suffix('`')
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{LocSegment, byte_offset, missing_field, shape_error};
+
+    #[test]
+    fn a_path_that_does_not_resolve_is_cut_to_its_longest_real_prefix() {
+        let Err(error) = serde_json::from_str::<u8>("\"x\"") else {
+            return;
+        };
+        let value = json!({"a": {"b": 1}});
+        let segments = vec![
+            LocSegment::Key("a".to_owned()),
+            LocSegment::Key("zz".to_owned()),
+            LocSegment::Key("b".to_owned()),
+        ];
+
+        let detail = shape_error(segments, &error, &value);
+
+        assert_eq!(detail.loc().to_value(), json!(["body", "a"]));
+        assert_eq!(detail.input(), &json!({"b": 1}));
+    }
+
+    #[test]
+    fn a_byte_offset_never_passes_the_end() {
+        assert_eq!(byte_offset(b"ab", 1, 99), 2);
+        assert_eq!(byte_offset(b"ab", 9, 1), 2);
+        assert_eq!(byte_offset(b"a\nb", 2, 1), 2);
+        assert_eq!(byte_offset(b"", 0, 0), 0);
+    }
+
+    #[test]
+    fn missing_field_reads_only_serdes_message() {
+        assert_eq!(missing_field("missing field `a`b`"), Some("a`b"));
+        assert_eq!(missing_field("missing field ``"), Some(""));
+        assert_eq!(missing_field("unknown field `a`"), None);
+        assert_eq!(missing_field("missing field `a"), None);
+    }
+}
