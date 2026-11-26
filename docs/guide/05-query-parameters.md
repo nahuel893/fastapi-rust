@@ -103,6 +103,14 @@ neither the bound nor the conversion; nothing is converted per request. A test
 sends a request without the parameters and checks that each value equals the
 published `schema.default`.
 
+A default must have a JSON form for that to hold. `serde_json` writes a NaN or
+infinite float as `null`, which a `number` schema does not accept, while the
+extractor would still hand the handler the NaN or infinity. So
+`Field::new("ratio").default(f64::NAN)` is refused when the route is
+registered: `Operation::add_parameter` rejects a parameter whose default is
+`null` under a schema that does not accept `null`, with
+`OperationError::InvalidDefault` naming the parameter.
+
 ## Decisions
 
 | Case | Behavior |
@@ -115,6 +123,7 @@ published `schema.default`.
 | No query string | the same as an empty one |
 | An item of a `Vec` that does not convert | located at its index: `["query","tags",1]` |
 | Two fields with one name, or an empty name | the route is rejected (`DuplicateParameter`, `EmptyParameterName`) |
+| A default with no JSON form (NaN, infinite floats) | the route is rejected (`InvalidDefault`) |
 | Two `Query` arguments in one handler | allowed when their names do not overlap; an overlap is `DuplicateParameter` |
 
 ## Every error, in declaration order
@@ -168,19 +177,26 @@ pub fn extract<P: Params>(source: &impl ParamSource) -> Result<P, ValidationErro
 pub fn describe<P: Params>(location: ParameterLocation, operation: &mut Operation) -> Result<(), OperationError>;
 ```
 
-`location` gives both the first key of every `loc` and the `in` of every
-documented parameter, so one source cannot report errors in one place and
-document them in another. `values` borrows from the source (`Cow::Borrowed`
+`location` gives the first key of every `loc` that `extract` reports. It is
+read once per extraction, so all the errors of one group are located in the
+same part of the request. `describe` does not read it: it runs when the route
+is registered, before any request exists, and takes its own `location`. The
+extractor author passes the same location to both, as `Query<T>` does with
+`ParameterLocation::Query`; nothing checks that the two agree. `values` borrows from the source (`Cow::Borrowed`
 when nothing had to be decoded), so reading a parameter copies nothing until
 `FromParam` builds the value. `RawParam::NotUnicode` is for sources that keep
 raw bytes, such as headers: it is reported as `string_unicode` with the same
 message `Path` uses. The query string never produces it, since invalid UTF-8
 is replaced by U+FFFD, as in Starlette.
 
-`QuerySource::new(query)` decodes the query string once into its
-`(name, value)` pairs; that list is the only allocation per request beyond the
-values themselves. Each field then scans it, which for the handful of
-parameters of a route is cheaper than building a map. There is no `dyn` and no
+`QuerySource::new(query)` decodes the query string into its `(name, value)`
+pairs: one list per request, plus one owned string for each name or value that
+had to be decoded (a `+` or a `%XX`), whether or not the route reads that
+parameter. Each `Query` argument of a handler decodes the query string again.
+Each field then scans the list, which for the handful of parameters of a route
+is cheaper than building a map, and `FromParam` builds the value from the
+borrowed text (a `String` field copies it). A field that fails also collects
+its errors in a list of its own. There is no `dyn` and no
 `Any` on the request path: `extract` is generic, and the tuple implementations
 of `ParamValues` (1 to 16 values, written by a macro like `PathParams`) read
 each field with its own type.
@@ -227,6 +243,7 @@ and reading three parameters, one of them from its default. The numbers are in
 | `title` in each schema | `"Skip"`, `"Limit"`, ... | none |
 | Integer text `1.0`, ` 1`, `1_000` | accepted (Pydantic) | `int_parsing`, as for path parameters (step 4) |
 | A default on an `Option` or a `Vec` | allowed | not available: `Field::default` needs a `FromParam` type |
+| Errors of several arguments (two `Query`, or `Path` and `Query`) | all reported in one `422` | each argument is an `axum` extractor, and `axum` stops at the first one that rejects: the `422` holds that argument's errors only. Within one `Query<T>`, every error is reported. Collecting across arguments comes in a later step |
 
 ## Running it
 
