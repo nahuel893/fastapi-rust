@@ -212,6 +212,26 @@ async fn text_that_is_not_utf_8_does_not_hide_the_other_parameters_errors() {
 }
 
 #[tokio::test]
+async fn an_escaped_brace_literal_is_not_taken_for_a_parameter() {
+    // `PathTemplate` rejects braces in a literal, but a plain `axum` router
+    // accepts them written twice: `{{ns}}` matches the text `{ns}`.
+    let router = axum::Router::new().route(
+        "/{{ns}}/{id}",
+        axum::routing::get(|Path(id): Path<String>| async move { id }),
+    );
+
+    let (status, _, body) = send_to(router, "GET", "/{ns}/c%FEb").await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        json!({"detail": [
+            {"type": "string_unicode", "loc": ["path", "id"], "msg": NOT_UNICODE, "input": "c%FEb"},
+        ]})
+    );
+}
+
+#[tokio::test]
 async fn a_literal_holding_an_invalid_escape_is_not_taken_for_the_parameter() {
     // `PathTemplate` rejects `%`, but a plain `axum` router accepts it.
     let router = axum::Router::new().route(

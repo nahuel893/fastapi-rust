@@ -385,7 +385,8 @@ fn from_raw_segments<T: PathParams>(parts: &Parts) -> Result<T, PathRejection> {
 
 /// Pairs each `{name}` segment of a route pattern with the raw segment of
 /// `path` at the same position. `None` when the two do not have the same
-/// number of segments, or the pattern has a catch-all (`{*rest}`).
+/// number of segments, or the pattern has a segment this function cannot
+/// read: a catch-all (`{*rest}`) or a parameter mixed with literal text.
 fn raw_segments<'p, 'r>(pattern: &'p str, path: &'r str) -> Option<Vec<(&'p str, &'r str)>> {
     let mut pattern_segments = pattern.split('/');
     let mut path_segments = path.split('/');
@@ -393,20 +394,36 @@ fn raw_segments<'p, 'r>(pattern: &'p str, path: &'r str) -> Option<Vec<(&'p str,
     loop {
         match (pattern_segments.next(), path_segments.next()) {
             (None, None) => return Some(pairs),
-            (Some(pattern), Some(raw)) => {
-                if let Some(name) = pattern
-                    .strip_prefix('{')
-                    .and_then(|rest| rest.strip_suffix('}'))
-                {
-                    if name.starts_with('*') {
-                        return None;
-                    }
-                    pairs.push((name, raw));
-                }
-            }
+            (Some(pattern), Some(raw)) => match pattern_segment(pattern)? {
+                PatternSegment::Param(name) => pairs.push((name, raw)),
+                PatternSegment::Literal => {}
+            },
             _ => return None,
         }
     }
+}
+
+/// What one segment of an `axum` route pattern is.
+enum PatternSegment<'p> {
+    Literal,
+    Param(&'p str),
+}
+
+/// Reads one segment of an `axum` route pattern. `None` for a catch-all and
+/// for a parameter mixed with literal text.
+///
+/// `axum` writes a literal brace twice, so `{{ns}}` is the literal `{ns}`,
+/// not a parameter.
+fn pattern_segment(segment: &str) -> Option<PatternSegment<'_>> {
+    let unescaped = segment.replace("{{", "").replace("}}", "");
+    if !unescaped.contains(['{', '}']) {
+        return Some(PatternSegment::Literal);
+    }
+    let name = segment.strip_prefix('{')?.strip_suffix('}')?;
+    if name.starts_with('*') || name.contains(['{', '}']) {
+        return None;
+    }
+    Some(PatternSegment::Param(name))
 }
 
 /// Decodes `%XX` escapes; anything else, including a malformed escape, is
