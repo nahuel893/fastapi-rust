@@ -395,7 +395,7 @@ async fn a_path_route_documents_its_parameters_and_the_422_response() {
             r#"{"parameters":["#,
             r#"{"name":"user_id","in":"path","required":true,"schema":{"type":"integer","minimum":0,"maximum":255}},"#,
             r#"{"name":"name","in":"path","required":true,"schema":{"type":"string"}}"#,
-            r#"],"responses":{"200":{"description":"Successful Response"},"422":{"description":"Validation Error"}}}"#
+            r#"],"responses":{"200":{"description":"Successful Response","content":{"text/plain; charset=utf-8":{"schema":{"type":"string"}}}},"422":{"description":"Validation Error"}}}"#
         )
     );
 }

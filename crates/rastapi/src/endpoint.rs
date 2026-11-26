@@ -1,21 +1,25 @@
-//! The handlers RastApi accepts: `axum` handlers whose arguments all
-//! describe themselves.
+//! The handlers RastApi accepts: `axum` handlers whose arguments and return
+//! type all describe themselves.
 
 use std::future::Future;
 
 use axum::handler::Handler;
 
 use crate::operation::{Operation, OperationError, OperationInput, RouteInfo};
+use crate::response::OperationOutput;
 
 /// A handler RastApi can register and document.
 ///
 /// It is implemented for the same functions as `axum`'s [`Handler`] (async
-/// functions and closures of up to 16 arguments), with one more requirement:
-/// every argument implements [`OperationInput`]. `T` is the same marker type
+/// functions and closures of up to 16 arguments), with two more
+/// requirements: every argument implements [`OperationInput`], and the
+/// return type implements [`OperationOutput`]. `T` is the same marker type
 /// `axum` uses to tell function shapes apart; it is inferred and never
 /// written by hand.
 ///
-/// The return type is not constrained beyond `axum`'s `IntoResponse`.
+/// A return type that cannot document itself, such as a response type from
+/// another crate, is accepted once wrapped in
+/// [`Undocumented`](crate::Undocumented).
 ///
 /// # Examples
 ///
@@ -34,11 +38,13 @@ use crate::operation::{Operation, OperationError, OperationInput, RouteInfo};
 /// let app = register(count_headers);
 /// ```
 pub trait Endpoint<T>: Handler<T, ()> {
-    /// Asks every argument, in order, to describe itself to `operation`.
+    /// Asks every argument, in order, to describe itself to `operation`,
+    /// then the return type.
     ///
     /// # Errors
     ///
-    /// Returns the first [`OperationError`] an argument reports.
+    /// Returns the first [`OperationError`] an argument or the return type
+    /// reports.
     ///
     /// # Examples
     ///
@@ -59,6 +65,10 @@ pub trait Endpoint<T>: Handler<T, ()> {
     /// describe_with(&|Path(id): Path<u32>| async move { id.to_string() }, &route, &mut operation)?;
     ///
     /// assert_eq!(operation.to_value()["parameters"][0]["schema"]["type"], "integer");
+    /// assert_eq!(
+    ///     operation.to_value()["responses"]["200"]["content"]["text/plain; charset=utf-8"]["schema"]["type"],
+    ///     "string",
+    /// );
     /// # Ok::<(), OperationError>(())
     /// ```
     fn describe(route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError>;
@@ -67,9 +77,11 @@ pub trait Endpoint<T>: Handler<T, ()> {
 impl<F, Fut> Endpoint<((),)> for F
 where
     F: Handler<((),), ()> + FnOnce() -> Fut,
+    Fut: Future,
+    Fut::Output: OperationOutput,
 {
-    fn describe(_: &RouteInfo<'_>, _: &mut Operation) -> Result<(), OperationError> {
-        Ok(())
+    fn describe(route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
+        <Fut::Output as OperationOutput>::describe(route, operation)
     }
 }
 
@@ -81,6 +93,7 @@ macro_rules! impl_endpoint {
         where
             F: Handler<(M, $($ty,)+), ()> + FnOnce($($ty,)+) -> Fut,
             Fut: Future,
+            Fut::Output: OperationOutput,
             $($ty: OperationInput,)+
         {
             fn describe(
@@ -88,7 +101,7 @@ macro_rules! impl_endpoint {
                 operation: &mut Operation,
             ) -> Result<(), OperationError> {
                 $($ty::describe(route, operation)?;)+
-                Ok(())
+                <Fut::Output as OperationOutput>::describe(route, operation)
             }
         }
     };

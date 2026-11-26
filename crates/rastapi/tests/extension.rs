@@ -50,7 +50,7 @@ fn build_errors(app: RastApi) -> Vec<RouteError> {
     app.into_router().unwrap_err().errors().to_vec()
 }
 
-const OK: &str = r#"{"responses":{"200":{"description":"Successful Response"}}}"#;
+const OK: &str = r#"{"responses":{"200":{"description":"Successful Response","content":{"text/plain; charset=utf-8":{"schema":{"type":"string"}}}}}}"#;
 
 // A header extractor, as a user would write it.
 
@@ -128,7 +128,7 @@ async fn user_extractors_document_themselves_and_work_at_request_time() {
         concat!(
             r#"{"parameters":[{"name":"x-api-key","in":"header","required":true,"schema":{"type":"string"}}],"#,
             r#""requestBody":{"content":{"text/plain":{"schema":{"type":"string"}}},"required":true},"#,
-            r#""responses":{"200":{"description":"Successful Response"}}}"#
+            r#""responses":{"200":{"description":"Successful Response","content":{"text/plain; charset=utf-8":{"schema":{"type":"string"}}}}}}"#
         )
     );
     assert_eq!(status, StatusCode::OK);
@@ -255,7 +255,7 @@ async fn path_parameters_come_first_in_template_order_then_the_rest_as_added() {
             r#"{"name":"x-api-key","in":"header","required":true,"schema":{"type":"string"}},"#,
             r#"{"name":"q","in":"query","required":false,"schema":{"anyOf":[{"type":"string"},{"type":"null"}]}},"#,
             r#"{"name":"session","in":"cookie","required":true,"schema":{"type":"string"}}"#,
-            r#"],"responses":{"200":{"description":"Successful Response"},"422":{"description":"Validation Error"}}}"#
+            r#"],"responses":{"200":{"description":"Successful Response","content":{"text/plain; charset=utf-8":{"schema":{"type":"string"}}}},"422":{"description":"Validation Error"}}}"#
         )
     );
 }
@@ -292,7 +292,7 @@ async fn a_template_parameter_nobody_declares_is_documented_as_a_required_string
         one.to_string(),
         concat!(
             r#"{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}],"#,
-            r#""responses":{"200":{"description":"Successful Response"}}}"#
+            r#""responses":{"200":{"description":"Successful Response","content":{"text/plain; charset=utf-8":{"schema":{"type":"string"}}}}}}"#
         )
     );
     assert_eq!(
@@ -301,7 +301,7 @@ async fn a_template_parameter_nobody_declares_is_documented_as_a_required_string
             r#"{"parameters":["#,
             r#"{"name":"user_id","in":"path","required":true,"schema":{"type":"string"}},"#,
             r#"{"name":"item_id","in":"path","required":true,"schema":{"type":"string"}}"#,
-            r#"],"responses":{"200":{"description":"Successful Response"}}}"#
+            r#"],"responses":{"200":{"description":"Successful Response","content":{"text/plain; charset=utf-8":{"schema":{"type":"string"}}}}}}"#
         )
     );
     assert_eq!((status, body.as_str()), (StatusCode::OK, "item"));

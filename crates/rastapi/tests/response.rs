@@ -8,7 +8,52 @@
 // does not reach them. A failed `unwrap` there is a failed test.
 #![allow(clippy::unwrap_used)]
 
-use rastapi::{JsonSchema, Operation, OperationError, ResponseDoc, Schema};
+use std::borrow::Cow;
+
+use axum::body::Body;
+use axum::extract::Request;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{Html, IntoResponse, Response};
+use http_body_util::BodyExt;
+use rastapi::{
+    Accepted, Created, Endpoint, Json, JsonSchema, Method, NoContent, Operation, OperationError,
+    OperationOutput, Path, PathTemplate, RastApi, ResponseDoc, RouteError, RouteInfo, Schema,
+    Status, Undocumented,
+};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+/// Sends `method path` to the app in-process; returns status, headers and body.
+async fn send(app: RastApi, method: &str, path: &str) -> (StatusCode, HeaderMap, String) {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .body(Body::empty())
+        .unwrap();
+    let response = app.into_router().unwrap().oneshot(request).await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, headers, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+/// The OpenAPI operation of `method` at `path`, as compact JSON text.
+async fn operation(app: RastApi, method: &str, path: &str) -> String {
+    let (status, _, body) = send(app, "GET", "/openapi.json").await;
+    assert_eq!(status, StatusCode::OK);
+    let document: Value = serde_json::from_str(&body).unwrap();
+    document["paths"][path][method].to_string()
+}
+
+/// The errors `into_router` reports for `app`.
+fn build_errors(app: RastApi) -> Vec<RouteError> {
+    app.into_router().unwrap_err().errors().to_vec()
+}
+
+/// The content type of a response, as the server sends it.
+fn content_type(headers: &HeaderMap) -> &str {
+    headers[header::CONTENT_TYPE].to_str().unwrap()
+}
 
 /// The rendering of an operation that documents nothing: the bytes every
 /// route had before responses were documented.
@@ -250,5 +295,379 @@ fn response_errors_explain_themselves() {
             "the handler documents the status 1000, which is not between 100 and 999",
             "the handler documents the 200 response with an empty content type",
         ]
+    );
+}
+
+// Return types, documented and answered.
+
+const TEXT: &str = r#"{"responses":{"200":{"description":"Successful Response","content":{"text/plain; charset=utf-8":{"schema":{"type":"string"}}}}}}"#;
+
+#[tokio::test]
+async fn json_documents_200_with_the_schema_of_its_value() {
+    let app = || RastApi::new().get("/ids", || async { Json(vec![1_u32, 2]) });
+
+    assert_eq!(
+        operation(app(), "get", "/ids").await,
+        r#"{"responses":{"200":{"description":"Successful Response","content":{"application/json":{"schema":{"type":"array","items":{"type":"integer","minimum":0,"maximum":4294967295}}}}}}}"#
+    );
+    let (status, headers, body) = send(app(), "GET", "/ids").await;
+    assert_eq!(
+        (status, content_type(&headers), body.as_str()),
+        (StatusCode::OK, "application/json", "[1,2]")
+    );
+}
+
+#[tokio::test]
+async fn a_json_value_documents_the_empty_schema() {
+    let app = RastApi::new().get("/", || async { Json(json!({"any": "thing"})) });
+
+    assert_eq!(
+        operation(app, "get", "/").await,
+        r#"{"responses":{"200":{"description":"Successful Response","content":{"application/json":{"schema":{}}}}}}"#
+    );
+}
+
+#[tokio::test]
+async fn text_documents_the_content_type_the_server_sends() {
+    let app = || {
+        RastApi::new()
+            .get("/string", || async { String::from("string") })
+            .get("/str", || async { "str" })
+            .get("/cow", || async { Cow::<'static, str>::Borrowed("cow") })
+    };
+
+    for path in ["/string", "/str", "/cow"] {
+        assert_eq!(operation(app(), "get", path).await, TEXT, "{path}");
+        let (status, headers, body) = send(app(), "GET", path).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(content_type(&headers), "text/plain; charset=utf-8");
+        assert_eq!(format!("/{body}"), path);
+    }
+}
+
+#[tokio::test]
+async fn html_documents_the_content_type_the_server_sends() {
+    let app = || RastApi::new().get("/", || async { Html("<p>hi</p>") });
+
+    assert_eq!(
+        operation(app(), "get", "/").await,
+        r#"{"responses":{"200":{"description":"Successful Response","content":{"text/html; charset=utf-8":{"schema":{"type":"string"}}}}}}"#
+    );
+    let (status, headers, body) = send(app(), "GET", "/").await;
+    assert_eq!(
+        (status, content_type(&headers), body.as_str()),
+        (StatusCode::OK, "text/html; charset=utf-8", "<p>hi</p>")
+    );
+}
+
+#[tokio::test]
+async fn unit_documents_200_without_content() {
+    let app = || RastApi::new().post("/ping", || async {});
+
+    assert_eq!(operation(app(), "post", "/ping").await, OK);
+    let (status, _, body) = send(app(), "POST", "/ping").await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, ""));
+}
+
+#[tokio::test]
+async fn status_answers_and_documents_its_code_never_200() {
+    let app = || {
+        RastApi::new().post("/items", || async {
+            let created: Status<201, Json<u32>> = Status(Json(7));
+            created
+        })
+    };
+
+    assert_eq!(
+        operation(app(), "post", "/items").await,
+        format!(r#"{{"responses":{{"201":{{"description":"Successful Response",{JSON_U32}}}}}}}"#)
+    );
+    let (status, headers, body) = send(app(), "POST", "/items").await;
+    assert_eq!(
+        (status, content_type(&headers), body.as_str()),
+        (StatusCode::CREATED, "application/json", "7")
+    );
+}
+
+async fn create() -> Created<Json<u32>> {
+    Status(Json(1))
+}
+
+async fn accept() -> Accepted<String> {
+    Status("queued".to_owned())
+}
+
+async fn remove() -> NoContent {
+    Status(())
+}
+
+#[tokio::test]
+async fn the_aliases_are_their_status() {
+    let app = || {
+        RastApi::new()
+            .post("/create", create)
+            .post("/accept", accept)
+            .delete("/remove", remove)
+    };
+
+    assert_eq!(
+        operation(app(), "post", "/create").await,
+        format!(r#"{{"responses":{{"201":{{"description":"Successful Response",{JSON_U32}}}}}}}"#)
+    );
+    assert_eq!(
+        operation(app(), "post", "/accept").await,
+        TEXT.replace("200", "202")
+    );
+    assert_eq!(
+        operation(app(), "delete", "/remove").await,
+        r#"{"responses":{"204":{"description":"Successful Response"}}}"#
+    );
+    assert_eq!(send(app(), "POST", "/create").await.0, StatusCode::CREATED);
+    assert_eq!(send(app(), "POST", "/accept").await.0, StatusCode::ACCEPTED);
+    let (status, _, body) = send(app(), "DELETE", "/remove").await;
+    assert_eq!((status, body.as_str()), (StatusCode::NO_CONTENT, ""));
+}
+
+#[test]
+fn content_under_a_body_less_status_is_a_registration_error() {
+    let errors = build_errors(
+        RastApi::new()
+            .get("/fine", || async {})
+            .delete("/items", || async {
+                let gone: Status<204, Json<u32>> = Status(Json(1));
+                gone
+            })
+            .get("/old", || async {
+                let same: Status<304, String> = Status(String::new());
+                same
+            }),
+    );
+
+    assert_eq!(
+        errors,
+        [
+            RouteError::InvalidHandler {
+                method: Method::Delete,
+                path: "/items".to_owned(),
+                error: OperationError::ResponseContentNotAllowed { status: 204 },
+            },
+            RouteError::InvalidHandler {
+                method: Method::Get,
+                path: "/old".to_owned(),
+                error: OperationError::ResponseContentNotAllowed { status: 304 },
+            },
+        ]
+    );
+    assert_eq!(
+        errors[0].to_string(),
+        "DELETE `/items`: the handler documents content for the 204 response, which has no body"
+    );
+}
+
+async fn find(Path(id): Path<u32>) -> Result<Json<u32>, Status<404, String>> {
+    if id == 1 {
+        Ok(Json(id))
+    } else {
+        Err(Status(format!("no item {id}")))
+    }
+}
+
+#[tokio::test]
+async fn a_result_documents_both_sides_after_the_arguments() {
+    let app = || RastApi::new().get("/items/{id}", find);
+
+    assert_eq!(
+        operation(app(), "get", "/items/{id}").await,
+        format!(
+            concat!(
+                r#"{{"parameters":[{{"name":"id","in":"path","required":true,"schema":{{"type":"integer","minimum":0,"maximum":4294967295}}}}],"#,
+                r#""responses":{{"#,
+                r#""200":{{"description":"Successful Response",{json}}},"#,
+                r#""404":{{"description":"Not Found","content":{{"text/plain; charset=utf-8":{{"schema":{{"type":"string"}}}}}}}},"#,
+                r#""422":{{"description":"Validation Error"}}}}}}"#,
+            ),
+            json = JSON_U32
+        )
+    );
+    assert_eq!(send(app(), "GET", "/items/1").await.0, StatusCode::OK);
+    let (status, _, body) = send(app(), "GET", "/items/2").await;
+    assert_eq!(
+        (status, body.as_str()),
+        (StatusCode::NOT_FOUND, "no item 2")
+    );
+}
+
+#[tokio::test]
+async fn a_result_whose_sides_agree_documents_the_response_once() {
+    let app = RastApi::new().get("/", || async { Ok::<_, String>(String::new()) });
+
+    assert_eq!(operation(app, "get", "/").await, TEXT);
+}
+
+#[test]
+fn a_result_whose_sides_disagree_on_one_status_is_a_registration_error() {
+    let errors =
+        build_errors(RastApi::new().get("/", || async { Ok::<_, Json<String>>(Json(1_u32)) }));
+
+    assert_eq!(
+        errors,
+        [RouteError::InvalidHandler {
+            method: Method::Get,
+            path: "/".to_owned(),
+            error: OperationError::ConflictingResponse { status: 200 },
+        }]
+    );
+}
+
+#[tokio::test]
+async fn types_whose_status_is_only_known_at_run_time_document_nothing() {
+    let app = || {
+        RastApi::new()
+            .get("/status", || async { StatusCode::IM_A_TEAPOT })
+            .get("/response", || async {
+                StatusCode::CREATED.into_response()
+            })
+            .get("/tuple", || async { (StatusCode::ACCEPTED, "tuple") })
+            .get("/undocumented", || async {
+                Undocumented((StatusCode::CREATED, Json(1_u32)))
+            })
+            .get("/error", || async {
+                Err::<Json<u32>, StatusCode>(StatusCode::GONE)
+            })
+    };
+
+    for path in ["/status", "/response", "/tuple", "/undocumented"] {
+        assert_eq!(operation(app(), "get", path).await, OK, "{path}");
+    }
+    assert_eq!(
+        operation(app(), "get", "/error").await,
+        format!(r#"{{"responses":{{"200":{{"description":"Successful Response",{JSON_U32}}}}}}}"#)
+    );
+    assert_eq!(
+        send(app(), "GET", "/status").await.0,
+        StatusCode::IM_A_TEAPOT
+    );
+    assert_eq!(send(app(), "GET", "/response").await.0, StatusCode::CREATED);
+    assert_eq!(send(app(), "GET", "/tuple").await.0, StatusCode::ACCEPTED);
+    let (status, _, body) = send(app(), "GET", "/undocumented").await;
+    assert_eq!((status, body.as_str()), (StatusCode::CREATED, "1"));
+    assert_eq!(send(app(), "GET", "/error").await.0, StatusCode::GONE);
+}
+
+#[tokio::test]
+async fn status_wrapping_an_undocumented_value_documents_nothing_but_answers_its_code() {
+    let app = || {
+        RastApi::new().get("/", || async {
+            let wrapped: Status<201, Undocumented<Response>> =
+                Status(Undocumented(StatusCode::OK.into_response()));
+            wrapped
+        })
+    };
+
+    assert_eq!(operation(app(), "get", "/").await, OK);
+    assert_eq!(send(app(), "GET", "/").await.0, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn status_overrides_every_status_its_value_documents() {
+    let app = || {
+        RastApi::new().get("/", || async {
+            let nested: Status<202, Status<201, String>> = Status(Status("x".to_owned()));
+            nested
+        })
+    };
+
+    assert_eq!(
+        operation(app(), "get", "/").await,
+        TEXT.replace("200", "202")
+    );
+    assert_eq!(send(app(), "GET", "/").await.0, StatusCode::ACCEPTED);
+}
+
+#[tokio::test]
+async fn a_head_request_to_a_status_route_answers_its_code_without_a_body() {
+    let app = RastApi::new().get("/", create);
+
+    let (status, _, body) = send(app, "HEAD", "/").await;
+
+    assert_eq!((status, body.as_str()), (StatusCode::CREATED, ""));
+}
+
+/// A return type written outside the crate: a JSON id answered with 201.
+struct NewId(u64);
+
+impl IntoResponse for NewId {
+    fn into_response(self) -> Response {
+        (StatusCode::CREATED, Json(self.0)).into_response()
+    }
+}
+
+impl OperationOutput for NewId {
+    fn describe(_route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
+        operation.add_response(201, ResponseDoc::content("application/json", u64::schema()))
+    }
+}
+
+#[tokio::test]
+async fn a_user_return_type_documents_itself() {
+    let app = || RastApi::new().post("/ids", || async { NewId(9) });
+
+    assert_eq!(
+        operation(app(), "post", "/ids").await,
+        r#"{"responses":{"201":{"description":"Successful Response","content":{"application/json":{"schema":{"type":"integer","minimum":0,"maximum":18446744073709551615}}}}}}"#
+    );
+    let (status, _, body) = send(app(), "POST", "/ids").await;
+    assert_eq!((status, body.as_str()), (StatusCode::CREATED, "9"));
+}
+
+#[test]
+fn a_handler_describes_its_return_type_without_an_app() {
+    fn describe<H: Endpoint<T>, T>(_handler: &H, route: &RouteInfo<'_>) -> Operation {
+        let mut operation = Operation::default();
+        H::describe(route, &mut operation).unwrap();
+        operation
+    }
+    let template = PathTemplate::parse("/items/{id}").unwrap();
+    let route = RouteInfo::new(Method::Post, &template);
+
+    let operation = describe(&create, &route);
+    assert_eq!(
+        operation.to_value()["responses"]["201"]["content"]["application/json"]["schema"],
+        json!({"type": "integer", "minimum": 0, "maximum": 4_294_967_295_u32})
+    );
+    let operation = describe(&find, &route);
+    assert_eq!(
+        operation.to_value()["responses"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        ["200", "404", "422"]
+    );
+}
+
+#[test]
+fn an_output_can_be_described_without_an_app() {
+    let template = PathTemplate::parse("/").unwrap();
+    let route = RouteInfo::new(Method::Get, &template);
+    let mut operation = Operation::default();
+
+    <Result<Created<Json<u32>>, Status<409, String>> as OperationOutput>::describe(
+        &route,
+        &mut operation,
+    )
+    .unwrap();
+
+    assert_eq!(
+        operation.to_value()["responses"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        ["201", "409"]
+    );
+    assert_eq!(
+        operation.to_value()["responses"]["409"]["description"],
+        "Conflict"
     );
 }

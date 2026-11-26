@@ -1,0 +1,311 @@
+//! What a handler answers, and how its return type documents it.
+//!
+//! When a route is registered, the handler's return type is asked to
+//! [`describe`](OperationOutput::describe) the responses it produces, after
+//! the arguments have described what they read. [`Json<T>`](crate::Json)
+//! documents a `200` with the schema of `T`, [`Status<CODE, T>`] moves what
+//! `T` documents to `CODE` and answers with `CODE`, and a `Result` documents
+//! both of its sides. A return type whose status is only known when the
+//! handler runs (`StatusCode`, `Response`, `(StatusCode, T)`) documents
+//! nothing; [`Undocumented`] does the same for any other response.
+
+use std::borrow::Cow;
+
+use axum::http::StatusCode;
+use axum::response::{Html, IntoResponse, Response};
+
+use crate::operation::{Operation, OperationError, ResponseDoc, RouteInfo};
+use crate::schema::{JsonSchema, Schema};
+
+/// The content type `axum` sends for text: `String`, `&str` and `Cow<str>`.
+const TEXT_PLAIN: &str = "text/plain; charset=utf-8";
+/// The content type `axum` sends for [`Html`].
+const TEXT_HTML: &str = "text/html; charset=utf-8";
+
+/// A handler return type that documents the response it produces.
+///
+/// Every return type of a handler registered on [`RastApi`](crate::RastApi)
+/// must implement it: when the route is registered, its `describe` runs once,
+/// after the arguments', to document the route's responses. It is
+/// implemented for:
+///
+/// | Return type | Documented as |
+/// |-------------|---------------|
+/// | [`Json<T>`](crate::Json), `T: Schema` | `200`, `application/json`, the schema of `T` |
+/// | `String`, `&'static str`, `Cow<'static, str>` | `200`, `text/plain; charset=utf-8`, a string |
+/// | [`Html<T>`] | `200`, `text/html; charset=utf-8`, a string |
+/// | `()` | `200`, no content |
+/// | [`Status<CODE, T>`] | what `T` documents, under `CODE` |
+/// | `Result<T, E>` | what `T` documents and what `E` documents |
+/// | `StatusCode`, `Response`, `(StatusCode, T)`, [`Undocumented<T>`] | nothing |
+///
+/// A route whose return type documents nothing is documented as
+/// `200 Successful Response` without content.
+///
+/// # Examples
+///
+/// A return type written outside the crate, always answered with `201`:
+///
+/// ```
+/// use axum::http::StatusCode;
+/// use axum::response::{IntoResponse, Response};
+/// use rastapi::{Json, Operation, OperationError, OperationOutput, RastApi, ResponseDoc, RouteInfo, Schema};
+///
+/// /// The id of a new resource.
+/// struct NewId(u64);
+///
+/// impl IntoResponse for NewId {
+///     fn into_response(self) -> Response {
+///         (StatusCode::CREATED, Json(self.0)).into_response()
+///     }
+/// }
+///
+/// impl OperationOutput for NewId {
+///     fn describe(_route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
+///         operation.add_response(201, ResponseDoc::content("application/json", u64::schema()))
+///     }
+/// }
+///
+/// let app = RastApi::new().post("/ids", || async { NewId(7) });
+/// ```
+pub trait OperationOutput {
+    /// Documents the responses this type produces in `operation`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`OperationError`] of the `Operation` method that refused
+    /// the description, such as [`OperationError::ConflictingResponse`]; the
+    /// route is then rejected with
+    /// [`RouteError::InvalidHandler`](crate::RouteError::InvalidHandler).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rastapi::{Created, Json, Method, Operation, OperationOutput, PathTemplate, RouteInfo};
+    ///
+    /// let template = PathTemplate::parse("/items")?;
+    /// let route = RouteInfo::new(Method::Post, &template);
+    /// let mut operation = Operation::default();
+    /// <Created<Json<String>> as OperationOutput>::describe(&route, &mut operation)?;
+    ///
+    /// assert_eq!(
+    ///     operation.to_value()["responses"]["201"]["content"]["application/json"]["schema"]["type"],
+    ///     "string",
+    /// );
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    fn describe(route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError>;
+}
+
+/// `T` answered with the status `CODE`: `Status<201, Json<Item>>`.
+///
+/// The response carries `CODE` whatever status `T` would have given, and the
+/// documentation lists what `T` documents under `CODE` instead of its own
+/// status. Build it with `Status(value)`; the code comes from the return
+/// type. [`Created`], [`Accepted`] and [`NoContent`] name the common codes.
+///
+/// `CODE` must be between 100 and 999, or the program does not compile. The
+/// check runs when the code is generated, so `cargo build` and `cargo test`
+/// report it; `cargo check` does not.
+/// Content under a status whose responses have no body (`1xx`, `204`, `205`,
+/// `304`), such as `Status<204, Json<T>>`, is rejected when the route is
+/// registered with [`OperationError::ResponseContentNotAllowed`].
+///
+/// Since `CODE` replaces any status `T` answers, wrapping a `Result` in
+/// `Status` sends its error side with `CODE` too. Wrap each side instead:
+/// `Result<Status<201, Json<Item>>, Status<409, String>>`.
+///
+/// # Examples
+///
+/// ```
+/// use rastapi::{Json, RastApi, Status};
+///
+/// async fn create() -> Status<201, Json<u32>> {
+///     Status(Json(1))
+/// }
+///
+/// let app = RastApi::new().post("/items", create);
+/// ```
+///
+/// A code outside `100..=999` is a compile error:
+///
+/// ```compile_fail
+/// use rastapi::{RastApi, Status};
+///
+/// async fn create() -> Status<1000, String> {
+///     Status(String::new())
+/// }
+///
+/// let app = RastApi::new().post("/items", create);
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct Status<const CODE: u16, T>(pub T);
+
+/// `T` answered with `201 Created`.
+///
+/// # Examples
+///
+/// ```
+/// use rastapi::{Created, Json, RastApi, Status};
+///
+/// async fn create() -> Created<Json<u32>> {
+///     Status(Json(1))
+/// }
+///
+/// let app = RastApi::new().post("/items", create);
+/// ```
+pub type Created<T> = Status<201, T>;
+
+/// `T` answered with `202 Accepted`.
+///
+/// # Examples
+///
+/// ```
+/// use rastapi::{Accepted, RastApi, Status};
+///
+/// async fn enqueue() -> Accepted<&'static str> {
+///     Status("queued")
+/// }
+///
+/// let app = RastApi::new().post("/jobs", enqueue);
+/// ```
+pub type Accepted<T> = Status<202, T>;
+
+/// An empty `204 No Content` answer.
+///
+/// # Examples
+///
+/// ```
+/// use rastapi::{NoContent, RastApi, Status};
+///
+/// async fn remove() -> NoContent {
+///     Status(())
+/// }
+///
+/// let app = RastApi::new().delete("/items/{id}", remove);
+/// ```
+pub type NoContent = Status<204, ()>;
+
+impl<const CODE: u16, T> Status<CODE, T> {
+    /// Fails to compile for a `CODE` outside `100..=999`, the range `http`
+    /// accepts. Evaluated wherever it is used, for each `CODE`.
+    const VALID: () = assert!(
+        CODE >= 100 && CODE <= 999,
+        "the status code of `Status` must be between 100 and 999"
+    );
+}
+
+impl<const CODE: u16, T: IntoResponse> IntoResponse for Status<CODE, T> {
+    fn into_response(self) -> Response {
+        let () = Self::VALID;
+        match StatusCode::from_u16(CODE) {
+            Ok(status) => (status, self.0).into_response(),
+            // `VALID` makes this unreachable; answer 500 rather than panic.
+            Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        }
+    }
+}
+
+impl<const CODE: u16, T: OperationOutput> OperationOutput for Status<CODE, T> {
+    fn describe(route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
+        let () = Self::VALID;
+        operation.with_status(CODE, |inner| T::describe(route, inner))
+    }
+}
+
+/// Any response, left out of the documentation on purpose.
+///
+/// Use it for a return type that does not implement [`OperationOutput`],
+/// such as a type from another crate, or to keep a response out of the
+/// document. The route is then documented as `200 Successful Response`
+/// without content, whatever it answers.
+///
+/// # Examples
+///
+/// ```
+/// use axum::http::StatusCode;
+/// use rastapi::{RastApi, Undocumented};
+///
+/// async fn legacy() -> Undocumented<(StatusCode, [(&'static str, &'static str); 1], &'static str)> {
+///     Undocumented((StatusCode::OK, [("x-legacy", "1")], "old"))
+/// }
+///
+/// let app = RastApi::new().get("/legacy", legacy);
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct Undocumented<T>(pub T);
+
+impl<T: IntoResponse> IntoResponse for Undocumented<T> {
+    fn into_response(self) -> Response {
+        self.0.into_response()
+    }
+}
+
+impl<T> OperationOutput for Undocumented<T> {
+    fn describe(_: &RouteInfo<'_>, _: &mut Operation) -> Result<(), OperationError> {
+        Ok(())
+    }
+}
+
+impl<T: Schema> OperationOutput for crate::Json<T> {
+    fn describe(_: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
+        operation.add_response(200, ResponseDoc::content("application/json", T::schema()))
+    }
+}
+
+/// Implements `OperationOutput` for text types, documented as a `200` plain
+/// text string.
+macro_rules! documents_text {
+    ($($ty:ty),*) => {
+        $(
+            impl OperationOutput for $ty {
+                fn describe(_: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
+                    operation.add_response(200, ResponseDoc::content(TEXT_PLAIN, JsonSchema::String))
+                }
+            }
+        )*
+    };
+}
+
+documents_text!(String, &'static str, Cow<'static, str>);
+
+impl<T> OperationOutput for Html<T> {
+    fn describe(_: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
+        operation.add_response(200, ResponseDoc::content(TEXT_HTML, JsonSchema::String))
+    }
+}
+
+impl OperationOutput for () {
+    fn describe(_: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
+        operation.add_response(200, ResponseDoc::empty())
+    }
+}
+
+impl<T: OperationOutput, E: OperationOutput> OperationOutput for Result<T, E> {
+    fn describe(route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
+        T::describe(route, operation)?;
+        E::describe(route, operation)
+    }
+}
+
+/// Implements `OperationOutput`, documenting nothing, for responses whose
+/// status is only known when the handler runs.
+macro_rules! documents_nothing {
+    ($($ty:ty),*) => {
+        $(
+            impl OperationOutput for $ty {
+                fn describe(_: &RouteInfo<'_>, _: &mut Operation) -> Result<(), OperationError> {
+                    Ok(())
+                }
+            }
+        )*
+    };
+}
+
+documents_nothing!(StatusCode, Response);
+
+impl<T> OperationOutput for (StatusCode, T) {
+    fn describe(_: &RouteInfo<'_>, _: &mut Operation) -> Result<(), OperationError> {
+        Ok(())
+    }
+}

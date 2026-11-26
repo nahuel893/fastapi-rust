@@ -9,7 +9,9 @@
 //! `/docs`. Typed path parameters ([`Path`]) are converted, rejected with a
 //! FastAPI-style `422` ([`ValidationError`]) when invalid, and documented.
 //! Every handler argument describes itself through [`OperationInput`], the
-//! extension point later extractors plug into. See the design document in
+//! extension point later extractors plug into; every return type documents
+//! the responses it produces through [`OperationOutput`], and [`Status`]
+//! sets their status code. See the design document in
 //! `docs/superpowers/specs/` for the roadmap.
 //!
 //! # Examples
@@ -41,6 +43,7 @@ mod path;
 mod path_template;
 mod query;
 mod registry;
+mod response;
 mod schema;
 mod validation;
 
@@ -59,6 +62,7 @@ pub use path::{Path, PathParams, PathRejection, PathSegment};
 pub use path_template::{PathTemplate, PathTemplateError, Segment};
 pub use query::{Query, QuerySource};
 pub use registry::{Method, RegistryError, RouteRegistry};
+pub use response::{Accepted, Created, NoContent, OperationOutput, Status, Undocumented};
 pub use schema::ObjectSchema;
 pub use schema::{JsonSchema, Schema};
 pub use validation::{ErrorDetail, Loc, LocSegment, ValidationError};

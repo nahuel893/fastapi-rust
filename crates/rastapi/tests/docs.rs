@@ -199,7 +199,7 @@ async fn the_document_does_not_list_the_page() {
         body,
         concat!(
             r#"{"openapi":"3.1.0","info":{"title":"RastApi","version":"0.1.0"},"#,
-            r#""paths":{"/items":{"get":{"responses":{"200":{"description":"Successful Response"}}}}}}"#
+            r#""paths":{"/items":{"get":{"responses":{"200":{"description":"Successful Response","content":{"text/plain; charset=utf-8":{"schema":{"type":"string"}}}}}}}}}"#
         )
     );
 }

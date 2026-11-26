@@ -514,7 +514,10 @@ async fn the_body_is_documented_with_its_schema_and_a_422_answer() {
                 "required": true
             },
             "responses": {
-                "200": {"description": "Successful Response"},
+                "200": {
+                    "description": "Successful Response",
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Item"}}}
+                },
                 "422": {"description": "Validation Error"}
             }
         })

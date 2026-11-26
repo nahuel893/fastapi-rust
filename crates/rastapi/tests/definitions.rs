@@ -691,7 +691,7 @@ mod app {
         assert_eq!(
             body,
             format!(
-                r##"{{"openapi":"3.1.0","info":{{"title":"RastApi","version":"0.1.0"}},"paths":{{"/items":{{"post":{{"requestBody":{{"content":{{"application/json":{{"schema":{{"$ref":"#/components/schemas/Item"}}}}}},"required":true}},"responses":{{"200":{{"description":"Successful Response"}}}}}}}}}},"components":{{"schemas":{{"Item":{}}}}}}}"##,
+                r##"{{"openapi":"3.1.0","info":{{"title":"RastApi","version":"0.1.0"}},"paths":{{"/items":{{"post":{{"requestBody":{{"content":{{"application/json":{{"schema":{{"$ref":"#/components/schemas/Item"}}}}}},"required":true}},"responses":{{"200":{{"description":"Successful Response","content":{{"text/plain; charset=utf-8":{{"schema":{{"type":"string"}}}}}}}}}}}}}}}},"components":{{"schemas":{{"Item":{}}}}}}}"##,
                 super::ITEM
             )
         );

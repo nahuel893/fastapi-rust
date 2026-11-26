@@ -35,13 +35,13 @@ async fn document(app: RastApi) -> String {
     body
 }
 
-const OK: &str = r#"{"responses":{"200":{"description":"Successful Response"}}}"#;
+const OK: &str = r#"{"responses":{"200":{"description":"Successful Response","content":{"text/plain; charset=utf-8":{"schema":{"type":"string"}}}}}}"#;
 
 // A handler that reads no path parameter still documents the template's
 // parameters, as required strings: an OpenAPI operation must list every
 // parameter of its path.
-const ID: &str = r#"{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"Successful Response"}}}"#;
-const NAME: &str = r#"{"parameters":[{"name":"name","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"Successful Response"}}}"#;
+const ID: &str = r#"{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"Successful Response","content":{"text/plain; charset=utf-8":{"schema":{"type":"string"}}}}}}"#;
+const NAME: &str = r#"{"parameters":[{"name":"name","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"Successful Response","content":{"text/plain; charset=utf-8":{"schema":{"type":"string"}}}}}}"#;
 
 #[tokio::test]
 async fn an_empty_app_has_no_paths() {
