@@ -11,10 +11,11 @@
 
 use std::borrow::Cow;
 
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 
-use crate::operation::{Operation, OperationError, ResponseDoc, RouteInfo};
+use crate::operation::{Operation, OperationError, ResponseDoc, RouteInfo, is_body_less};
 use crate::schema::{JsonSchema, Schema};
 
 /// The content type `axum` sends for text: `String`, `&str` and `Cow<str>`.
@@ -99,17 +100,21 @@ pub trait OperationOutput {
 
 /// `T` answered with the status `CODE`: `Status<201, Json<Item>>`.
 ///
-/// The response carries `CODE` whatever status `T` would have given, and the
-/// documentation lists what `T` documents under `CODE` instead of its own
-/// status. Build it with `Status(value)`; the code comes from the return
-/// type. [`Created`], [`Accepted`] and [`NoContent`] name the common codes.
+/// The response carries `CODE` whatever status `T` would have given, except
+/// a server error (`5xx`, such as `Json` failing to serialize), which is
+/// sent untouched. The documentation lists what `T` documents under `CODE`
+/// instead of its own status. Build it with `Status(value)`; the code comes
+/// from the return type. [`Created`], [`Accepted`] and [`NoContent`] name the
+/// common codes.
 ///
 /// `CODE` must be between 100 and 999, or the program does not compile. The
 /// check runs when the code is generated, so `cargo build` and `cargo test`
 /// report it; `cargo check` does not.
 /// Content under a status whose responses have no body (`1xx`, `204`, `205`,
 /// `304`), such as `Status<204, Json<T>>`, is rejected when the route is
-/// registered with [`OperationError::ResponseContentNotAllowed`].
+/// registered with [`OperationError::ResponseContentNotAllowed`]; whatever
+/// `T` answers, such a status is sent without a body, `Content-Type` or
+/// `Content-Length`.
 ///
 /// Since `CODE` replaces any status `T` answers, wrapping a `Result` in
 /// `Status` sends its error side with `CODE` too. Wrap each side instead:
@@ -196,13 +201,30 @@ impl<const CODE: u16, T> Status<CODE, T> {
 }
 
 impl<const CODE: u16, T: IntoResponse> IntoResponse for Status<CODE, T> {
+    /// Builds `T`'s response and gives it the status `CODE`.
+    ///
+    /// A server error (`5xx`) of `T`, such as `Json` failing to serialize,
+    /// is sent untouched: it is a failure, not the answer `CODE` names. For
+    /// a status whose responses have no body (`1xx`, `204`, `205`, `304`),
+    /// the body and its `Content-Type` and `Content-Length` are dropped.
     fn into_response(self) -> Response {
         let () = Self::VALID;
-        match StatusCode::from_u16(CODE) {
-            Ok(status) => (status, self.0).into_response(),
-            // `VALID` makes this unreachable; answer 500 rather than panic.
-            Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        let mut response = self.0.into_response();
+        if response.status().is_server_error() {
+            return response;
         }
+        let Ok(status) = StatusCode::from_u16(CODE) else {
+            // `VALID` makes this unreachable; answer 500 rather than panic.
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        *response.status_mut() = status;
+        if is_body_less(CODE) {
+            let headers = response.headers_mut();
+            headers.remove(header::CONTENT_TYPE);
+            headers.remove(header::CONTENT_LENGTH);
+            *response.body_mut() = Body::empty();
+        }
+        response
     }
 }
 

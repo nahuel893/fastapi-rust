@@ -825,3 +825,110 @@ async fn structs_used_across_routes_are_published_once_each() {
         (StatusCode::NOT_FOUND, r#"{"detail":"no user 3"}"#)
     );
 }
+
+// Corrections after adversarial verification.
+
+/// A value whose serialization always fails: `Json` answers it with `500`.
+struct BrokenSerialize;
+
+impl serde::Serialize for BrokenSerialize {
+    fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+        Err(serde::ser::Error::custom("cannot serialize"))
+    }
+}
+
+impl Schema for BrokenSerialize {
+    fn schema() -> JsonSchema {
+        JsonSchema::Any
+    }
+}
+
+#[tokio::test]
+async fn status_keeps_a_server_error_of_its_value() {
+    let app = || {
+        RastApi::new()
+            .post("/plain", || async { Json(BrokenSerialize) })
+            .post("/created", || async {
+                let created: Created<Json<BrokenSerialize>> = Status(Json(BrokenSerialize));
+                created
+            })
+            .get("/teapot", || async {
+                let not_an_error: Status<201, StatusCode> = Status(StatusCode::IM_A_TEAPOT);
+                not_an_error
+            })
+    };
+
+    let (plain_status, plain_headers, plain_body) = send(app(), "POST", "/plain").await;
+    let (status, headers, body) = send(app(), "POST", "/created").await;
+
+    assert_eq!(plain_status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        (status, content_type(&headers), body.as_str()),
+        (
+            plain_status,
+            content_type(&plain_headers),
+            plain_body.as_str()
+        )
+    );
+    assert_eq!(send(app(), "GET", "/teapot").await.0, StatusCode::CREATED);
+}
+
+/// Every way of reaching a body-less status with a value that has a body.
+fn body_less_app() -> RastApi {
+    RastApi::new()
+        .get("/s204-undocumented", || async {
+            let r: Status<204, Undocumented<Json<u32>>> = Status(Undocumented(Json(42)));
+            r
+        })
+        .get("/undocumented-s204", || async {
+            let r: Undocumented<Status<204, Json<u32>>> = Undocumented(Status(Json(42)));
+            r
+        })
+        .get("/s204-tuple", || async {
+            let r: Status<204, (StatusCode, Json<u32>)> = Status((StatusCode::OK, Json(42)));
+            r
+        })
+        .get("/s304-undocumented", || async {
+            let r: Status<304, Undocumented<String>> =
+                Status(Undocumented(String::from("body on 304")));
+            r
+        })
+        .get("/s205-undocumented", || async {
+            let r: Status<205, Undocumented<&'static str>> = Status(Undocumented("reset"));
+            r
+        })
+}
+
+#[tokio::test]
+async fn a_body_less_status_never_sends_a_body() {
+    for (path, code) in [
+        ("/s204-undocumented", StatusCode::NO_CONTENT),
+        ("/undocumented-s204", StatusCode::NO_CONTENT),
+        ("/s204-tuple", StatusCode::NO_CONTENT),
+        ("/s304-undocumented", StatusCode::NOT_MODIFIED),
+        ("/s205-undocumented", StatusCode::RESET_CONTENT),
+    ] {
+        let (status, headers, body) = send(body_less_app(), "GET", path).await;
+
+        assert_eq!((status, body.as_str()), (code, ""), "{path}");
+        assert_eq!(headers.get(header::CONTENT_TYPE), None, "{path}");
+        // `axum`'s router writes the exact length of the (empty) body.
+        assert!(
+            headers
+                .get(header::CONTENT_LENGTH)
+                .is_none_or(|length| length == "0"),
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_body_less_status_called_directly_sends_no_body() {
+    let response = Status::<204, Json<u32>>(Json(42)).into_response();
+
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(response.headers().get(header::CONTENT_TYPE), None);
+    assert_eq!(response.headers().get(header::CONTENT_LENGTH), None);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    assert!(bytes.is_empty());
+}

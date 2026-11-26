@@ -992,7 +992,7 @@ fn response_description(status: u16) -> &'static str {
 
 /// True for the statuses whose responses never carry a body (RFC 9110):
 /// `1xx`, `204 No Content`, `205 Reset Content` and `304 Not Modified`.
-fn is_body_less(status: u16) -> bool {
+pub(crate) fn is_body_less(status: u16) -> bool {
     (100..200).contains(&status) || matches!(status, 204 | 205 | 304)
 }
 
