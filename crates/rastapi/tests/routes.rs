@@ -617,14 +617,15 @@ mod reachability {
     }
 
     /// The routes RastApi accepts, in order, worked out with its public pure
-    /// core: the template parses, is not the reserved document path, and the
-    /// registry takes it.
+    /// core: the template parses, is not a reserved path, and the registry
+    /// takes it.
     fn accepted(routes: &[(Method, String)]) -> Vec<(Method, String)> {
         let mut registry = RouteRegistry::new();
         routes
             .iter()
             .filter(|(method, path)| {
                 path != "/openapi.json"
+                    && path != "/docs"
                     && PathTemplate::parse(path)
                         .is_ok_and(|template| registry.register(*method, template).is_ok())
             })
