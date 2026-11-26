@@ -327,12 +327,31 @@ Observed against FastAPI 0.165.0 with Pydantic 2.14.4.
 | `ctx.error` of `json_invalid` | Python's message (`Expecting value`) | `serde_json`'s message, with its line and column |
 | A value of the wrong type | Pydantic's type (`float_parsing`, ...) | `value_error` with serde's message, until step 8 |
 | A struct sent as a JSON array (`["W", 2.5]`) | `422` `model_attributes_type` | accepted: serde reads a struct from an array of its fields, in order |
-| A key twice in one object | accepted, the last one wins | `422` `value_error`, ``duplicate field `name` `` |
+| A body with several problems (`{}` for `Item`) | one error per problem (`name` and `price` missing) | one error: serde stops at the first problem it meets |
+| A key twice in one object | accepted, the last one wins | accepted when the body converts (a field the struct ignores, a `HashMap`: the last one wins); a struct field twice is `422` `value_error` ``duplicate field `name` ``; a body that fails for any reason and repeats a key reports that key (see above) |
+| `#[serde(flatten)]` fields and internally tagged enums | located at the field | located at the deepest place known to be right, often the outer object (see above) |
 | The schema of a struct | generated from the model | written by hand, until `#[derive(Schema)]` (step 7) |
 | The `422` response in OpenAPI | has a `content` schema (`HTTPValidationError`) | description only |
 
 The byte offsets of `json_invalid` agree with FastAPI's for ASCII bodies:
 FastAPI counts characters, RastApi counts bytes.
+
+### Known limits
+
+The second look on failure parses the body as a `serde_json::Value`, which
+the success path never builds. Two kinds of numbers behave differently
+there:
+
+- A number out of the range of `f64` (`1e400`) is skipped without complaint
+  in a field the struct ignores, so `{"name":"W","price":1,"extra":1e400}`
+  is accepted. When the same body fails for another reason, as
+  `{"name":"W","extra":1e400}` (no `price`), the `Value` cannot hold the
+  number and the error is `json_invalid` at the number instead of `missing`
+  `price`. A number out of range in a field the struct reads,
+  `{"name":"W","price":1e400}`, is `json_invalid` too, not `value_error`.
+- An integer past `u64::MAX` is held as the nearest `f64`, so the `input`
+  of its error is rounded: `18446744073709551616` for a `u64` is reported
+  with `input` `1.8446744073709552e+19`.
 
 ## Running it
 
