@@ -36,6 +36,10 @@ For the "hello" example the document is:
 }
 ```
 
+Since step 9 the `200` entry also lists what the handler returns (here,
+`"content": {"application/json": {"schema": {}}}`); the document above is the
+one this step produced.
+
 It says little yet: every operation answers `200`. Step 4 adds parameters, and
 later steps add request bodies, response models and errors. The point of
 starting now is that every later step adds a behavior and its documentation

@@ -29,9 +29,9 @@ async fn path_param(Path(item_id): Path<u32>) -> Json<Value> {
     Json(json!({"item_id": item_id}))
 }
 
-/// Scenario `query-params`. The benchmark crate has no `serde` derive, so the
-/// query is read as a map and each parameter converted by hand: `q`
-/// required, `skip` and `limit` unsigned with defaults 0 and 10.
+/// Scenario `query-params`. The query is read as a map and each parameter
+/// converted by hand: `q` required, `skip` and `limit` unsigned with
+/// defaults 0 and 10.
 async fn query_params(
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, StatusCode> {

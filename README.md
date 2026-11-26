@@ -12,9 +12,13 @@ Pre-release. The app checks and registers routes, serves them, publishes an
 OpenAPI 3.1 document listing them at `/openapi.json`, and serves interactive
 Swagger UI documentation drawn from it at `/docs`. A malformed or
 clashing route is a typed error reported when the app is built, never a panic.
-Typed path parameters (`Path<T>`) are converted, answered with FastAPI-style
-`422` errors when invalid, and documented. Query parameters, bodies and
-validation constraints are the next steps of the roadmap.
+Typed inputs are converted, answered with FastAPI-style `422` errors when
+invalid, and documented: path parameters (`Path<T>`), query parameters
+(`Query<T>`), headers and cookies (`Header<T>`, `Cookie<T>`) and JSON bodies
+(`Json<T>`). Return types document their responses and status codes
+(`Json<T>`, `Status<CODE, T>`, `Result<T, E>`), and structs are published once
+under `components.schemas`. `#[derive(Schema)]`, validation constraints and
+custom errors are the next steps of the roadmap.
 
 ## Quick start
 
@@ -37,7 +41,7 @@ cargo run -p rastapi --example hello
 curl http://127.0.0.1:8000/
 # {"message":"Hello World"}
 curl http://127.0.0.1:8000/openapi.json
-# {"openapi":"3.1.0","info":{"title":"RastApi","version":"0.1.0"},"paths":{"/":{"get":{"responses":{"200":{"description":"Successful Response"}}}}}}
+# {"openapi":"3.1.0","info":{"title":"RastApi","version":"0.1.0"},"paths":{"/":{"get":{"responses":{"200":{"description":"Successful Response","content":{"application/json":{"schema":{}}}}}}}}}
 ```
 
 Open <http://127.0.0.1:8000/docs> in a browser for the Swagger UI page. Its
@@ -73,6 +77,17 @@ curl http://127.0.0.1:8000/items/abc
 
 See [step 4 of the guide](docs/guide/04-path-parameters.md) for how handler
 arguments describe themselves, and how to write your own extractor.
+
+### More inputs and outputs
+
+Each has a runnable example in `crates/rastapi/examples/` and a guide chapter:
+
+| Feature | Example | Guide |
+|---|---|---|
+| Query parameters, defaults, optional and repeated values | `search` | [step 5](docs/guide/05-query-parameters.md) |
+| JSON bodies and named schemas | `json_body` | [step 6](docs/guide/06-json-body.md) |
+| Documented responses and status codes | `responses` | [step 9](docs/guide/09-responses.md) |
+| Headers and cookies | `headers_cookies` | [step 11](docs/guide/11-headers-and-cookies.md) |
 
 ## Documentation
 

@@ -255,7 +255,9 @@ The document now lists the parameter and the possible `422`:
 }
 ```
 
-An operation with no parameters is rendered exactly as before step 4.
+An operation with no parameters is rendered exactly as before step 4. Since
+step 9 the `200` entry also lists the content the handler returns; see
+[step 9](09-responses.md).
 
 Two more cases answer without running the handler:
 
