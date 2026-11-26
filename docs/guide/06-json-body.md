@@ -170,7 +170,7 @@ the handler in these cases, each pinned by a test in `tests/json.rs`:
 
 | Request | Answer |
 |---------|--------|
-| `Content-Type` absent, or not `application/json` nor `application/*+json` | `415`, `{"detail":"Expected request with `Content-Type: application/json`"}` |
+| `Content-Type` absent, sent more than once, or not `application/json` nor `application/<name>+json` (type and subtype HTTP tokens, `<name>` not empty; parameters after `;` allowed) | `415`, `{"detail":"Expected request with `Content-Type: application/json`"}` |
 | Body over the limit (2 MiB, or what `DefaultBodyLimit` sets) | `413`, `axum`'s answer |
 | Empty body | `422` `missing` at `["body"]`, `input` `null` |
 | Not JSON | `422` `json_invalid` at `["body", <byte offset>]`, `input` `{}`, `ctx.error` the `serde_json` message |

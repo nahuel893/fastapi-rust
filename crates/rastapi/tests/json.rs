@@ -653,3 +653,83 @@ mod properties {
         }
     }
 }
+
+/// Regressions found by the adversarial verification of step 6.
+mod regressions {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode, header};
+    use rastapi::Json;
+    use serde_json::json;
+    use tower::ServiceExt;
+
+    use super::{Item, app, detail};
+
+    #[tokio::test]
+    async fn malformed_json_media_types_are_415() {
+        for content_type in [
+            "application/+json",
+            "application/a/b+json",
+            "application/a b+json",
+            "application/xml, text/plain+json",
+            "/json",
+            "application/",
+            "application/json+",
+            "application /json",
+        ] {
+            let (status, _, _) =
+                super::send("/items", Some(content_type), r#"{"name":"W","price":1}"#).await;
+            assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{content_type}");
+        }
+    }
+
+    #[tokio::test]
+    async fn json_media_types_with_parameters_and_suffixes_still_pass() {
+        for content_type in [
+            "application/problem+json",
+            "application/vnd.a.b-c+json; charset=utf-8",
+            "application/json ; charset = utf-8",
+            "application/json;",
+        ] {
+            let (status, _, body) =
+                super::send("/items", Some(content_type), r#"{"name":"W","price":1}"#).await;
+            assert_eq!(status, StatusCode::OK, "{content_type}: {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn two_content_type_lines_are_415_in_either_order() {
+        for (first, second) in [
+            ("application/json", "text/plain"),
+            ("text/plain", "application/json"),
+            ("application/json", "application/json"),
+        ] {
+            let request = Request::post("/items")
+                .header(header::CONTENT_TYPE, first)
+                .header(header::CONTENT_TYPE, second)
+                .body(Body::from(r#"{"name":"W","price":1}"#))
+                .unwrap();
+            let response = app().into_router().unwrap().oneshot(request).await.unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "{first}, {second}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_raw_newline_in_a_string_is_located_at_the_newline() {
+        // serde_json reports this error at column 0 of the next line.
+        let detail = detail("/items", "{\"name\":\"a\nb\",\"price\":1}").await;
+
+        assert_eq!(detail[0]["type"], "json_invalid");
+        assert_eq!(detail[0]["loc"], json!(["body", 10]));
+    }
+
+    #[test]
+    fn a_raw_newline_on_a_later_line_is_located_at_it() {
+        let error = Json::<Item>::from_bytes(b"{\n\"name\":\"a\nb\"}").unwrap_err();
+
+        assert_eq!(error.details()[0].loc().to_value(), json!(["body", 11]));
+    }
+}

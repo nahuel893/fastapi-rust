@@ -31,8 +31,9 @@ const UNSUPPORTED_MEDIA_TYPE: &str = "Expected request with `Content-Type: appli
 ///
 /// As an argument (the last one, since it reads the body), `Json<T>`:
 ///
-/// - answers `415` unless the `Content-Type` is `application/json` or
-///   `application/<anything>+json` ([`JsonRejection::UnsupportedMediaType`]);
+/// - answers `415` unless the request has exactly one `Content-Type` and it
+///   is `application/json` or `application/<name>+json`, with any parameters
+///   ([`JsonRejection::UnsupportedMediaType`]);
 /// - answers `413` for a body over `axum`'s limit, 2 MiB unless changed with
 ///   [`DefaultBodyLimit`](axum::extract::DefaultBodyLimit)
 ///   ([`JsonRejection::Body`]);
@@ -153,8 +154,8 @@ impl<T: DeserializeOwned> Json<T> {
 #[non_exhaustive]
 #[derive(Debug)]
 pub enum JsonRejection {
-    /// The `Content-Type` is absent, or not `application/json` nor
-    /// `application/<anything>+json`. Answered `415` with
+    /// The `Content-Type` is absent, sent more than once, or not
+    /// `application/json` nor `application/<name>+json`. Answered `415` with
     /// `{"detail": "Expected request with `Content-Type: application/json`"}`.
     UnsupportedMediaType,
     /// The body could not be read: over the size limit (`413`) or a failure
@@ -227,24 +228,36 @@ impl<T: Schema> OperationInput for Json<T> {
     }
 }
 
-/// True for `application/json` and `application/<anything>+json`, with any
-/// parameters and in any case.
+/// True when the request has exactly one `Content-Type`, and it is
+/// `application/json` or `application/<name>+json`, in any case, with any
+/// parameters after `;`. The type and the subtype must be HTTP tokens and
+/// `<name>` must not be empty, so `application/+json` and a list of media
+/// types are refused.
 fn is_json(headers: &HeaderMap) -> bool {
-    let Some(text) = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-    else {
+    let mut values = headers.get_all(header::CONTENT_TYPE).iter();
+    let (Some(value), None) = (values.next(), values.next()) else {
+        return false;
+    };
+    let Ok(text) = value.to_str() else {
         return false;
     };
     let essence = text.split(';').next().unwrap_or_default().trim();
     let Some((kind, subtype)) = essence.split_once('/') else {
         return false;
     };
-    kind.eq_ignore_ascii_case("application")
-        && (subtype.eq_ignore_ascii_case("json")
-            || subtype
-                .rsplit_once('+')
-                .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("json")))
+    let json_subtype = subtype.eq_ignore_ascii_case("json")
+        || subtype
+            .rsplit_once('+')
+            .is_some_and(|(name, suffix)| !name.is_empty() && suffix.eq_ignore_ascii_case("json"));
+    kind.eq_ignore_ascii_case("application") && is_token(subtype) && json_subtype
+}
+
+/// True for a non-empty HTTP token (RFC 9110, section 5.6.2).
+fn is_token(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
 }
 
 /// The `422` detail for a body that `serde_json` refused as a `T` with
@@ -283,7 +296,8 @@ fn json_invalid(bytes: &[u8], error: &serde_json::Error) -> ErrorDetail {
 }
 
 /// The byte offset of `serde_json`'s 1-based `line` and `column`, where the
-/// column counts bytes from the start of the line.
+/// column counts bytes from the start of the line. Column 0 is the newline
+/// that ends the line before, as for a raw newline inside a string.
 fn byte_offset(bytes: &[u8], line: usize, column: usize) -> usize {
     let line_start = match line.checked_sub(2) {
         None => 0,
@@ -294,7 +308,11 @@ fn byte_offset(bytes: &[u8], line: usize, column: usize) -> usize {
             .nth(newlines_before)
             .map_or(bytes.len(), |(index, _)| index + 1),
     };
-    (line_start + column.saturating_sub(1)).min(bytes.len())
+    let offset = match column.checked_sub(1) {
+        Some(column) => line_start + column,
+        None => line_start.saturating_sub(1),
+    };
+    offset.min(bytes.len())
 }
 
 /// The steps of a `serde_path_to_error` path, up to the first one it could
