@@ -138,6 +138,19 @@ class ScenarioListTests(unittest.TestCase):
         self.assertEqual(paths["query-params"], ("GET", "/search?q=rust&limit=25"))
         self.assertEqual(paths["json-body"], ("POST", "/items"))
         self.assertEqual(paths["response-model"], ("GET", "/users/7"))
+        self.assertEqual(paths["headers-cookies"], ("GET", "/me"))
+
+    def test_headers_cookies_sends_a_header_and_two_cookies(self) -> None:
+        scenario = next(s for s in run.SCENARIOS if s.name == "headers-cookies")
+        self.assertEqual(
+            scenario.headers,
+            (("X-Token", "secret"), ("Cookie", "session=abc123; theme=dark")),
+        )
+
+    def test_other_scenarios_send_no_extra_header(self) -> None:
+        for scenario in run.SCENARIOS:
+            if scenario.name != "headers-cookies":
+                self.assertEqual(scenario.headers, (), scenario.name)
 
 
 class StrictJsonTests(unittest.TestCase):
@@ -218,6 +231,66 @@ class SendTests(unittest.TestCase):
         self.assertEqual(
             response, run.Response(200, "application/json", b'{"message":"Hello World"}')
         )
+
+
+class SendHeadersTests(unittest.TestCase):
+    def test_scenario_headers_are_sent_in_order(self) -> None:
+        received: list[list[tuple[str, str]]] = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                received.append(
+                    [(name, value) for name, value in self.headers.items()
+                     if name.lower() in ("x-token", "cookie", "content-type")]
+                )
+                body = b"{}"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        scenario = run.Scenario(
+            name="with-headers",
+            method="GET",
+            path="/me",
+            description="",
+            headers=(("X-Token", "secret"), ("Cookie", "a=1; b=2")),
+        )
+        server = http.server.HTTPServer((run.HOST, 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            response = run.send(scenario, server.server_address[1])
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(response.status, 200)
+        self.assertEqual(received, [[("X-Token", "secret"), ("Cookie", "a=1; b=2")]])
+
+
+class OhaCommandTests(unittest.TestCase):
+    def test_each_scenario_header_is_one_dash_h(self) -> None:
+        scenario = run.Scenario(
+            name="with-headers",
+            method="GET",
+            path="/me",
+            description="",
+            headers=(("X-Token", "secret"), ("Cookie", "a=1; b=2")),
+        )
+        command = run.oha_command("oha", scenario, 8123, 5, Path("out.json"))
+
+        pairs = [command[i + 1] for i, part in enumerate(command) if part == "-H"]
+        self.assertEqual(pairs, ["X-Token: secret", "Cookie: a=1; b=2"])
+        self.assertEqual(command[-1], f"http://{run.HOST}:8123/me")
+
+    def test_a_scenario_without_headers_has_no_dash_h(self) -> None:
+        command = run.oha_command("oha", PLAIN_JSON, 8123, 5, Path("out.json"))
+
+        self.assertNotIn("-H", command)
 
 
 class OhaReportTests(unittest.TestCase):

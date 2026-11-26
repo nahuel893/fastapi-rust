@@ -104,6 +104,8 @@ class Scenario:
     # path (an invalid body answered with 422) sets it; any other status, or
     # any connection error, fails the run.
     expected_status: int = 200
+    # Request headers sent with every request, in order, as (name, value).
+    headers: tuple[tuple[str, str], ...] = ()
 
 
 SCENARIOS = [
@@ -159,6 +161,19 @@ SCENARIOS = [
             "leaves the password out (a `User` struct built from the record and "
             "answered as `Json<User>` in RastApi and `axum`, a dict filtered by "
             "`response_model=User` in FastAPI)."
+        ),
+    ),
+    Scenario(
+        name="headers-cookies",
+        method="GET",
+        path="/me",
+        headers=(("X-Token", "secret"), ("Cookie", "session=abc123; theme=dark")),
+        description=(
+            "`GET /me` with `X-Token: secret` and `Cookie: session=abc123; theme=dark`, "
+            "returning `{\"token\":\"secret\",\"session\":\"abc123\",\"theme\":\"dark\"}`: "
+            "one required header and two required cookies (`Header<T>` and `Cookie<T>` "
+            "in RastApi, the header and the `Cookie` lines read by hand in `axum`, "
+            "`Header()` and `Cookie()` parameters in FastAPI)."
         ),
     ),
 ]
@@ -406,6 +421,8 @@ def send(scenario: Scenario, port: int) -> Response:
         headers = {}
         if scenario.content_type is not None:
             headers["Content-Type"] = scenario.content_type
+        for name, value in scenario.headers:
+            headers[name] = value
         connection.request(scenario.method, scenario.path, scenario.body, headers)
         answer = connection.getresponse()
         body = answer.read()
@@ -627,6 +644,8 @@ def oha_command(oha: str, scenario: Scenario, port: int, seconds: int, output: P
         command += ["-d", scenario.body.decode()]
     if scenario.content_type is not None:
         command += ["-T", scenario.content_type]
+    for name, value in scenario.headers:
+        command += ["-H", f"{name}: {value}"]
     return command + [f"http://{HOST}:{port}{scenario.path}"]
 
 

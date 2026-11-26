@@ -6,7 +6,7 @@
 use std::net::SocketAddr;
 use std::process::ExitCode;
 
-use rastapi::{Field, Json, ParamValues, Params, Path, Query, RastApi};
+use rastapi::{Cookie, Field, Header, Json, ParamValues, Params, Path, Query, RastApi};
 use rastapi_bench::{config_from_env_or_exit, run_on_runtime};
 use serde_json::{Value, json};
 
@@ -156,6 +156,53 @@ async fn response_model(Path(user_id): Path<u32>) -> Json<User> {
     Json(UserRecord::find(user_id).into())
 }
 
+/// The header of scenario `headers-cookies`.
+struct Token {
+    token: String,
+}
+
+impl Params for Token {
+    type Values = (String,);
+
+    fn fields() -> <Self::Values as ParamValues>::Fields {
+        (Field::new("x-token"),)
+    }
+
+    fn from_values((token,): Self::Values) -> Self {
+        Self { token }
+    }
+}
+
+/// The cookies of scenario `headers-cookies`.
+struct Session {
+    session: String,
+    theme: String,
+}
+
+impl Params for Session {
+    type Values = (String, String);
+
+    fn fields() -> <Self::Values as ParamValues>::Fields {
+        (Field::new("session"), Field::new("theme"))
+    }
+
+    fn from_values((session, theme): Self::Values) -> Self {
+        Self { session, theme }
+    }
+}
+
+/// Scenario `headers-cookies`.
+async fn headers_cookies(
+    Header(token): Header<Token>,
+    Cookie(session): Cookie<Session>,
+) -> Json<Value> {
+    Json(json!({
+        "token": token.token,
+        "session": session.session,
+        "theme": session.theme,
+    }))
+}
+
 fn main() -> ExitCode {
     let config = config_from_env_or_exit();
     let app = RastApi::new()
@@ -163,7 +210,8 @@ fn main() -> ExitCode {
         .get("/items/{item_id}", path_param)
         .get("/search", query_params)
         .post("/items", json_body)
-        .get("/users/{user_id}", response_model);
+        .get("/users/{user_id}", response_model)
+        .get("/me", headers_cookies);
     let addr = SocketAddr::from(([127, 0, 0, 1], config.port));
     match run_on_runtime(config.threads, app.serve(addr)) {
         Ok(Ok(())) => ExitCode::SUCCESS,

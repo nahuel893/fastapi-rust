@@ -6,7 +6,9 @@ same behavior. Handlers are ``async def`` so that they run on the event loop,
 like the Rust handlers, instead of in a thread pool.
 """
 
-from fastapi import FastAPI
+from typing import Annotated
+
+from fastapi import Cookie, FastAPI, Header
 from pydantic import BaseModel
 
 app = FastAPI()
@@ -64,3 +66,13 @@ async def response_model(user_id: int):
         "tags": ["admin", "math"],
         "password": "secret",
     }
+
+
+@app.get("/me")
+async def headers_cookies(
+    x_token: Annotated[str, Header()],
+    session: Annotated[str, Cookie()],
+    theme: Annotated[str, Cookie()],
+):
+    """Scenario ``headers-cookies``."""
+    return {"token": x_token, "session": session, "theme": theme}

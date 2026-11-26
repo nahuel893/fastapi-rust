@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 use std::process::ExitCode;
 
 use axum::extract::{Path, Query};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::get;
 use axum::routing::post;
 use axum::{Json, Router};
@@ -117,13 +117,41 @@ async fn response_model(Path(user_id): Path<u32>) -> Json<User> {
     Json(UserRecord::find(user_id).into())
 }
 
+/// Scenario `headers-cookies`. The header and the cookies are read by hand:
+/// `x-token` required, then `session` and `theme` required, the last pair of
+/// each name winning, over every `Cookie` line.
+async fn headers_cookies(headers: HeaderMap) -> Result<Json<Value>, StatusCode> {
+    let token = headers
+        .get("x-token")
+        .and_then(|value| value.to_str().ok())
+        .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+    let cookie = |name: &str| {
+        headers
+            .get_all(header::COOKIE)
+            .iter()
+            .filter_map(|line| line.to_str().ok())
+            .flat_map(|line| line.split(';'))
+            .filter_map(|pair| pair.split_once('='))
+            .filter(|(key, _)| key.trim() == name)
+            .map(|(_, value)| value.trim())
+            .next_back()
+            .ok_or(StatusCode::UNPROCESSABLE_ENTITY)
+    };
+    let session = cookie("session")?;
+    let theme = cookie("theme")?;
+    Ok(Json(
+        json!({"token": token, "session": session, "theme": theme}),
+    ))
+}
+
 async fn serve(addr: SocketAddr) -> std::io::Result<()> {
     let router = Router::new()
         .route("/", get(plain_json))
         .route("/items/{item_id}", get(path_param))
         .route("/search", get(query_params))
         .route("/items", post(json_body))
-        .route("/users/{user_id}", get(response_model));
+        .route("/users/{user_id}", get(response_model))
+        .route("/me", get(headers_cookies));
     let listener = TcpListener::bind(addr).await?;
     axum::serve(listener, router).await
 }
