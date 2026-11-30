@@ -20,8 +20,30 @@ mod derive_schema;
 ///   `Definitions::schema_of`, so that the named schemas of the fields are
 ///   registered too (recursive types included);
 /// - a field is optional when its type is spelled `Option<..>`, since serde
-///   reads a missing `Option` field as `None`; every other field is
-///   required.
+///   reads a missing `Option` field as `None`, or when it has a serde
+///   default; every other field is required.
+///
+/// The schema describes what serde reads and writes, so the `serde`
+/// attributes are read too. Supported, with the effect serde gives them:
+///
+/// | Attribute | Effect on the schema |
+/// |-----------|----------------------|
+/// | `#[serde(rename = "Name")]` on the struct | the component name |
+/// | `#[serde(rename_all = "...")]` on the struct | every property name, by serde's rule |
+/// | `#[serde(default)]`, `#[serde(default = "...")]` on the struct | every property optional |
+/// | `#[serde(rename = "...")]` on a field | the property name |
+/// | `#[serde(default)]`, `#[serde(default = "...")]` on a field | the property optional |
+/// | `#[serde(skip)]` on a field | the property left out |
+/// | `#[serde(skip_serializing_if = "...")]` on an optional field | none: the property is already optional |
+/// | `#[serde(crate = "...")]`, `#[serde(expecting = "...")]` | none |
+///
+/// Every other serde attribute is rejected at compile time, with an error
+/// at its key: `flatten`, `alias`, `deny_unknown_fields`, `tag`,
+/// `untagged`, `transparent`, `from`, `into`, `with` and the rest change
+/// the JSON shape in ways the schema cannot describe, and ignoring them
+/// would publish a schema that differs from the behavior. So are
+/// `skip_serializing_if` on a required field, and two fields with one JSON
+/// name.
 ///
 /// Generated code names everything by its full path (`::fastapi_rust::..`),
 /// so it needs no import, but the crate must be a dependency under the name
@@ -64,6 +86,18 @@ mod derive_schema;
 /// enum Color {
 ///     Red,
 ///     Green,
+/// }
+/// ```
+///
+/// A serde attribute the schema cannot follow:
+///
+/// ```compile_fail
+/// use fastapi_rust::Schema;
+///
+/// #[derive(Schema, serde::Deserialize)]
+/// #[serde(deny_unknown_fields)]
+/// struct Item {
+///     name: String,
 /// }
 /// ```
 ///

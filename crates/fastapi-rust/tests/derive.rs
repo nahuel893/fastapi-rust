@@ -444,3 +444,232 @@ fn a_derived_and_a_hand_written_type_of_one_name_clash_too() {
         }]
     );
 }
+
+// serde attributes: each supported one, checked against serde itself.
+
+#[derive(Schema, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Profile {
+    first_name: String,
+    #[serde(rename = "family")]
+    surname: String,
+    middle_name: Option<String>,
+}
+
+#[tokio::test]
+async fn rename_and_rename_all_name_the_properties_as_serde_does() {
+    let router = app::<Profile>().into_router().unwrap();
+
+    assert_eq!(
+        document(router).await,
+        expected_document(
+            "Profile",
+            r#""Profile":{"type":"object","properties":{"firstName":{"type":"string"},"family":{"type":"string"},"middleName":{"anyOf":[{"type":"string"},{"type":"null"}]}},"required":["firstName","family"]}"#
+        )
+    );
+    assert_agrees::<Profile>(
+        "Profile",
+        &json!({"firstName": "Ada", "family": "Lovelace", "middleName": "King"}),
+    )
+    .await;
+}
+
+/// One struct per rule of `rename_all`, with field names that tell the
+/// rules apart, a raw identifier among them.
+macro_rules! renamed {
+    ($($ident:ident => $rule:literal,)*) => {$(
+        #[derive(Schema, Serialize, Deserialize)]
+        #[serde(rename_all = $rule)]
+        struct $ident {
+            user_id: bool,
+            x: bool,
+            r#type: bool,
+            http2_ok_: bool,
+        }
+
+        impl $ident {
+            fn sample() -> Self {
+                Self { user_id: true, x: true, r#type: true, http2_ok_: true }
+            }
+        }
+    )*};
+}
+
+renamed! {
+    Lower => "lowercase",
+    Upper => "UPPERCASE",
+    Pascal => "PascalCase",
+    Camel => "camelCase",
+    Snake => "snake_case",
+    ScreamingSnake => "SCREAMING_SNAKE_CASE",
+    Kebab => "kebab-case",
+    ScreamingKebab => "SCREAMING-KEBAB-CASE",
+}
+
+/// What serde writes for `value`: the body the schema must describe.
+fn written(value: &impl Serialize) -> Value {
+    serde_json::to_value(value).unwrap()
+}
+
+#[tokio::test]
+async fn every_rename_all_rule_names_the_properties_as_serde_does() {
+    assert_agrees::<Lower>("Lower", &written(&Lower::sample())).await;
+    assert_agrees::<Upper>("Upper", &written(&Upper::sample())).await;
+    assert_agrees::<Pascal>("Pascal", &written(&Pascal::sample())).await;
+    assert_agrees::<Camel>("Camel", &written(&Camel::sample())).await;
+    assert_agrees::<Snake>("Snake", &written(&Snake::sample())).await;
+    assert_agrees::<ScreamingSnake>("ScreamingSnake", &written(&ScreamingSnake::sample())).await;
+    assert_agrees::<Kebab>("Kebab", &written(&Kebab::sample())).await;
+    assert_agrees::<ScreamingKebab>("ScreamingKebab", &written(&ScreamingKebab::sample())).await;
+
+    // The names themselves, so that a rule both sides get wrong is caught.
+    assert_eq!(
+        written(&Camel::sample()),
+        json!({"userId": true, "x": true, "type": true, "http2Ok": true})
+    );
+    assert_eq!(
+        written(&ScreamingKebab::sample()),
+        json!({"USER-ID": true, "X": true, "TYPE": true, "HTTP2-OK-": true})
+    );
+}
+
+mod invoice {
+    /// Named after the container's `rename`, so it does not clash with
+    /// `billing::Address`.
+    #[derive(fastapi_rust::Schema, serde::Serialize, serde::Deserialize)]
+    #[serde(rename = "InvoiceAddress")]
+    pub(super) struct Address {
+        street: String,
+    }
+}
+
+#[tokio::test]
+async fn the_container_rename_is_the_component_name() {
+    assert_eq!(
+        document(app::<invoice::Address>().into_router().unwrap()).await,
+        expected_document(
+            "InvoiceAddress",
+            r#""InvoiceAddress":{"type":"object","properties":{"street":{"type":"string"}},"required":["street"]}"#
+        )
+    );
+
+    let router = FastApi::new()
+        .post("/billing", echo::<billing::Address>)
+        .post("/invoice", echo::<invoice::Address>)
+        .into_router()
+        .unwrap();
+    let document: Value = serde_json::from_str(&document(router).await).unwrap();
+    let names: Vec<&String> = document["components"]["schemas"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    assert_eq!(names, ["Address", "InvoiceAddress"]);
+}
+
+fn ten() -> u8 {
+    10
+}
+
+#[derive(Schema, Serialize, Deserialize)]
+struct Settings {
+    name: String,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default = "ten")]
+    limit: u8,
+}
+
+#[tokio::test]
+async fn a_field_with_a_default_is_optional() {
+    let router = app::<Settings>().into_router().unwrap();
+
+    assert_eq!(
+        document(router.clone()).await,
+        expected_document(
+            "Settings",
+            r#""Settings":{"type":"object","properties":{"name":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},"limit":{"type":"integer","minimum":0,"maximum":255}},"required":["name"]}"#
+        )
+    );
+    assert_eq!(
+        post(router, r#"{"name":"a"}"#).await,
+        (
+            StatusCode::OK,
+            r#"{"name":"a","tags":[],"limit":10}"#.to_owned()
+        )
+    );
+    assert_agrees::<Settings>("Settings", &json!({"name": "a", "tags": ["b"], "limit": 3})).await;
+}
+
+#[derive(Default, Schema, Serialize, Deserialize)]
+#[serde(default)]
+struct Filters {
+    query: String,
+    archived: bool,
+}
+
+#[tokio::test]
+async fn a_container_default_makes_every_field_optional() {
+    let router = app::<Filters>().into_router().unwrap();
+
+    assert_eq!(
+        document(router).await,
+        expected_document(
+            "Filters",
+            r#""Filters":{"type":"object","properties":{"query":{"type":"string"},"archived":{"type":"boolean"}}}"#
+        )
+    );
+    assert_agrees::<Filters>("Filters", &json!({"query": "a", "archived": true})).await;
+}
+
+#[derive(Schema, Serialize, Deserialize)]
+struct Session {
+    user: String,
+    #[serde(skip)]
+    #[allow(dead_code)]
+    cache: Vec<u8>,
+}
+
+#[tokio::test]
+async fn a_skipped_field_is_not_published() {
+    let router = app::<Session>().into_router().unwrap();
+
+    assert_eq!(
+        document(router.clone()).await,
+        expected_document(
+            "Session",
+            r#""Session":{"type":"object","properties":{"user":{"type":"string"}},"required":["user"]}"#
+        )
+    );
+    // Sent anyway, it is ignored, as any key the schema does not list.
+    assert_eq!(
+        post(router, r#"{"user":"a","cache":[1]}"#).await,
+        (StatusCode::OK, r#"{"user":"a"}"#.to_owned())
+    );
+    assert_agrees::<Session>("Session", &json!({"user": "a"})).await;
+}
+
+#[derive(Schema, Serialize, Deserialize)]
+struct Note {
+    text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    author: Option<String>,
+}
+
+#[tokio::test]
+async fn skip_serializing_if_is_accepted_on_an_optional_field() {
+    let router = app::<Note>().into_router().unwrap();
+
+    assert_eq!(
+        document(router.clone()).await,
+        expected_document(
+            "Note",
+            r#""Note":{"type":"object","properties":{"text":{"type":"string"},"author":{"anyOf":[{"type":"string"},{"type":"null"}]}},"required":["text"]}"#
+        )
+    );
+    assert_eq!(
+        post(router, r#"{"text":"a"}"#).await,
+        (StatusCode::OK, r#"{"text":"a"}"#.to_owned())
+    );
+    assert_agrees::<Note>("Note", &json!({"text": "a", "author": "b"})).await;
+}

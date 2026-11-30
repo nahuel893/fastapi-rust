@@ -9,8 +9,9 @@
 use proc_macro2::TokenStream;
 use quote::{ToTokens, quote};
 use syn::ext::IdentExt;
-use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Fields, GenericArgument, Ident, PathArguments, Type};
+
+use self::serde_attributes::{ContainerAttributes, FieldAttributes};
 
 /// Expands `#[derive(Schema)]` on `input`: the impl, or one
 /// `compile_error!` per problem, each pointing at its cause.
@@ -24,7 +25,7 @@ pub(crate) fn derive_schema(input: TokenStream) -> TokenStream {
 /// What the derive reads from a struct.
 pub(crate) struct Model {
     ident: Ident,
-    /// The component name: the struct's name.
+    /// The component name: the struct's name, or its serde `rename`.
     name: String,
     properties: Vec<Property>,
 }
@@ -34,7 +35,8 @@ struct Property {
     /// The JSON key.
     name: String,
     ty: Type,
-    /// False when serde accepts an object without this key.
+    /// False when serde accepts an object without this key: the field is an
+    /// `Option`, or has a default.
     required: bool,
 }
 
@@ -43,11 +45,12 @@ struct Property {
 /// # Errors
 ///
 /// Every reason the schema cannot be derived, combined into one error, in
-/// source order: generic parameters, then the shape of the type (an enum, a
-/// union, a tuple or unit struct), then each `serde` attribute.
+/// source order: generic parameters, the shape of the type (an enum, a
+/// union, a tuple or unit struct), the struct's `serde` attributes, then
+/// each field's.
 pub(crate) fn parse(input: TokenStream) -> syn::Result<Model> {
     let input: DeriveInput = syn::parse2(input)?;
-    let mut errors = Errors::default();
+    let mut errors = Vec::new();
 
     if !input.generics.params.is_empty() {
         errors.push(syn::Error::new_spanned(
@@ -78,26 +81,52 @@ pub(crate) fn parse(input: TokenStream) -> syn::Result<Model> {
         }
     };
 
-    for attribute in serde_attributes(&input.attrs) {
-        errors.push(serde_not_read(attribute));
-    }
+    let container = ContainerAttributes::read(&input.attrs, &mut errors);
 
-    let mut properties = Vec::new();
+    let mut properties: Vec<Property> = Vec::new();
     for field in fields.iter().flat_map(|fields| &fields.named) {
-        for attribute in serde_attributes(&field.attrs) {
-            errors.push(serde_not_read(attribute));
-        }
+        let attributes = FieldAttributes::read(&field.attrs, &mut errors);
         let Some(ident) = &field.ident else { continue };
+        if attributes.skip {
+            continue;
+        }
+        let name = attributes.rename.unwrap_or_else(|| {
+            let name = ident.unraw().to_string();
+            container
+                .rename_all
+                .map_or_else(|| name.clone(), |rule| rule.apply(&name))
+        });
+        let required = !(is_option(&field.ty) || attributes.default || container.default);
+        if let (true, Some(key)) = (required, &attributes.skip_serializing_if) {
+            errors.push(serde_attributes::unsupported(
+                key,
+                "skip_serializing_if",
+                "answers may leave the field out, but requests must have it, and one schema describes both; make the field optional with `Option<..>` or `#[serde(default)]`",
+            ));
+        }
+        if properties.iter().any(|property| property.name == name) {
+            errors.push(syn::Error::new_spanned(
+                ident,
+                format!("two fields have the JSON name `{name}`"),
+            ));
+        }
         properties.push(Property {
-            name: ident.unraw().to_string(),
+            name,
             ty: field.ty.clone(),
-            required: !is_option(&field.ty),
+            required,
         });
     }
 
-    errors.finish()?;
+    if let Some(error) = errors.into_iter().reduce(|mut first, error| {
+        first.combine(error);
+        first
+    }) {
+        return Err(error);
+    }
     Ok(Model {
-        name: input.ident.unraw().to_string(),
+        name: container
+            .rename
+            .unwrap_or_else(|| input.ident.unraw().to_string()),
         ident: input.ident,
         properties,
     })
@@ -179,36 +208,7 @@ fn not_a_named_struct(cause: impl ToTokens, what: &str) -> syn::Error {
     )
 }
 
-fn serde_not_read(attribute: &syn::Attribute) -> syn::Error {
-    syn::Error::new(
-        attribute.span(),
-        "`#[derive(Schema)]` does not read `serde` attributes yet",
-    )
-}
-
-/// The `#[serde(...)]` attributes among `attributes`.
-fn serde_attributes(attributes: &[syn::Attribute]) -> impl Iterator<Item = &syn::Attribute> {
-    attributes
-        .iter()
-        .filter(|attribute| attribute.path().is_ident("serde"))
-}
-
-/// Errors gathered so that all of them are reported at once.
-#[derive(Default)]
-struct Errors(Option<syn::Error>);
-
-impl Errors {
-    fn push(&mut self, error: syn::Error) {
-        match &mut self.0 {
-            Some(first) => first.combine(error),
-            None => self.0 = Some(error),
-        }
-    }
-
-    fn finish(self) -> syn::Result<()> {
-        self.0.map_or(Ok(()), Err)
-    }
-}
+mod serde_attributes;
 
 #[cfg(test)]
 mod tests;

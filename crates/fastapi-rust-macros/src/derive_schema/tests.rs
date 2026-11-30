@@ -191,13 +191,237 @@ fn a_rejected_type_expands_to_compile_errors_only() {
     assert!(!expanded.contains("::fastapi_rust"), "{expanded}");
 }
 
+// serde attributes: what changes the JSON shape is read or rejected.
+
+/// The property list the derive generates for `source`, as
+/// `.required("name", ..)`/`.optional("name", ..)` calls, compacted.
+fn properties(source: &str) -> Vec<String> {
+    let expanded = compact(&derive_schema(tokens(source)));
+    expanded
+        .split(").")
+        .filter_map(|call| {
+            let call = call.trim_start_matches("::fastapi_rust::ObjectSchema::new()");
+            let call = call.trim_start_matches('.');
+            let (method, rest) = call.split_once("(\"")?;
+            let (name, _) = rest.split_once('"')?;
+            matches!(method, "required" | "optional").then(|| format!("{method} {name}"))
+        })
+        .collect()
+}
+
 #[test]
-fn a_serde_attribute_is_rejected_for_now() {
+fn supported_attributes_shape_the_properties() {
     assert_eq!(
-        error("struct Item { #[serde(default)] tags: Vec<String> }"),
+        properties(
+            r#"
+            #[serde(rename_all = "kebab-case", crate = "serde", expecting = "an item")]
+            struct Item {
+                #[serde(rename = "id")] item_id: u8,
+                first_name: String,
+                #[serde(default)] tags: Vec<String>,
+                #[serde(default = "ten")] limit: u8,
+                #[serde(skip)] cache: u8,
+                #[serde(skip_serializing_if = "Option::is_none")] note: Option<String>,
+                #[serde(skip_serializing_if = "Vec::is_empty", default)] labels: Vec<String>,
+            }
+            "#
+        ),
+        [
+            "required id",
+            "required first-name",
+            "optional tags",
+            "optional limit",
+            "optional note",
+            "optional labels",
+        ]
+    );
+}
+
+#[test]
+fn a_container_default_makes_every_field_optional() {
+    for attribute in ["default", r#"default = "Item::new""#] {
+        assert_eq!(
+            properties(&format!(
+                "#[serde({attribute})] struct Item {{ name: String, n: u8 }}"
+            )),
+            ["optional name", "optional n"],
+            "{attribute}"
+        );
+    }
+}
+
+#[test]
+fn the_container_rename_is_the_component_name() {
+    let expanded = compact(&derive_schema(tokens(
+        r#"#[serde(rename = "Thing")] struct Item { name: String }"#,
+    )));
+
+    assert!(expanded.contains(r#"reference("Thing")"#), "{expanded}");
+    assert!(expanded.contains(r#"define::<Self>("Thing""#), "{expanded}");
+}
+
+#[test]
+fn an_unknown_rename_rule_is_rejected_at_the_rule() {
+    assert_eq!(
+        error(r#"#[serde(rename_all = "Title Case")] struct Item { name: String }"#),
         (
-            "`#[derive(Schema)]` does not read `serde` attributes yet".to_owned(),
-            "#[serde(default)]".to_owned()
+            r#"unknown rename rule `Title Case`; expected one of "lowercase", "UPPERCASE", "PascalCase", "camelCase", "snake_case", "SCREAMING_SNAKE_CASE", "kebab-case", "SCREAMING-KEBAB-CASE""#.to_owned(),
+            r#""Title Case""#.to_owned()
         )
+    );
+}
+
+/// The message for `#[serde(<key>)]` rejected for `reason`.
+fn unsupported(key: &str, reason: &str) -> String {
+    format!("`#[derive(Schema)]` does not support `#[serde({key})]`: {reason}")
+}
+
+const TWO_NAMES: &str =
+    "a name for reading and another for writing cannot both be published; give one name";
+const OPAQUE: &str = "the derive does not know how it changes the JSON shape";
+
+#[test]
+fn container_attributes_that_change_the_shape_are_rejected_at_their_key() {
+    let shape = "it changes the JSON shape of the struct in a way the schema does not describe";
+    for (attribute, key, reason) in [
+        (
+            "deny_unknown_fields",
+            "deny_unknown_fields",
+            "serde then refuses keys the struct does not have, and the schema cannot say so",
+        ),
+        (r#"tag = "kind""#, "tag", shape),
+        (r#"content = "c""#, "content", shape),
+        ("untagged", "untagged", shape),
+        (
+            "transparent",
+            "transparent",
+            "the struct is read and written as its only field; write the `impl Schema` by hand, with that field's schema",
+        ),
+        (
+            r#"from = "Raw""#,
+            "from",
+            "the struct is read or written as another type; write the `impl Schema` by hand, with that type's schema",
+        ),
+        (
+            r#"try_from = "Raw""#,
+            "try_from",
+            "the struct is read or written as another type; write the `impl Schema` by hand, with that type's schema",
+        ),
+        (
+            r#"into = "Raw""#,
+            "into",
+            "the struct is read or written as another type; write the `impl Schema` by hand, with that type's schema",
+        ),
+        (
+            r#"rename(serialize = "A", deserialize = "B")"#,
+            "rename",
+            TWO_NAMES,
+        ),
+        (
+            r#"rename_all(serialize = "camelCase")"#,
+            "rename_all",
+            TWO_NAMES,
+        ),
+        (r#"remote = "Other""#, "remote", OPAQUE),
+        (r#"bound = "T: Clone""#, "bound", OPAQUE),
+        ("non_exhaustive", "non_exhaustive", OPAQUE),
+    ] {
+        assert_eq!(
+            error(&format!(
+                "#[serde({attribute})] struct Item {{ name: String }}"
+            )),
+            (unsupported(key, reason), key.to_owned()),
+            "{attribute}"
+        );
+    }
+}
+
+#[test]
+fn field_attributes_that_change_the_shape_are_rejected_at_their_key() {
+    let one_side = "the field is then read but not written, or written but not read, and one schema describes both; use `#[serde(skip)]` to leave it out of both";
+    let custom = "the field is read or written by custom code whose JSON shape the derive cannot know; write the `impl Schema` by hand";
+    for (attribute, key, reason) in [
+        (
+            "flatten",
+            "flatten",
+            "the properties of the inner type would have to be merged into this object, which the schema API cannot do; write the `impl Schema` by hand",
+        ),
+        (
+            r#"alias = "nom""#,
+            "alias",
+            "serde also reads the field under the alias, which the schema cannot list",
+        ),
+        ("skip_serializing", "skip_serializing", one_side),
+        ("skip_deserializing", "skip_deserializing", one_side),
+        (r#"with = "codec""#, "with", custom),
+        (
+            r#"serialize_with = "codec::write""#,
+            "serialize_with",
+            custom,
+        ),
+        (
+            r#"deserialize_with = "codec::read""#,
+            "deserialize_with",
+            custom,
+        ),
+        (r#"rename(deserialize = "nom")"#, "rename", TWO_NAMES),
+        ("borrow", "borrow", OPAQUE),
+        (r#"getter = "Item::name""#, "getter", OPAQUE),
+    ] {
+        assert_eq!(
+            error(&format!(
+                "struct Item {{ #[serde({attribute})] name: String }}"
+            )),
+            (unsupported(key, reason), key.to_owned()),
+            "{attribute}"
+        );
+    }
+}
+
+#[test]
+fn skip_serializing_if_is_rejected_on_a_required_field() {
+    assert_eq!(
+        error(r#"struct Item { #[serde(skip_serializing_if = "String::is_empty")] name: String }"#),
+        (
+            unsupported(
+                "skip_serializing_if",
+                "answers may leave the field out, but requests must have it, and one schema describes both; make the field optional with `Option<..>` or `#[serde(default)]`"
+            ),
+            "skip_serializing_if".to_owned()
+        )
+    );
+}
+
+#[test]
+fn two_fields_with_one_json_name_are_rejected_at_the_second() {
+    assert_eq!(
+        error(
+            r#"#[serde(rename_all = "UPPERCASE")] struct Item { #[serde(rename = "ID")] key: u8, id: u8 }"#
+        ),
+        (
+            "two fields have the JSON name `ID`".to_owned(),
+            "id".to_owned()
+        )
+    );
+}
+
+#[test]
+fn every_rejected_attribute_is_reported_in_source_order() {
+    let texts: Vec<String> = errors(
+        r#"
+        #[serde(deny_unknown_fields, tag = "t")]
+        struct Item {
+            #[serde(flatten, alias = "b")] a: Inner,
+            #[serde(with = "codec")] c: u8,
+        }
+        "#,
+    )
+    .into_iter()
+    .map(|(_, text)| text)
+    .collect();
+
+    assert_eq!(
+        texts,
+        ["deny_unknown_fields", "tag", "flatten", "alias", "with"]
     );
 }
