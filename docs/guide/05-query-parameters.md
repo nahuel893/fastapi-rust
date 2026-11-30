@@ -244,6 +244,7 @@ and reading three parameters, one of them from its default. The numbers are in
 | Integer text `1.0`, ` 1`, `1_000` | accepted (Pydantic) | `int_parsing`, as for path parameters (step 4) |
 | A default on an `Option` or a `Vec` | allowed | not available: `Field::default` needs a `FromParam` type |
 | Errors of several arguments (two `Query`, or `Path` and `Query`) | all reported in one `422`: path, query, header, cookie, then body | all reported in one `422`, in the order of the handler's arguments ([step 14](14-error-collection.md)) |
+| Value constraints (`Query(ge=1, le=100)`, `min_length`, ...) | declared on `Query()` | declared on the `Field` (`Field::new("limit").ge(1).le(100)`), checked and published ([step 8](08-validation.md)) |
 
 ## Running it
 

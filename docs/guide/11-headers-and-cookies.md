@@ -262,6 +262,7 @@ once the full measurement is run.
 | A cookie piece without `=` (`b`) | a cookie with the empty name and value `b` | skipped |
 | A cookie read as a `list` | not available: Starlette keeps one value per name | `Vec<T>`: every pair |
 | Errors of a header *and* a cookie argument | all reported, headers first | all reported, in the order of the handler's arguments ([step 14](14-error-collection.md)) |
+| Value constraints (`Header(min_length=4)`, `Cookie(max_length=3)`) | declared on `Header()` / `Cookie()` | declared on the `Field` (`Field::new("x-token").min_length(4)`), checked and published ([step 8](08-validation.md)) |
 
 ## Running it
 

@@ -236,8 +236,10 @@ object at that place happens to lack a field of the same name, it is still
 reported as `missing` there. The same rule turns a custom error that only
 reads like serde's, on a value that is not an object, into a `value_error`.
 
-Step 8 replaces `value_error` with Pydantic's error types (`float_parsing`,
-`string_type`, ...).
+Pydantic's error types for a value of the wrong type (`float_parsing`,
+`string_type`, ...) are not used yet: step 8 added value constraints
+(`gt`, `min_length`, ...) and kept serde's `value_error` for type errors
+(see [step 8](08-validation.md)).
 
 ### The response
 
@@ -330,13 +332,14 @@ Observed against FastAPI 0.165.0 with Pydantic 2.14.4.
 |------|---------|---------|
 | `Content-Type` absent or not JSON | `422` `model_attributes_type`, with the body text as `input` | `415` |
 | `ctx.error` of `json_invalid` | Python's message (`Expecting value`) | `serde_json`'s message, with its line and column |
-| A value of the wrong type | Pydantic's type (`float_parsing`, ...) | `value_error` with serde's message, until step 8 |
+| A value of the wrong type | Pydantic's type (`float_parsing`, ...) | `value_error` with serde's message |
 | A struct sent as a JSON array (`["W", 2.5]`) | `422` `model_attributes_type` | accepted: serde reads a struct from an array of its fields, in order |
 | A body with several problems (`{}` for `Item`) | one error per problem (`name` and `price` missing) | one error: serde stops at the first problem it meets |
 | A key twice in one object | accepted, the last one wins | accepted when the body converts (a field the struct ignores, a `HashMap`: the last one wins); a struct field twice is `422` `value_error` ``duplicate field `name` ``; a body that fails for any reason and repeats a key reports that key (see above) |
 | `#[serde(flatten)]` fields and internally tagged enums | located at the field | located at the deepest place known to be right, often the outer object (see above) |
 | The schema of a struct | generated from the model | written by hand, until `#[derive(Schema)]` (step 7) |
 | The `422` response in OpenAPI | has a `content` schema (`HTTPValidationError`) | description only |
+| Value constraints (`Field(gt=0)`, `min_length`, ...) | checked and published | checked and published when the type writes `Schema::validate` and applies its `Constraints` in `definitions` ([step 8](08-validation.md)) |
 
 The byte offsets of `json_invalid` agree with FastAPI's for ASCII bodies:
 FastAPI counts characters, fastapi-rust counts bytes.
