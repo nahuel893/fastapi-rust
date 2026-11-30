@@ -57,6 +57,11 @@ pub trait Schema {
 }
 ```
 
+> Later steps add two provided members, which a type may leave out: the
+> method `definitions` (step 6, named schemas) and the constant `OPTIONAL`
+> (step 7, true when serde reads a missing field of the type as a value, as
+> `Option<T>` does; see [step 7](07-derive-schema.md)).
+
 A type joins by implementing it:
 
 ```rust

@@ -4,11 +4,11 @@
 //! `i32`, `i64`, `isize`, `u8`, `u16`, `u32`, `u64` and `usize`; the
 //! floating point types `f32` and `f64`; `String`; and `Option<T>` and
 //! `Vec<T>` for any `T` that implements it. It is not implemented for `i128`,
-//! `u128`, `char` or `()`. `str` and `&T` have the schema of the text or value
-//! they point to, and `serde_json::Value` the empty schema, which accepts any
-//! JSON. Its result, a [`JsonSchema`], is a plain value: building and
-//! rendering it does no I/O, so the OpenAPI document can be assembled once at
-//! startup.
+//! `u128`, `char` or `()`. `str`, `&T` and `Box<T>` have the schema of the
+//! text or value they point to, and `serde_json::Value` the empty schema,
+//! which accepts any JSON. Its result, a [`JsonSchema`], is a plain value:
+//! building and rendering it does no I/O, so the OpenAPI document can be
+//! assembled once at startup.
 
 use serde_json::{Map, Number, Value, json};
 
@@ -363,7 +363,8 @@ pub trait Schema {
     ///
     /// A type documented by name defines its name here, with
     /// [`Definitions::define`], and returns [`JsonSchema::reference`] from
-    /// [`schema`](Schema::schema). `Option<T>` and `Vec<T>` forward to `T`.
+    /// [`schema`](Schema::schema). `Option<T>`, `Vec<T>`, `&T` and `Box<T>`
+    /// forward to `T`.
     /// Ask for a type's schema with [`Definitions::schema_of`], which calls
     /// both.
     ///
@@ -395,6 +396,33 @@ pub trait Schema {
     /// assert_eq!(definitions.finish().unwrap()[0].0, "Point");
     /// ```
     fn definitions(_definitions: &mut Definitions) {}
+
+    /// True when serde reads a missing field of this type as a value, so a
+    /// struct field of this type may be left out of a JSON object. Default:
+    /// `false`.
+    ///
+    /// serde reads a missing field through a deserializer that answers only
+    /// `deserialize_option`, with `None`, and fails with "missing field" for
+    /// everything else. So `Option<T>` sets it, and `Box<T>` and `&T`, which
+    /// read as `T`, forward `T`'s. Every other type of this crate leaves it
+    /// `false`, `serde_json::Value` included: it reads through
+    /// `deserialize_any`. A hand-written impl sets it only when the type's
+    /// `Deserialize` reads `None` from `deserialize_option`.
+    ///
+    /// `#[derive(Schema)]` publishes a field as optional when its type sets
+    /// it, or when the field has a serde default.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fastapi_rust::Schema;
+    ///
+    /// assert!(<Option<String>>::OPTIONAL);
+    /// assert!(<Box<Option<u8>>>::OPTIONAL);
+    /// assert!(!<Vec<Option<u8>>>::OPTIONAL);
+    /// assert!(!String::OPTIONAL);
+    /// ```
+    const OPTIONAL: bool = false;
 }
 
 impl Schema for bool {
@@ -528,6 +556,8 @@ impl Schema for String {
 }
 
 impl<T: Schema> Schema for Option<T> {
+    const OPTIONAL: bool = true;
+
     fn schema() -> JsonSchema {
         JsonSchema::nullable(T::schema())
     }
@@ -718,6 +748,8 @@ impl Schema for str {
 
 // A reference serializes as the value it points to.
 impl<T: Schema + ?Sized> Schema for &T {
+    const OPTIONAL: bool = T::OPTIONAL;
+
     fn schema() -> JsonSchema {
         T::schema()
     }
@@ -730,6 +762,8 @@ impl<T: Schema + ?Sized> Schema for &T {
 // A box serializes as the value it owns. It is what lets a type hold a value
 // of itself: `next: Option<Box<Node>>`.
 impl<T: Schema + ?Sized> Schema for Box<T> {
+    const OPTIONAL: bool = T::OPTIONAL;
+
     fn schema() -> JsonSchema {
         T::schema()
     }
