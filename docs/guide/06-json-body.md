@@ -74,6 +74,11 @@ is written by hand in this step, and it must agree with the struct; step 7's
 `#[derive(Schema)]` generates it from the struct, so the two cannot drift
 apart.
 
+> Since step 7, `#[derive(Schema)]` writes this impl for you, and reads the
+> `serde` attributes that change the JSON; see
+> [step 7](07-derive-schema.md). This chapter keeps the hand-written form,
+> which is still how a type the derive does not cover is documented.
+
 ## How a struct describes itself: a name and a reference
 
 A struct is documented once, under a name, in the document's

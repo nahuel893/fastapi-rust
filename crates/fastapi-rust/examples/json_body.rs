@@ -13,34 +13,17 @@
 //! <http://127.0.0.1:8000/openapi.json>, or try it at
 //! <http://127.0.0.1:8000/docs>.
 
-use fastapi_rust::{Definitions, FastApi, Json, JsonSchema, ObjectSchema, Schema, ServeError};
+use fastapi_rust::{FastApi, Json, Schema, ServeError};
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize)]
+// `#[derive(Schema)]` documents `Item` under `components.schemas`: `name`
+// and `price` required, the two `Option` fields optional.
+#[derive(Schema, Serialize, Deserialize)]
 struct Item {
     name: String,
     description: Option<String>,
     price: f64,
     tax: Option<f64>,
-}
-
-// Written by hand for now; `#[derive(Schema)]` (step 7) will generate it.
-impl Schema for Item {
-    fn schema() -> JsonSchema {
-        JsonSchema::reference("Item")
-    }
-
-    fn definitions(definitions: &mut Definitions) {
-        definitions.define::<Self>("Item", |definitions| {
-            JsonSchema::Object(
-                ObjectSchema::new()
-                    .required("name", definitions.schema_of::<String>())
-                    .optional("description", definitions.schema_of::<Option<String>>())
-                    .required("price", definitions.schema_of::<f64>())
-                    .optional("tax", definitions.schema_of::<Option<f64>>()),
-            )
-        });
-    }
 }
 
 async fn create_item(Json(item): Json<Item>) -> Json<Item> {
