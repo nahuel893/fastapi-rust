@@ -904,3 +904,74 @@ fn a_deprecated_model_derives_without_a_warning() {
         ]
     );
 }
+
+/// A line of a basket, written by hand: its quantity is 1 to 10.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Line {
+    qty: u8,
+}
+
+impl Line {
+    fn qty_rules() -> fastapi_rust::Constraints {
+        fastapi_rust::Constraints::new().ge(1).le(10)
+    }
+}
+
+impl Schema for Line {
+    fn schema() -> fastapi_rust::JsonSchema {
+        fastapi_rust::JsonSchema::reference("Line")
+    }
+
+    fn definitions(definitions: &mut fastapi_rust::Definitions) {
+        definitions.define::<Self>("Line", |definitions| {
+            fastapi_rust::JsonSchema::Object(fastapi_rust::ObjectSchema::new().required(
+                "qty",
+                Self::qty_rules().apply(definitions.schema_of::<u8>()),
+            ))
+        });
+    }
+
+    fn validate(&self, at: fastapi_rust::At<'_>, errors: &mut Vec<fastapi_rust::ErrorDetail>) {
+        Self::qty_rules().check(&self.qty, at.key("qty"), errors);
+    }
+}
+
+/// A derived struct holding constrained values, under renamed keys, inside
+/// a `Vec`, an `Option` and a `Box`; and a skipped one, never read.
+#[derive(Debug, Schema, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Basket {
+    #[serde(rename = "lines")]
+    items: Vec<Line>,
+    best_line: Option<Box<Line>>,
+    // Never read: the point is that it is not checked either.
+    #[allow(dead_code)]
+    #[serde(skip)]
+    scratch: Line,
+}
+
+#[tokio::test]
+async fn a_derived_struct_checks_the_constraints_of_its_fields() {
+    let router = || app::<Basket>().into_router().unwrap();
+
+    assert_eq!(
+        post(
+            router(),
+            r#"{"lines": [{"qty": 1}, {"qty": 0}], "bestLine": {"qty": 11}}"#
+        )
+        .await,
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            r#"{"detail":[{"type":"greater_than_equal","loc":["body","lines",1,"qty"],"msg":"Input should be greater than or equal to 1","input":0,"ctx":{"ge":1}},{"type":"less_than_equal","loc":["body","bestLine","qty"],"msg":"Input should be less than or equal to 10","input":11,"ctx":{"le":10}}]}"#
+                .to_owned()
+        )
+    );
+    // The skipped field holds a `Line` of quantity 0, which is not checked.
+    assert_eq!(
+        post(router(), r#"{"lines": [{"qty": 1}], "bestLine": null}"#).await,
+        (
+            StatusCode::OK,
+            r#"{"lines":[{"qty":1}],"bestLine":null}"#.to_owned()
+        )
+    );
+}

@@ -38,6 +38,8 @@ pub(crate) struct Model {
 pub(super) struct Property {
     /// The JSON key.
     pub(super) name: String,
+    /// The field, as the struct names it.
+    field: Ident,
     /// The field's type, without the parentheses or invisible groups around
     /// it.
     ty: Type,
@@ -117,6 +119,7 @@ pub(crate) fn parse(input: TokenStream) -> syn::Result<Model> {
         }
         properties.push(Property {
             name,
+            field: ident.clone(),
             ty: without_parentheses(&field.ty).clone(),
             default,
             skip_serializing_if: attributes.skip_serializing_if.filter(|_| !default),
@@ -151,6 +154,12 @@ impl Model {
     /// not the macro, knows. After the impl, one `const` assertion per
     /// `skip_serializing_if` field without a default makes a required type
     /// there a compile error, at the attribute's key.
+    ///
+    /// `validate` calls `validate` on every field the JSON object has, at
+    /// its JSON key, in declaration order: the constraints of the fields'
+    /// types (and of the items of a `Vec`, the value of an `Option` or a
+    /// `Box`) are checked where the schema publishes them. Skipped fields
+    /// are not read from the request, so they are not checked.
     pub(crate) fn to_impl(&self) -> TokenStream {
         let ident = &self.ident;
         let name = &self.name;
@@ -170,6 +179,13 @@ impl Model {
                         object.required(#key, definitions.schema_of::<#ty>())
                     };
                 }
+            }
+        });
+        let checks = self.properties.iter().map(|property| {
+            let key = &property.name;
+            let field = &property.field;
+            quote! {
+                ::fastapi_rust::Schema::validate(&self.#field, at.key(#key), errors);
             }
         });
         let assertions = self.properties.iter().filter_map(|property| {
@@ -197,6 +213,15 @@ impl Model {
                         #(#properties)*
                         ::fastapi_rust::JsonSchema::Object(object)
                     });
+                }
+
+                fn validate(
+                    &self,
+                    at: ::fastapi_rust::At<'_>,
+                    errors: &mut ::std::vec::Vec<::fastapi_rust::ErrorDetail>,
+                ) {
+                    #(#checks)*
+                    let _ = (at, errors);
                 }
             }
 

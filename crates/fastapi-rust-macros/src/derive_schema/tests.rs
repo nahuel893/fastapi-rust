@@ -77,6 +77,16 @@ fn the_expansion_is_the_hand_written_impl() {
                     ::fastapi_rust::JsonSchema::Object(object)
                 });
             }
+
+            fn validate(
+                &self,
+                at: ::fastapi_rust::At<'_>,
+                errors: &mut ::std::vec::Vec<::fastapi_rust::ErrorDetail>,
+            ) {
+                ::fastapi_rust::Schema::validate(&self.name, at.key("name"), errors);
+                ::fastapi_rust::Schema::validate(&self.tags, at.key("tags"), errors);
+                let _ = (at, errors);
+            }
         }
         "#,
     );
