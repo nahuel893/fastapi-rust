@@ -71,4 +71,7 @@ pub use registry::{Method, RegistryError, RouteRegistry};
 pub use response::{Accepted, Created, NoContent, OperationOutput, Status, Undocumented};
 pub use schema::ObjectSchema;
 pub use schema::{JsonSchema, Schema};
+// The derive lives in the macro namespace, so `use fastapi_rust::Schema;`
+// brings both the trait and the derive.
+pub use fastapi_rust_macros::Schema;
 pub use validation::{ErrorDetail, Loc, LocSegment, ValidationError};

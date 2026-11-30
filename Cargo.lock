@@ -120,6 +120,7 @@ name = "fastapi-rust"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "fastapi-rust-macros",
  "form_urlencoded",
  "http-body-util",
  "proptest",
@@ -133,6 +134,13 @@ dependencies = [
 [[package]]
 name = "fastapi-rust-macros"
 version = "0.1.0"
+dependencies = [
+ "fastapi-rust",
+ "proc-macro2",
+ "quote",
+ "serde",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "fastrand"
