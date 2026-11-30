@@ -1294,3 +1294,432 @@ impl<'a> At<'a> {
             })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Unit tests, and the property tests that mirror the theorems of
+    //! `proofs/FastapiRustProofs/Constraints.lean`, one test per theorem,
+    //! under the theorem's name. The oracles (`meets`, `conforms`) are
+    //! written here from the definitions, not from the code under test.
+
+    use proptest::prelude::*;
+    use serde_json::json;
+
+    use super::*;
+
+    /// Small integer bounds, in the range of the values generated, so that
+    /// a value often equals a bound and a float compares exactly with it.
+    fn int_bound() -> impl Strategy<Value = Option<Bound>> + Clone {
+        prop::option::of((-8_i64..8).prop_map(Bound::from))
+    }
+
+    /// Integer or half float bounds.
+    fn any_bound() -> impl Strategy<Value = Option<Bound>> + Clone {
+        prop::option::of(prop_oneof![
+            (-8_i64..8).prop_map(Bound::from),
+            (-16_i32..16).prop_map(|h| Bound::from(f64::from(h) / 2.0)),
+        ])
+    }
+
+    fn constraints(
+        bound: impl Strategy<Value = Option<Bound>> + Clone,
+    ) -> impl Strategy<Value = Constraints> {
+        (
+            bound.clone(),
+            bound.clone(),
+            bound.clone(),
+            bound,
+            prop::option::of(0_usize..6),
+            prop::option::of(0_usize..6),
+        )
+            .prop_map(|(gt, ge, lt, le, min_length, max_length)| Constraints {
+                gt,
+                ge,
+                lt,
+                le,
+                min_length,
+                max_length,
+            })
+    }
+
+    /// Text of up to 7 code points, ASCII and not, so that bytes and code
+    /// points differ.
+    fn text() -> impl Strategy<Value = String> {
+        prop::collection::vec(prop::sample::select(vec!['a', 'é', '😀', 'ß', 'z']), 0..8)
+            .prop_map(|chars| chars.into_iter().collect())
+    }
+
+    /// A value to measure: an integer, a half float, text, or nothing.
+    #[derive(Debug, Clone)]
+    enum Sample {
+        Integer(i128),
+        Float(f64),
+        Text(String),
+        Absent,
+    }
+
+    impl Sample {
+        fn measure(&self) -> Measure<'_> {
+            match self {
+                Sample::Integer(value) => Measure::Integer(*value),
+                Sample::Float(value) => Measure::Float(*value),
+                Sample::Text(text) => Measure::Text(text),
+                Sample::Absent => Measure::Absent,
+            }
+        }
+    }
+
+    fn sample() -> impl Strategy<Value = Sample> {
+        prop_oneof![
+            (-10_i128..10).prop_map(Sample::Integer),
+            (-20_i32..20).prop_map(|h| Sample::Float(f64::from(h) / 2.0)),
+            text().prop_map(Sample::Text),
+            Just(Sample::Absent),
+        ]
+    }
+
+    /// The bound of `kind`, as an `f64`: exact for the values generated.
+    #[allow(clippy::cast_precision_loss)]
+    fn as_f64(bound: Bound) -> f64 {
+        match bound.0 {
+            Num::Int(value) => value as f64,
+            Num::Float(value) => value,
+        }
+    }
+
+    /// The value as an `f64`, if it is a number: exact for the values
+    /// generated.
+    #[allow(clippy::cast_precision_loss)]
+    fn number(sample: &Sample) -> Option<f64> {
+        match sample {
+            Sample::Integer(value) => Some(*value as f64),
+            Sample::Float(value) => Some(*value),
+            Sample::Text(_) | Sample::Absent => None,
+        }
+    }
+
+    /// Whether `sample` meets the constraint `kind` of `c`, from the
+    /// definition: an unset constraint is met; a numeric one only judges
+    /// numbers, a length one only text, in code points. Lean: `meets`.
+    fn meets(c: &Constraints, kind: Kind, sample: &Sample) -> bool {
+        let numeric =
+            |bound: Option<Bound>, holds: fn(f64, f64) -> bool| match (bound, number(sample)) {
+                (Some(bound), Some(value)) => holds(value, as_f64(bound)),
+                _ => true,
+            };
+        let length = match sample {
+            Sample::Text(text) => Some(text.chars().count()),
+            _ => None,
+        };
+        match kind {
+            Kind::Gt => numeric(c.gt, |v, b| v > b),
+            Kind::Ge => numeric(c.ge, |v, b| v >= b),
+            Kind::Lt => numeric(c.lt, |v, b| v < b),
+            Kind::Le => numeric(c.le, |v, b| v <= b),
+            Kind::MinLength => c.min_length.zip(length).is_none_or(|(min, l)| l >= min),
+            Kind::MaxLength => c.max_length.zip(length).is_none_or(|(max, l)| l <= max),
+        }
+    }
+
+    /// Whether the JSON `instance` is valid against the JSON `schema`,
+    /// for the keywords fastapi-rust publishes, as JSON Schema 2020-12
+    /// defines them: `type`, the four bounds (numbers only), the two
+    /// lengths (strings only, in code points) and `anyOf`. Lean:
+    /// `conforms`, over every keyword of the schema.
+    fn conforms(schema: &Value, instance: &Value) -> bool {
+        let Value::Object(schema) = schema else {
+            return true;
+        };
+        if let Some(Value::Array(branches)) = schema.get("anyOf") {
+            if !branches.iter().any(|branch| conforms(branch, instance)) {
+                return false;
+            }
+        }
+        let type_ok = match schema.get("type").and_then(Value::as_str) {
+            Some("integer") => instance.as_f64().is_some_and(|value| value.fract() == 0.0),
+            Some("number") => instance.is_number(),
+            Some("string") => instance.is_string(),
+            Some("null") => instance.is_null(),
+            _ => true,
+        };
+        let bound = |key: &str| schema.get(key).and_then(Value::as_f64);
+        let numeric_ok = instance.as_f64().is_none_or(|value| {
+            bound("minimum").is_none_or(|b| value >= b)
+                && bound("exclusiveMinimum").is_none_or(|b| value > b)
+                && bound("maximum").is_none_or(|b| value <= b)
+                && bound("exclusiveMaximum").is_none_or(|b| value < b)
+        });
+        let length = |key: &str| schema.get(key).and_then(Value::as_u64);
+        let text_ok = instance.as_str().is_none_or(|text| {
+            let count = u64::try_from(text.chars().count()).unwrap_or(u64::MAX);
+            length("minLength").is_none_or(|min| count >= min)
+                && length("maxLength").is_none_or(|max| count <= max)
+        });
+        type_ok && numeric_ok && text_ok
+    }
+
+    /// The schema of a value like `sample`, before constraints.
+    fn base_schema(sample: &Sample) -> JsonSchema {
+        match sample {
+            Sample::Integer(_) => JsonSchema::Integer {
+                format: None,
+                minimum: None,
+                maximum: None,
+            },
+            Sample::Float(_) => JsonSchema::Number {
+                format: None,
+                minimum: None,
+                maximum: None,
+            },
+            Sample::Text(_) => JsonSchema::String,
+            Sample::Absent => JsonSchema::nullable(JsonSchema::String),
+        }
+    }
+
+    #[test]
+    fn integers_and_floats_compare_exactly() {
+        assert_eq!(
+            compare_int_float(9_007_199_254_740_993, 9_007_199_254_740_992.0),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(compare_int_float(3, 2.5), Some(Ordering::Greater));
+        assert_eq!(compare_int_float(-3, -2.5), Some(Ordering::Less));
+        assert_eq!(compare_int_float(-2, -2.5), Some(Ordering::Greater));
+        assert_eq!(compare_int_float(2, 2.0), Some(Ordering::Equal));
+        assert_eq!(
+            compare_int_float(i128::MAX, TWO_POW_127),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            compare_int_float(i128::MIN, -TWO_POW_127),
+            Some(Ordering::Equal)
+        );
+        assert_eq!(compare_int_float(0, f64::NAN), None);
+        assert_eq!(compare_int_float(0, f64::INFINITY), Some(Ordering::Less));
+        assert_eq!(
+            compare_int_float(0, f64::NEG_INFINITY),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(TWO_POW_127, 2_f64.powi(127));
+    }
+
+    #[test]
+    fn a_nan_value_meets_no_bound() {
+        let kinds: Vec<Kind> = Constraints::new()
+            .gt(0)
+            .le(1.5)
+            .violations(Measure::Float(f64::NAN))
+            .collect();
+        assert_eq!(kinds, [Kind::Le, Kind::Gt]);
+    }
+
+    #[test]
+    fn the_input_of_a_body_check_is_the_value_as_json() {
+        let mut errors = Vec::new();
+        Constraints::new()
+            .gt(1.5)
+            .check(&1.5_f32, At::root(), &mut errors);
+        Constraints::new()
+            .max_length(1)
+            .check("éé", At::root(), &mut errors);
+
+        assert_eq!(errors[0].input(), &json!(1.5));
+        assert_eq!(
+            errors[0].ctx(),
+            Some(&json!({"gt": 1.5}).as_object().cloned().unwrap_or_default())
+        );
+        assert_eq!(errors[1].input(), &json!("éé"));
+    }
+
+    #[test]
+    fn a_default_is_measured_from_its_json() {
+        let c = Constraints::new().ge(10);
+        assert_eq!(
+            c.default_problem(&json!(1)),
+            Some(ConstraintError::DefaultViolates { constraint: "ge" })
+        );
+        assert_eq!(c.default_problem(&json!(10)), None);
+        assert_eq!(
+            c.default_problem(&json!(9.5)),
+            Some(ConstraintError::DefaultViolates { constraint: "ge" })
+        );
+        assert_eq!(
+            Constraints::new()
+                .min_length(2)
+                .default_problem(&json!("é")),
+            Some(ConstraintError::DefaultViolates {
+                constraint: "min_length"
+            })
+        );
+    }
+
+    #[test]
+    fn a_float_interval_is_empty_only_when_its_bounds_cross_or_touch_exclusively() {
+        let number = JsonSchema::Number {
+            format: None,
+            minimum: None,
+            maximum: None,
+        };
+        assert!(Constraints::new().gt(1).lt(1.5).problem(&number).is_none());
+        assert!(Constraints::new().ge(1).le(1).problem(&number).is_none());
+        assert!(Constraints::new().gt(1).le(1).problem(&number).is_some());
+        assert!(
+            Constraints::new()
+                .gt(f64::MAX)
+                .problem(&<f64 as crate::schema::Schema>::schema())
+                .is_some()
+        );
+    }
+
+    proptest! {
+        /// Lean: `violations_sound`.
+        #[test]
+        fn violations_sound(c in constraints(any_bound()), sample in sample()) {
+            for kind in c.violations(sample.measure()) {
+                prop_assert!(!meets(&c, kind, &sample));
+            }
+        }
+
+        /// Lean: `violations_complete`.
+        #[test]
+        fn violations_complete(c in constraints(any_bound()), sample in sample()) {
+            let found: Vec<Kind> = c.violations(sample.measure()).collect();
+            for kind in Kind::ORDER {
+                if !meets(&c, kind, &sample) {
+                    prop_assert!(found.contains(&kind));
+                }
+            }
+        }
+
+        /// Lean: `violations_nodup`: each constraint at most once, in report
+        /// order.
+        #[test]
+        fn violations_nodup(c in constraints(any_bound()), sample in sample()) {
+            let found: Vec<Kind> = c.violations(sample.measure()).collect();
+            let expected: Vec<Kind> = Kind::ORDER.into_iter().filter(|kind| found.contains(kind)).collect();
+            prop_assert_eq!(found, expected);
+        }
+
+        /// Lean: `violations_nil_iff`: accepted exactly when every
+        /// constraint is met.
+        #[test]
+        fn violations_nil_iff(c in constraints(any_bound()), sample in sample()) {
+            let accepted = c.violations(sample.measure()).next().is_none();
+            prop_assert_eq!(accepted, Kind::ORDER.into_iter().all(|kind| meets(&c, kind, &sample)));
+        }
+
+        /// Lean: `check_iff_conforms` (C5): the check accepts exactly the
+        /// values that conform to the published schema.
+        #[test]
+        fn check_iff_conforms(c in constraints(any_bound()), sample in sample()) {
+            let schema = c.apply(base_schema(&sample)).to_value();
+            let instance = sample.measure().to_input();
+            let accepted = c.violations(sample.measure()).next().is_none();
+            prop_assert_eq!(accepted, conforms(&schema, &instance), "schema {}", schema);
+        }
+
+        /// Lean: `merge_conforms`: publishing a keyword into a schema that
+        /// may already have it keeps exactly the values both accept.
+        #[test]
+        fn merge_conforms(
+            lo in prop::option::of(-30_i128..30),
+            hi in prop::option::of(-30_i128..30),
+            c in constraints(int_bound()),
+            value in -40_i64..40,
+        ) {
+            let base = JsonSchema::Integer { format: None, minimum: lo, maximum: hi }.to_value();
+            let instance = json!(value);
+            let mut merged = base.clone();
+            if let Value::Object(object) = &mut merged {
+                for keyword in c.keywords() {
+                    publish(object, keyword);
+                }
+            }
+            let each = c.keywords().all(|keyword| {
+                let mut alone = Map::new();
+                alone.insert(keyword.name().to_owned(), keyword.to_json());
+                conforms(&Value::Object(alone), &instance)
+            });
+            prop_assert_eq!(conforms(&merged, &instance), conforms(&base, &instance) && each);
+        }
+
+        /// Lean: `published_conforms`: the schema of a bounded integer type
+        /// with constraints published into it accepts exactly what the
+        /// type's schema accepts and the check accepts.
+        #[test]
+        fn published_conforms(
+            lo in prop::option::of(-10_i128..10),
+            hi in prop::option::of(-10_i128..10),
+            c in constraints(any_bound()),
+            value in -12_i64..12,
+        ) {
+            let base = JsonSchema::Integer { format: None, minimum: lo, maximum: hi };
+            let instance = json!(value);
+            let published = c.apply(base.clone()).to_value();
+            let accepted = c.violations(Measure::Integer(i128::from(value))).next().is_none();
+            prop_assert_eq!(
+                conforms(&published, &instance),
+                conforms(&base.to_value(), &instance) && accepted,
+                "schema {}", published
+            );
+        }
+
+        /// Lean: `published_iff_accepts` (C5 for a parameter): a `u8`
+        /// query parameter accepts its text exactly when the number
+        /// conforms to the schema it publishes, the type's range and the
+        /// constraints merged.
+        #[test]
+        fn published_iff_accepts(
+            gt in prop::option::of(-300_i64..300),
+            ge in prop::option::of(-300_i64..300),
+            lt in prop::option::of(-300_i64..300),
+            le in prop::option::of(-300_i64..300),
+            value in -350_i64..350,
+        ) {
+            use crate::operation::ParameterLocation;
+            use crate::params::{Field, ParamValue, RawParam};
+            use crate::schema::Schema;
+
+            let mut field = Field::<u8>::new("n");
+            if let Some(bound) = gt { field = field.gt(bound); }
+            if let Some(bound) = ge { field = field.ge(bound); }
+            if let Some(bound) = lt { field = field.lt(bound); }
+            if let Some(bound) = le { field = field.le(bound); }
+            let published = field.constraints().apply(u8::schema()).to_value();
+            let text = value.to_string();
+            let mut errors = Vec::new();
+            let raw = [RawParam::Text(text.as_str().into())];
+            let accepted = u8::read(field, ParameterLocation::Query, raw.into_iter(), &mut errors).is_some();
+            prop_assert_eq!(accepted, errors.is_empty());
+            prop_assert_eq!(accepted, conforms(&published, &json!(value)), "schema {}", published);
+        }
+
+        /// Lean: `satisfiable_iff`: the check made when the app is built
+        /// refuses an integer constraint set exactly when no integer of
+        /// the type's range meets it.
+        #[test]
+        fn satisfiable_iff(
+            lo in prop::option::of(-20_i128..20),
+            hi in prop::option::of(-20_i128..20),
+            c in constraints(int_bound()),
+        ) {
+            let c = Constraints { min_length: None, max_length: None, ..c };
+            let exists = (-30_i128..30).any(|n| {
+                lo.is_none_or(|lo| lo <= n)
+                    && hi.is_none_or(|hi| n <= hi)
+                    && c.violations(Measure::Integer(n)).next().is_none()
+            });
+            prop_assert_eq!(c.integer_satisfiable(lo, hi), exists);
+        }
+
+        /// Lean: `length_satisfiable_iff`.
+        #[test]
+        fn length_satisfiable_iff(c in constraints(int_bound())) {
+            let exists = (0..8).any(|length| {
+                let text = "é".repeat(length);
+                c.violations(Measure::Text(&text)).next().is_none()
+            });
+            prop_assert_eq!(c.length_satisfiable(), exists);
+        }
+    }
+}

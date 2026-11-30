@@ -624,3 +624,62 @@ impl IntoResponse for ValidationError {
         response
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Property tests that mirror the theorems on `realPrefix` in
+    //! `proofs/FastapiRustProofs/ErrorLoc.lean`, under their names.
+
+    use proptest::prelude::*;
+    use serde_json::Value;
+
+    use super::{Loc, LocSegment};
+
+    fn loc() -> impl Strategy<Value = Loc> {
+        prop::collection::vec(
+            prop_oneof![
+                "[abc]".prop_map(LocSegment::Key),
+                (0_usize..3).prop_map(LocSegment::Index),
+            ],
+            0..4,
+        )
+        .prop_map(|segments| segments.into_iter().collect())
+    }
+
+    fn value() -> impl Strategy<Value = Value> {
+        let leaf = prop_oneof![
+            Just(Value::Null),
+            any::<i64>().prop_map(Value::from),
+            "[a-z]{0,3}".prop_map(Value::String),
+        ];
+        leaf.prop_recursive(4, 32, 3, |inner| {
+            prop_oneof![
+                prop::collection::vec(inner.clone(), 0..3).prop_map(Value::Array),
+                prop::collection::vec(("[abc]", inner), 0..3)
+                    .prop_map(|fields| Value::Object(fields.into_iter().collect())),
+            ]
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(4096))]
+
+        /// Lean: `realPrefix_resolves`: the prefix is a prefix of the
+        /// location, and it resolves, to the value returned with it.
+        #[test]
+        fn real_prefix_resolves(v in value(), loc in loc()) {
+            let (prefix, found) = loc.real_prefix(&v);
+            prop_assert!(loc.segments().starts_with(prefix.segments()));
+            prop_assert_eq!(prefix.resolve(&v), Some(found));
+        }
+
+        /// Lean: `realPrefix_of_resolves`: a location that resolves is kept
+        /// whole.
+        #[test]
+        fn real_prefix_of_resolves(v in value(), loc in loc()) {
+            if let Some(found) = loc.resolve(&v) {
+                prop_assert_eq!(loc.real_prefix(&v), (loc.clone(), found));
+            }
+        }
+    }
+}

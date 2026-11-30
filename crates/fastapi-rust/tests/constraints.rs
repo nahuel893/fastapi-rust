@@ -1144,3 +1144,136 @@ async fn an_unconstrained_json_body_is_read_and_documented_as_before() {
         r#"{"type":"object","properties":{"name":{"type":"string"},"qty":{"type":"integer","minimum":0,"maximum":255}},"required":["name","qty"]}"#
     );
 }
+
+// ---------------------------------------------------------------------------
+// Property tests mirroring the nested theorems of
+// `proofs/FastapiRustProofs/Constraints.lean`
+// ---------------------------------------------------------------------------
+
+mod nested {
+    use fastapi_rust::{Json, Loc};
+    use proptest::prelude::*;
+    use serde_json::{Value, json};
+
+    use super::Order;
+
+    fn text(max: usize) -> impl Strategy<Value = String> {
+        prop::collection::vec(prop::sample::select(vec!['a', 'é', '😀']), 0..max)
+            .prop_map(|chars| chars.into_iter().collect())
+    }
+
+    /// A price as a client may send it: an integer or a float.
+    fn price() -> impl Strategy<Value = Value> {
+        prop_oneof![
+            (-4_i64..4).prop_map(|n| json!(n)),
+            (-8_i32..8).prop_map(|h| json!(f64::from(h) / 2.0)),
+        ]
+    }
+
+    fn item() -> impl Strategy<Value = Value> {
+        (text(11), price(), 0_u8..16, prop::option::of(text(6))).prop_map(
+            |(name, price, qty, note)| {
+                let mut item = json!({"name": name, "price": price, "qty": qty});
+                if let (Some(note), Some(object)) = (note, item.as_object_mut()) {
+                    object.insert("note".to_owned(), json!(note));
+                }
+                item
+            },
+        )
+    }
+
+    fn order() -> impl Strategy<Value = Value> {
+        (prop::collection::vec(item(), 0..4), text(4))
+            .prop_map(|(items, code)| json!({"items": items, "code": code}))
+    }
+
+    /// Every violation of `order`, computed from the declarations of
+    /// `Item` and `Order` written out by hand, in the documented order:
+    /// fields in declaration order, list items by index, and in a field
+    /// `le`, `lt`, `ge`, `gt`, `min_length`, `max_length`.
+    fn expected(order: &Value) -> Vec<(Value, &'static str)> {
+        let length = |value: &Value| value.as_str().map_or(0, |text| text.chars().count());
+        let mut found = Vec::new();
+        for (index, item) in order["items"].as_array().into_iter().flatten().enumerate() {
+            let at = |field: &str| json!(["body", "items", index, field]);
+            let name = length(&item["name"]);
+            if name < 1 {
+                found.push((at("name"), "string_too_short"));
+            }
+            if name > 8 {
+                found.push((at("name"), "string_too_long"));
+            }
+            if item["price"].as_f64().is_some_and(|price| price <= 0.0) {
+                found.push((at("price"), "greater_than"));
+            }
+            let qty = item["qty"].as_u64().unwrap_or_default();
+            if qty > 10 {
+                found.push((at("qty"), "less_than_equal"));
+            }
+            if qty < 1 {
+                found.push((at("qty"), "greater_than_equal"));
+            }
+            if item["note"].is_string() && length(&item["note"]) > 3 {
+                found.push((at("note"), "string_too_long"));
+            }
+        }
+        if length(&order["code"]) < 2 {
+            found.push((json!(["body", "code"]), "string_too_short"));
+        }
+        found
+    }
+
+    /// The location without its leading `"body"`.
+    fn inside_body(loc: &Loc) -> Loc {
+        loc.segments().iter().skip(1).cloned().collect()
+    }
+
+    proptest! {
+        /// Lean: `validate_eq_leaves`: every violated constraint of every
+        /// value of the body is reported, once, in order, and nothing else.
+        #[test]
+        fn validate_eq_leaves(order in order()) {
+            let bytes = serde_json::to_vec(&order).unwrap_or_default();
+            let reported: Vec<(Value, String)> = match Json::<Order>::from_body(&bytes) {
+                Ok(_) => Vec::new(),
+                Err(error) => error
+                    .details()
+                    .iter()
+                    .map(|detail| (detail.loc().to_value(), detail.kind().to_owned()))
+                    .collect(),
+            };
+            let expected: Vec<(Value, String)> = expected(&order)
+                .into_iter()
+                .map(|(loc, kind)| (loc, kind.to_owned()))
+                .collect();
+            prop_assert_eq!(reported, expected);
+        }
+
+        /// Lean: `validate_nodup`: no error is reported twice.
+        #[test]
+        fn validate_nodup(order in order()) {
+            let bytes = serde_json::to_vec(&order).unwrap_or_default();
+            if let Err(error) = Json::<Order>::from_body(&bytes) {
+                let mut seen = Vec::new();
+                for detail in error.details() {
+                    let key = (detail.loc().to_value(), detail.kind().to_owned());
+                    prop_assert!(!seen.contains(&key), "{:?} twice", key);
+                    seen.push(key);
+                }
+            }
+        }
+
+        /// Lean: `leaves_resolve` (C6): every location is a real path into
+        /// the body, and its `input` is the value there, as sent.
+        #[test]
+        fn leaves_resolve(order in order()) {
+            let bytes = serde_json::to_vec(&order).unwrap_or_default();
+            if let Err(error) = Json::<Order>::from_body(&bytes) {
+                for detail in error.details() {
+                    prop_assert_eq!(detail.loc().segments().first(), Some(&fastapi_rust::LocSegment::Key("body".to_owned())));
+                    prop_assert_eq!(inside_body(detail.loc()).resolve(&order), Some(detail.input()));
+                }
+            }
+        }
+    }
+}

@@ -547,17 +547,10 @@ fn path_segments(path: &serde_path_to_error::Path) -> Vec<LocSegment> {
 /// custom error that reads like a missing field, are a `value_error` at the
 /// deepest place known to be right, with serde's message.
 fn shape_error(segments: Vec<LocSegment>, error: &serde_json::Error, value: &Value) -> ErrorDetail {
-    let mut path = Loc::new();
-    let mut whole = true;
-    for segment in segments {
-        let longer: Loc = path.segments().iter().cloned().chain([segment]).collect();
-        if longer.resolve(value).is_none() {
-            whole = false;
-            break;
-        }
-        path = longer;
-    }
-    let input = path.resolve(value).cloned().unwrap_or(Value::Null);
+    let wanted = segments.len();
+    let (path, input) = segments.into_iter().collect::<Loc>().real_prefix(value);
+    let whole = path.segments().len() == wanted;
+    let input = input.clone();
     let message = without_position(error);
     let mut loc = Loc::new().key("body");
     loc.extend(path.segments().iter().cloned());

@@ -13,6 +13,7 @@ the error collection of `crates/fastapi-rust/src/path.rs`:
 | `Loc::resolve`                               | `resolve`   |
 | `PathParams::from_params` for tuples, which  | `collect`   |
 | reads every position and keeps the failures  |             |
+| `Loc::real_prefix`                           | `realPrefix` |
 
 JSON scalars (strings, numbers, booleans) are all `scalar`: resolution never
 looks inside one. An object is an association list; `serde_json::Map` never
@@ -26,11 +27,14 @@ is a pair whose `ok` is false, reported with its raw segment as `input`. Path pa
 duplicates (`DuplicateParamName`, proven in `PathTemplate.lean`).
 
 Theorems: `resolve_append`, `collect_sound`, `collect_complete`,
-`collect_loc_resolves`, `collect_path_loc_resolves`. `resolve_append` has a
-property test of the same name in `crates/fastapi-rust/tests/validation.rs`; the
-four `collect_` theorems have property tests of the same names in
-`crates/fastapi-rust/tests/path.rs`, which go through HTTP, with segments that are
-and are not valid UTF-8.
+`collect_loc_resolves`, `collect_path_loc_resolves`, and, from step 8,
+`realPrefix_resolves` and `realPrefix_of_resolves` (Rust: `Loc::real_prefix`).
+`resolve_append` has a property test of the same name in
+`crates/fastapi-rust/tests/validation.rs`; the four `collect_` theorems have
+property tests of the same names in `crates/fastapi-rust/tests/path.rs`, which
+go through HTTP, with segments that are and are not valid UTF-8; the two
+`realPrefix_` theorems have property tests `real_prefix_resolves` and
+`real_prefix_of_resolves` in `crates/fastapi-rust/src/validation.rs`.
 -/
 
 namespace FastapiRustProofs.ErrorLoc
@@ -177,6 +181,57 @@ theorem collect_path_loc_resolves (pairs : List (String × String))
   rw [happ]
   simp only [resolve, step, lookup, ite_true, Option.bind_some]
   exact collect_loc_resolves pairs ok hnodup p hp
+
+/-! ## The longest real prefix of a location (step 8)
+
+`Json::from_body` reports each constraint violation of a body at the
+location `Schema::validate` built for it, cut to its longest prefix that
+the body has (`Loc::real_prefix`), with the value found there as `input`.
+So every reported location is a real path into the body, and it points at
+the reported value, whatever `validate` built; and a location the body has,
+which is what `validate` builds for a field it declares
+(`leaves_resolve` in `Constraints.lean`), is kept whole. -/
+
+/-- Rust: `Loc::real_prefix`: the longest prefix of the location that
+resolves inside `v`, and the value it reaches. -/
+def realPrefix (v : Value) : Loc → Loc × Value
+  | [] => ([], v)
+  | s :: rest =>
+    match step v s with
+    | none => ([], v)
+    | some w => (s :: (realPrefix w rest).1, (realPrefix w rest).2)
+
+/-- The result is a prefix of the location, and it resolves to the value
+returned with it. -/
+theorem realPrefix_resolves (v : Value) (l : Loc) :
+    (realPrefix v l).1 <+: l ∧ resolve v (realPrefix v l).1 = some (realPrefix v l).2 := by
+  induction l generalizing v with
+  | nil => exact ⟨List.prefix_refl _, rfl⟩
+  | cons s rest ih =>
+    simp only [realPrefix]
+    cases h : step v s with
+    | none => exact ⟨List.nil_prefix, rfl⟩
+    | some w =>
+      obtain ⟨hpre, hres⟩ := ih w
+      refine ⟨List.cons_prefix_cons.mpr ⟨rfl, hpre⟩, ?_⟩
+      simp only [resolve, h, Option.bind_some]
+      exact hres
+
+/-- A location that resolves is kept whole, with the value it reaches. -/
+theorem realPrefix_of_resolves (v : Value) (l : Loc) (w : Value)
+    (h : resolve v l = some w) : realPrefix v l = (l, w) := by
+  induction l generalizing v with
+  | nil =>
+    simp only [resolve, Option.some.injEq] at h
+    subst h
+    rfl
+  | cons s rest ih =>
+    simp only [resolve] at h
+    cases hs : step v s with
+    | none => simp [hs] at h
+    | some u =>
+      simp only [hs, Option.bind_some] at h
+      simp only [realPrefix, hs, ih u h]
 
 /-! ## Test vectors, shared with `crates/fastapi-rust/tests/path.rs` -/
 
