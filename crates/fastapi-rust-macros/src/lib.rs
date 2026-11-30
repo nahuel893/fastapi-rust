@@ -19,9 +19,13 @@ mod derive_schema;
 ///   field, in declaration order, each field's schema asked for with
 ///   `Definitions::schema_of`, so that the named schemas of the fields are
 ///   registered too (recursive types included);
-/// - a field is optional when its type is spelled `Option<..>`, since serde
-///   reads a missing `Option` field as `None`, or when it has a serde
-///   default; every other field is required.
+/// - a field is optional when serde accepts an object without it: when it
+///   has a serde default, or when its type's `Schema::OPTIONAL` is true.
+///   serde reads a missing field through the type's own `Deserialize`, so
+///   the decision is the type's, not its spelling's: `Option<T>`,
+///   `Box<Option<T>>` and any alias of `Option` are optional, a user type
+///   that happens to be named `Option` is not. Every other field is
+///   required.
 ///
 /// The schema describes what serde reads and writes, so the `serde`
 /// attributes are read too. Supported, with the effect serde gives them:
@@ -35,15 +39,20 @@ mod derive_schema;
 /// | `#[serde(default)]`, `#[serde(default = "...")]` on a field | the property optional |
 /// | `#[serde(skip)]` on a field | the property left out |
 /// | `#[serde(skip_serializing_if = "...")]` on an optional field | none: the property is already optional |
-/// | `#[serde(crate = "...")]`, `#[serde(expecting = "...")]` | none |
+/// | `#[serde(crate = "...")]`, `#[serde(expecting = "...")]` on the struct | none |
 ///
 /// Every other serde attribute is rejected at compile time, with an error
 /// at its key: `flatten`, `alias`, `deny_unknown_fields`, `tag`,
 /// `untagged`, `transparent`, `from`, `into`, `with` and the rest change
 /// the JSON shape in ways the schema cannot describe, and ignoring them
-/// would publish a schema that differs from the behavior. So are
-/// `skip_serializing_if` on a required field, and two fields with one JSON
-/// name.
+/// would publish a schema that differs from the behavior. Two fields with
+/// one JSON name are rejected too. `skip_serializing_if` on a required field
+/// (no default, and a type whose `Schema::OPTIONAL` is false) is a compile
+/// error from a `const` assertion the derive generates, pointing at the
+/// attribute's key.
+///
+/// When the struct or one of its fields is `#[deprecated]` or allows
+/// `deprecated`, the generated code allows it too, as serde's does.
 ///
 /// Generated code names everything by its full path (`::fastapi_rust::..`),
 /// so it needs no import, but the crate must be a dependency under the name
@@ -98,6 +107,34 @@ mod derive_schema;
 /// #[serde(deny_unknown_fields)]
 /// struct Item {
 ///     name: String,
+/// }
+/// ```
+///
+/// `skip_serializing_if` on a field serde requires, even when its type is
+/// named `Option`: the check is on the type, not its name.
+///
+/// ```compile_fail
+/// use fastapi_rust::{JsonSchema, Schema};
+///
+/// mod not_std {
+///     #[derive(serde::Serialize, serde::Deserialize)]
+///     pub struct Option<T>(pub T);
+/// }
+///
+/// impl Schema for not_std::Option<String> {
+///     fn schema() -> JsonSchema {
+///         JsonSchema::String
+///     }
+/// }
+///
+/// fn never<T>(_: &T) -> bool {
+///     false
+/// }
+///
+/// #[derive(Schema, serde::Serialize, serde::Deserialize)]
+/// struct Item {
+///     #[serde(skip_serializing_if = "never")]
+///     name: not_std::Option<String>,
 /// }
 /// ```
 ///

@@ -54,7 +54,7 @@ fn a_named_field_struct_is_accepted() {
 #[test]
 fn the_expansion_is_the_hand_written_impl() {
     let expanded = derive_schema(tokens(
-        "pub struct Item { name: String, description: Option<String> }",
+        "pub struct Item { name: String, #[serde(default)] tags: Vec<String> }",
     ));
 
     let expected = tokens(
@@ -67,11 +67,14 @@ fn the_expansion_is_the_hand_written_impl() {
 
             fn definitions(definitions: &mut ::fastapi_rust::Definitions) {
                 definitions.define::<Self>("Item", |definitions| {
-                    ::fastapi_rust::JsonSchema::Object(
-                        ::fastapi_rust::ObjectSchema::new()
-                            .required("name", definitions.schema_of::<String>())
-                            .optional("description", definitions.schema_of::<Option<String>>())
-                    )
+                    let object = ::fastapi_rust::ObjectSchema::new();
+                    let object = if <String as ::fastapi_rust::Schema>::OPTIONAL {
+                        object.optional("name", definitions.schema_of::<String>())
+                    } else {
+                        object.required("name", definitions.schema_of::<String>())
+                    };
+                    let object = object.optional("tags", definitions.schema_of::<Vec<String>>());
+                    ::fastapi_rust::JsonSchema::Object(object)
                 });
             }
         }
@@ -82,29 +85,71 @@ fn the_expansion_is_the_hand_written_impl() {
 
 #[test]
 fn raw_identifiers_lose_their_prefix() {
-    let expanded = derive_schema(tokens("struct r#Loop { r#type: String }")).to_string();
+    let expanded = compact(&derive_schema(tokens("struct r#Loop { r#type: String }")));
 
-    assert!(expanded.contains(r#"reference ("Loop")"#), "{expanded}");
-    assert!(expanded.contains(r#"required ("type""#), "{expanded}");
+    assert!(expanded.contains(r#"reference("Loop")"#), "{expanded}");
+    assert!(expanded.contains(r#"required("type""#), "{expanded}");
 }
 
 #[test]
-fn every_spelling_of_option_is_optional_and_nothing_else_is() {
-    for (ty, method) in [
-        ("Option<u8>", "optional"),
-        ("std::option::Option<u8>", "optional"),
-        ("::core::option::Option<Vec<u8>>", "optional"),
-        ("Vec<Option<u8>>", "required"),
-        ("Box<Option<u8>>", "required"),
-        ("OptionLike<u8>", "required"),
-        ("Option", "required"),
+fn parentheses_and_groups_around_a_field_type_are_dropped() {
+    let expanded = compact(&derive_schema(tokens("struct S { f: ((Option<u8>)) }")));
+
+    assert!(
+        expanded.contains("<Option<u8>as::fastapi_rust::Schema>::OPTIONAL"),
+        "{expanded}"
+    );
+    assert!(!expanded.contains("(Option"), "{expanded}");
+}
+
+#[test]
+fn skip_serializing_if_without_a_default_asserts_the_type_is_optional_at_the_key() {
+    let expanded = derive_schema(tokens(
+        r#"struct S { #[serde(skip_serializing_if = "f")] note: Box<Option<u8>> }"#,
+    ));
+
+    let text = compact(&expanded);
+    assert!(
+        text.contains(
+            "const_:()=::core::assert!(<Box<Option<u8>>as::fastapi_rust::Schema>::OPTIONAL,"
+        ),
+        "{text}"
+    );
+    let span = expanded
+        .into_iter()
+        .find(|token| token.to_string() == "const")
+        .map(|token| token.span().source_text());
+    assert_eq!(span, Some(Some("skip_serializing_if".to_owned())));
+}
+
+#[test]
+fn skip_serializing_if_with_a_default_asserts_nothing() {
+    let expanded = compact(&derive_schema(tokens(
+        r#"struct S { #[serde(default, skip_serializing_if = "f")] note: u8 }"#,
+    )));
+
+    assert!(!expanded.contains("assert"), "{expanded}");
+}
+
+#[test]
+fn deprecation_is_allowed_where_the_struct_or_a_field_mentions_it() {
+    for source in [
+        "#[deprecated] struct S { a: u8 }",
+        "#[allow(dead_code, deprecated)] struct S { a: u8 }",
+        "struct S { #[allow(deprecated)] a: Old }",
+        "struct S { #[deprecated] a: u8 }",
     ] {
-        let expanded = derive_schema(tokens(&format!("struct S {{ f: {ty} }}"))).to_string();
+        let expanded = compact(&derive_schema(tokens(source)));
         assert!(
-            expanded.contains(&format!(". {method} (\"f\"")),
-            "{ty}: {expanded}"
+            expanded.starts_with("#[automatically_derived]#[allow(deprecated)]impl"),
+            "{source}: {expanded}"
         );
     }
+
+    let expanded = compact(&derive_schema(tokens(
+        "#[allow(dead_code)] struct S { a: u8 }",
+    )));
+    assert!(!expanded.contains("deprecated"), "{expanded}");
 }
 
 // Rejected: what is not a struct with named fields.
@@ -193,18 +238,23 @@ fn a_rejected_type_expands_to_compile_errors_only() {
 
 // serde attributes: what changes the JSON shape is read or rejected.
 
-/// The property list the derive generates for `source`, as
-/// `.required("name", ..)`/`.optional("name", ..)` calls, compacted.
+/// How the derive publishes each property of `source`: `"optional <name>"`
+/// for a property serde always reads missing (a default), `"typed <name>"`
+/// for one the field type's `Schema::OPTIONAL` decides.
 fn properties(source: &str) -> Vec<String> {
-    let expanded = compact(&derive_schema(tokens(source)));
-    expanded
-        .split(").")
-        .filter_map(|call| {
-            let call = call.trim_start_matches("::fastapi_rust::ObjectSchema::new()");
-            let call = call.trim_start_matches('.');
-            let (method, rest) = call.split_once("(\"")?;
-            let (name, _) = rest.split_once('"')?;
-            matches!(method, "required" | "optional").then(|| format!("{method} {name}"))
+    let Ok(model) = parse(tokens(source)) else {
+        return Vec::new();
+    };
+    model
+        .properties
+        .iter()
+        .map(|property| {
+            let kind = if property.default {
+                "optional"
+            } else {
+                "typed"
+            };
+            format!("{kind} {}", property.name)
         })
         .collect()
 }
@@ -227,11 +277,11 @@ fn supported_attributes_shape_the_properties() {
             "#
         ),
         [
-            "required id",
-            "required first-name",
+            "typed id",
+            "typed first-name",
             "optional tags",
             "optional limit",
-            "optional note",
+            "typed note",
             "optional labels",
         ]
     );
@@ -376,20 +426,6 @@ fn field_attributes_that_change_the_shape_are_rejected_at_their_key() {
             "{attribute}"
         );
     }
-}
-
-#[test]
-fn skip_serializing_if_is_rejected_on_a_required_field() {
-    assert_eq!(
-        error(r#"struct Item { #[serde(skip_serializing_if = "String::is_empty")] name: String }"#),
-        (
-            unsupported(
-                "skip_serializing_if",
-                "answers may leave the field out, but requests must have it, and one schema describes both; make the field optional with `Option<..>` or `#[serde(default)]`"
-            ),
-            "skip_serializing_if".to_owned()
-        )
-    );
 }
 
 #[test]

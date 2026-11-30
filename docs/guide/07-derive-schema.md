@@ -58,9 +58,11 @@ Three facts shape how this one is built:
   clashing: a trait lives in the type namespace, a macro in the macro
   namespace. serde does the same with `Deserialize`.
 - The macro sees tokens, not types. It knows a field is written
-  `Option<String>`; it cannot know what a type alias stands for, or whether
-  a type implements a trait. Anything that needs that is left to the
-  compiler, through the code the macro generates.
+  `Option<String>`; it cannot know what a type alias stands for, whether a
+  type named `Option` is `std`'s, or whether a type implements a trait.
+  Anything that needs that is left to the compiler, through the code the
+  macro generates. Whether a field may be missing is one of those questions
+  (see below).
 - The generated code is compiled in the user's crate, where nothing but the
   derive may have been imported. So it names everything by its full path,
   `::fastapi_rust::JsonSchema`, `::fastapi_rust::ObjectSchema`, and so on.
@@ -77,7 +79,7 @@ The work is split in two plain functions over `proc_macro2` tokens, in
 `crates/fastapi-rust-macros/src/derive_schema.rs`:
 
 1. `parse` reads the struct into a small model: the component name, and for
-   each field its JSON key, its type and whether it is required. It reports
+   each field its JSON key, its type and whether it has a serde default. It reports
    every reason the schema cannot be derived at once, each as a `syn::Error`
    pointing at its cause.
 2. `Model::to_impl` writes the impl from the model.
@@ -92,6 +94,19 @@ error: `#[derive(Schema)]` does not support `#[serde(flatten)]`: the properties 
    |
 12 |     #[serde(flatten)]
    |             ^^^^^^^
+```
+
+One check needs to know the field's type, so the macro cannot make it:
+`skip_serializing_if` on a field serde requires. The derive writes a
+`const` assertion on the type's `Schema::OPTIONAL` (below), with the span of
+the attribute's key, and the compiler reports it there:
+
+```text
+error[E0080]: evaluation panicked: `#[serde(skip_serializing_if)]` needs a field serde may read missing: answers may leave the field out, so requests must be allowed to; make the field optional with `Option<..>` or `#[serde(default)]`
+ --> src/main.rs:6:13
+  |
+6 |     #[serde(skip_serializing_if = "String::is_empty")]
+  |             ^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
 ```
 
 Because the functions take and return `proc_macro2` tokens, the unit tests
@@ -113,17 +128,35 @@ impl ::fastapi_rust::Schema for Item {
 
     fn definitions(definitions: &mut ::fastapi_rust::Definitions) {
         definitions.define::<Self>("Item", |definitions| {
-            ::fastapi_rust::JsonSchema::Object(
-                ::fastapi_rust::ObjectSchema::new()
-                    .required("name", definitions.schema_of::<String>())
-                    .optional("description", definitions.schema_of::<Option<String>>())
-                    .required("price", definitions.schema_of::<f64>())
-                    .optional("tax", definitions.schema_of::<Option<f64>>()),
-            )
+            let object = ::fastapi_rust::ObjectSchema::new();
+            let object = if <String as ::fastapi_rust::Schema>::OPTIONAL {
+                object.optional("name", definitions.schema_of::<String>())
+            } else {
+                object.required("name", definitions.schema_of::<String>())
+            };
+            let object = if <Option<String> as ::fastapi_rust::Schema>::OPTIONAL {
+                object.optional("description", definitions.schema_of::<Option<String>>())
+            } else {
+                object.required("description", definitions.schema_of::<Option<String>>())
+            };
+            // `price` and `tax` the same way.
+            ::fastapi_rust::JsonSchema::Object(object)
         });
     }
 }
 ```
+
+The `if` is on a constant, so the compiler keeps one branch: the result is
+the hand-written `.required("name", ..).optional("description", ..)` chain
+of step 6, which a test compares document for document. Two more items may
+come with the impl:
+
+- for each `skip_serializing_if` field without a default,
+  `const _: () = ::core::assert!(<T as ::fastapi_rust::Schema>::OPTIONAL, "...");`;
+- `#[allow(deprecated)]` on the impl and on those assertions, when the struct
+  or one of its fields is `#[deprecated]` or allows `deprecated`. serde's
+  derive does the same, so a deprecated model still builds under
+  `-D warnings`.
 
 - The component name is the struct's name, or its `#[serde(rename = "...")]`.
 - The properties follow the fields' order.
@@ -133,16 +166,50 @@ impl ::fastapi_rust::Schema for Item {
   struct that holds a `Vec` of itself, or two structs that refer to each
   other, terminate, because `define` claims the name before it builds the
   schema (step 6).
-- A field is optional when serde accepts an object without it: its type is
-  `Option<..>` (serde reads a missing `Option` as `None`), or it has a
-  `#[serde(default)]`, or the struct has one. Every other field is required.
+- A field is optional when serde accepts an object without it: it has a
+  `#[serde(default)]`, or the struct has one, or its type's
+  `Schema::OPTIONAL` is true. Every other field is required.
 
-The macro decides "is an `Option`" from the spelling, as serde's own derive
-does for its `Option` rules: the last segment of the type's path is
-`Option`, with one type argument. `Option<T>`, `std::option::Option<T>` and
-`::core::option::Option<T>` qualify. A type alias of `Option` does not: the
-macro cannot see through it. Such a field is published as required, while
-serde accepts it missing. Add `#[serde(default)]` to make both say optional.
+### Who decides that a field may be missing: the type
+
+serde's derive does not look at a field's spelling to decide what a missing
+field means. When the key is absent, the generated `Deserialize` calls the
+field type's own `Deserialize` with a special deserializer that answers one
+request, `deserialize_option`, with `None`, and fails with "missing field"
+for every other. `Option<T>` asks for `deserialize_option`, so it reads
+`None`. `Box<T>` reads as `T`, so `Box<Option<T>>` reads `None` too. A
+`String`, a `Vec`, a `serde_json::Value` or a user type that happens to be
+named `Option` ask for something else, and fail. (serde's derive does have a
+function named `is_option` that reads the spelling, but it only decides
+which lifetimes `Option<&str>` may borrow, not what a missing field means.)
+
+A macro cannot ask that question, since it sees tokens. A first version of
+this derive guessed from the spelling, and an adversarial review found the
+guess wrong both ways: `Box<Option<T>>`, `((Option<T>))` and
+`std::option::r#Option<T>` were published as required though serde accepts
+them missing, and a user type `fake::Option<T>` (or `type Option<T> =
+Vec<T>`) as optional though serde requires it.
+
+So the answer now belongs to the type, through a constant of the `Schema`
+trait:
+
+```rust
+pub trait Schema {
+    // ...
+    /// True when serde reads a missing field of this type as a value.
+    const OPTIONAL: bool = false;
+}
+```
+
+`Option<T>` sets it to `true`; `Box<T>` and `&T`, which read as `T`,
+forward `T`'s; every other type of the crate keeps `false`, which a test
+checks against serde for each one (`serde_json::Value` included: it reads
+through `deserialize_any`). The derive writes
+`<FieldType as ::fastapi_rust::Schema>::OPTIONAL` and lets the compiler
+resolve the type, so a type alias of `Option` is optional, and a type
+named `Option` that is not `std`'s is required, as serde treats them. A
+hand-written impl sets the constant only when its type's `Deserialize` reads
+`None` from `deserialize_option`.
 
 ## serde attributes: supported or rejected
 
@@ -164,7 +231,7 @@ property is accepted exactly when that property is not required. For
 
 | Attribute | Where | Decision | Why |
 |-----------|-------|----------|-----|
-| `Option<T>` field | field | supported: optional, and its schema accepts `null` | serde reads a missing `Option` field as `None` |
+| `Option<T>` field, under any spelling or alias, or behind `Box` | field | supported: optional, and its schema accepts `null` | serde reads a missing `Option` field as `None`; the type's `Schema::OPTIONAL` says so |
 | `rename = "..."` | field | supported: the property name | serde reads and writes the field under that name |
 | `rename = "..."` | struct | supported: the component name | it does not change the JSON; it is how to give two structs of the same name distinct components |
 | `rename_all = "..."` | struct | supported: every property name, by serde's rule | the rules are copied from serde (`apply_to_field`), and checked against serde for all eight |
@@ -173,7 +240,7 @@ property is accepted exactly when that property is not required. For
 | `default`, `default = "..."` | struct | supported: every property is optional | same, for every field |
 | `skip` | field | supported: the property is left out | serde neither reads nor writes it; a key of that name sent anyway is ignored, as any unlisted key |
 | `skip_serializing`, `skip_deserializing` | field | rejected | the field would be read but not written, or the reverse, and one schema describes both; `skip` leaves it out of both |
-| `skip_serializing_if = "..."` | field | supported on an optional field, rejected on a required one | answers may leave the field out; that matches the schema only if the property is optional |
+| `skip_serializing_if = "..."` | field | supported on an optional field, a compile error on a required one | answers may leave the field out; that matches the schema only if the property is optional. The check is a `const` assertion on `Schema::OPTIONAL` in the generated code, reported at the attribute's key |
 | `flatten` | field | rejected | the inner type's properties would have to be merged into this object, and `ObjectSchema` has no way to read another schema's properties |
 | `alias = "..."` | field | rejected | serde also reads the field under the alias, which the schema cannot list |
 | `with`, `serialize_with`, `deserialize_with` | field | rejected | custom code decides the JSON shape, which the macro cannot know |

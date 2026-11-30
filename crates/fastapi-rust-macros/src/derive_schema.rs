@@ -7,9 +7,10 @@
 //! `ObjectSchema` and `Definitions::define`.
 
 use proc_macro2::TokenStream;
-use quote::{ToTokens, quote};
+use quote::{ToTokens, quote, quote_spanned};
 use syn::ext::IdentExt;
-use syn::{Data, DeriveInput, Fields, GenericArgument, Ident, PathArguments, Type};
+use syn::spanned::Spanned;
+use syn::{Attribute, Data, DeriveInput, Fields, Ident, Type};
 
 use self::serde_attributes::{ContainerAttributes, FieldAttributes};
 
@@ -27,17 +28,26 @@ pub(crate) struct Model {
     ident: Ident,
     /// The component name: the struct's name, or its serde `rename`.
     name: String,
-    properties: Vec<Property>,
+    pub(super) properties: Vec<Property>,
+    /// True when the struct or a field is `#[deprecated]` or allows
+    /// `deprecated`: the generated code then allows it too, as serde's does.
+    allow_deprecated: bool,
 }
 
 /// One field, as the JSON object has it.
-struct Property {
+pub(super) struct Property {
     /// The JSON key.
-    name: String,
+    pub(super) name: String,
+    /// The field's type, without the parentheses or invisible groups around
+    /// it.
     ty: Type,
-    /// False when serde accepts an object without this key: the field is an
-    /// `Option`, or has a default.
-    required: bool,
+    /// True when the field has a serde default, so serde always accepts an
+    /// object without it. Otherwise the type decides, through
+    /// `Schema::OPTIONAL`.
+    pub(super) default: bool,
+    /// The key of `skip_serializing_if`, on a field without a default: the
+    /// type must then be optional, which the generated code asserts.
+    skip_serializing_if: Option<syn::Path>,
 }
 
 /// Reads the struct of `input`.
@@ -83,8 +93,10 @@ pub(crate) fn parse(input: TokenStream) -> syn::Result<Model> {
 
     let container = ContainerAttributes::read(&input.attrs, &mut errors);
 
+    let mut allow_deprecated = mentions_deprecated(&input.attrs);
     let mut properties: Vec<Property> = Vec::new();
     for field in fields.iter().flat_map(|fields| &fields.named) {
+        allow_deprecated |= mentions_deprecated(&field.attrs);
         let attributes = FieldAttributes::read(&field.attrs, &mut errors);
         let Some(ident) = &field.ident else { continue };
         if attributes.skip {
@@ -96,14 +108,7 @@ pub(crate) fn parse(input: TokenStream) -> syn::Result<Model> {
                 .rename_all
                 .map_or_else(|| name.clone(), |rule| rule.apply(&name))
         });
-        let required = !(is_option(&field.ty) || attributes.default || container.default);
-        if let (true, Some(key)) = (required, &attributes.skip_serializing_if) {
-            errors.push(serde_attributes::unsupported(
-                key,
-                "skip_serializing_if",
-                "answers may leave the field out, but requests must have it, and one schema describes both; make the field optional with `Option<..>` or `#[serde(default)]`",
-            ));
-        }
+        let default = attributes.default || container.default;
         if properties.iter().any(|property| property.name == name) {
             errors.push(syn::Error::new_spanned(
                 ident,
@@ -112,8 +117,9 @@ pub(crate) fn parse(input: TokenStream) -> syn::Result<Model> {
         }
         properties.push(Property {
             name,
-            ty: field.ty.clone(),
-            required,
+            ty: without_parentheses(&field.ty).clone(),
+            default,
+            skip_serializing_if: attributes.skip_serializing_if.filter(|_| !default),
         });
     }
 
@@ -129,6 +135,7 @@ pub(crate) fn parse(input: TokenStream) -> syn::Result<Model> {
             .unwrap_or_else(|| input.ident.unraw().to_string()),
         ident: input.ident,
         properties,
+        allow_deprecated,
     })
 }
 
@@ -137,21 +144,48 @@ impl Model {
     /// `definitions` defines that name as an object with one property per
     /// field, each asked for with `schema_of`, so that the named schemas of
     /// the fields are registered too.
+    ///
+    /// A field with a serde default is optional. Any other field is
+    /// optional exactly when its type's `Schema::OPTIONAL` is true: serde
+    /// reads a missing field through the type's `Deserialize`, so the type,
+    /// not the macro, knows. After the impl, one `const` assertion per
+    /// `skip_serializing_if` field without a default makes a required type
+    /// there a compile error, at the attribute's key.
     pub(crate) fn to_impl(&self) -> TokenStream {
         let ident = &self.ident;
         let name = &self.name;
+        let allow = self.allow_deprecated.then(|| quote!(#[allow(deprecated)]));
         let properties = self.properties.iter().map(|property| {
-            let method = if property.required {
-                quote!(required)
-            } else {
-                quote!(optional)
-            };
             let key = &property.name;
             let ty = &property.ty;
-            quote!(.#method(#key, definitions.schema_of::<#ty>()))
+            if property.default {
+                quote! {
+                    let object = object.optional(#key, definitions.schema_of::<#ty>());
+                }
+            } else {
+                quote! {
+                    let object = if <#ty as ::fastapi_rust::Schema>::OPTIONAL {
+                        object.optional(#key, definitions.schema_of::<#ty>())
+                    } else {
+                        object.required(#key, definitions.schema_of::<#ty>())
+                    };
+                }
+            }
+        });
+        let assertions = self.properties.iter().filter_map(|property| {
+            let key = property.skip_serializing_if.as_ref()?;
+            let ty = &property.ty;
+            Some(quote_spanned! {key.span()=>
+                #allow
+                const _: () = ::core::assert!(
+                    <#ty as ::fastapi_rust::Schema>::OPTIONAL,
+                    "`#[serde(skip_serializing_if)]` needs a field serde may read missing: answers may leave the field out, so requests must be allowed to; make the field optional with `Option<..>` or `#[serde(default)]`",
+                );
+            })
         });
         quote! {
             #[automatically_derived]
+            #allow
             impl ::fastapi_rust::Schema for #ident {
                 fn schema() -> ::fastapi_rust::JsonSchema {
                     ::fastapi_rust::JsonSchema::reference(#name)
@@ -159,43 +193,49 @@ impl Model {
 
                 fn definitions(definitions: &mut ::fastapi_rust::Definitions) {
                     definitions.define::<Self>(#name, |definitions| {
-                        ::fastapi_rust::JsonSchema::Object(
-                            ::fastapi_rust::ObjectSchema::new()
-                                #(#properties)*
-                        )
+                        let object = ::fastapi_rust::ObjectSchema::new();
+                        #(#properties)*
+                        ::fastapi_rust::JsonSchema::Object(object)
                     });
                 }
             }
+
+            #(#assertions)*
         }
     }
 }
 
-/// True when `ty` is spelled `Option<T>`, whatever the path before
-/// `Option`: serde reads a missing `Option` field as `None`.
-///
-/// This is the test serde's own derive applies to a field's type (its
-/// `is_option`): the last path segment is `Option`, with one type argument.
-/// It reads the spelling, not the type, so an alias of `Option` is not
-/// recognized; `#[serde(default)]` makes such a field optional for both.
-fn is_option(ty: &Type) -> bool {
-    let ty = match ty {
-        Type::Group(group) => &group.elem,
-        Type::Paren(paren) => &paren.elem,
-        ty => ty,
-    };
-    let Type::Path(path) = ty else { return false };
-    if path.qself.is_some() {
-        return false;
+/// `ty` without the parentheses and invisible groups around it: `((T))`,
+/// or a type a `macro_rules!` passed in. They do not change the type, and
+/// copied into the generated code they would only draw `unused_parens`.
+fn without_parentheses(ty: &Type) -> &Type {
+    let mut ty = ty;
+    loop {
+        match ty {
+            Type::Group(group) => ty = &group.elem,
+            Type::Paren(paren) => ty = &paren.elem,
+            _ => return ty,
+        }
     }
-    let Some(segment) = path.path.segments.last() else {
-        return false;
-    };
-    let PathArguments::AngleBracketed(arguments) = &segment.arguments else {
-        return false;
-    };
-    segment.ident == "Option"
-        && arguments.args.len() == 1
-        && matches!(arguments.args.first(), Some(GenericArgument::Type(_)))
+}
+
+/// True when `attributes` hold `#[deprecated]` or `#[allow(deprecated)]`,
+/// the test serde's derive applies before allowing `deprecated` in its
+/// generated code.
+fn mentions_deprecated(attributes: &[Attribute]) -> bool {
+    attributes.iter().any(|attribute| {
+        if attribute.path().is_ident("deprecated") {
+            return true;
+        }
+        let mut allows = false;
+        if attribute.path().is_ident("allow") {
+            let _ = attribute.parse_nested_meta(|meta| {
+                allows |= meta.path.is_ident("deprecated");
+                Ok(())
+            });
+        }
+        allows
+    })
 }
 
 /// The error for a type that is not a struct with named fields, at `cause`.

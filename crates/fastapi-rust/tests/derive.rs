@@ -695,3 +695,212 @@ async fn skip_serializing_if_is_accepted_on_an_optional_field() {
     );
     assert_agrees::<Note>("Note", &json!({"text": "a", "author": "b"})).await;
 }
+
+// Optional or required: decided by the field's type, as serde decides it,
+// whatever the spelling.
+
+/// A type named `Option` that is not `std`'s: serde requires it.
+mod fake_option {
+    use fastapi_rust::{JsonSchema, Schema};
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Serialize, Deserialize)]
+    pub(super) struct Option<T>(pub(super) T);
+
+    impl<T: Schema> Schema for Option<T> {
+        fn schema() -> JsonSchema {
+            T::schema()
+        }
+    }
+}
+
+/// Aliases, one of `Option` under another name, one of `Vec` named `Option`.
+mod aliases {
+    pub(super) type Maybe<T> = std::option::Option<T>;
+    pub(super) type Option<T> = Vec<T>;
+}
+
+// serde's derive copies the parentheses into its own code, so the lint is
+// allowed for the module, not only the struct. The double box is on purpose.
+#[allow(unused_parens, clippy::redundant_allocation)]
+mod spellings {
+    use super::{Deserialize, Schema, Serialize, aliases, fake_option};
+
+    #[derive(Schema, Serialize, Deserialize)]
+    pub(super) struct Spellings {
+        boxed: Box<Option<String>>,
+        boxed_twice: Box<Box<Option<u8>>>,
+        parenthesized: ((Option<String>)),
+        raw: std::option::r#Option<String>,
+        maybe: aliases::Maybe<bool>,
+        fake: fake_option::Option<String>,
+        vec_named_option: aliases::Option<bool>,
+    }
+}
+use spellings::Spellings;
+
+/// A field whose type a `macro_rules!` passes in, which reaches the derive
+/// wrapped in an invisible group.
+macro_rules! with_field {
+    ($name:ident, $ty:ty) => {
+        #[derive(Schema, Serialize, Deserialize)]
+        pub(super) struct $name {
+            note: $ty,
+        }
+    };
+}
+
+#[allow(unused_parens)]
+mod from_macro {
+    use super::{Deserialize, Schema, Serialize};
+
+    with_field!(FromMacro, (Option<String>));
+}
+use from_macro::FromMacro;
+
+#[tokio::test]
+async fn a_field_is_optional_exactly_when_serde_reads_it_missing() {
+    let router = app::<Spellings>().into_router().unwrap();
+    let document: Value = serde_json::from_str(&document(router).await).unwrap();
+
+    assert_eq!(
+        document["components"]["schemas"]["Spellings"]["required"],
+        json!(["fake", "vec_named_option"])
+    );
+    assert_agrees::<Spellings>(
+        "Spellings",
+        &json!({
+            "boxed": "a",
+            "boxed_twice": 1,
+            "parenthesized": "b",
+            "raw": "c",
+            "maybe": true,
+            "fake": "d",
+            "vec_named_option": [true],
+        }),
+    )
+    .await;
+    assert_agrees::<FromMacro>("FromMacro", &json!({"note": "a"})).await;
+}
+
+#[derive(Schema, Serialize, Deserialize)]
+struct BoxedNote {
+    #[serde(skip_serializing_if = "is_boxed_none")]
+    note: Box<Option<String>>,
+}
+
+#[allow(clippy::borrowed_box)]
+fn is_boxed_none(value: &Box<Option<String>>) -> bool {
+    value.is_none()
+}
+
+#[tokio::test]
+async fn skip_serializing_if_is_accepted_on_any_optional_type() {
+    let router = app::<BoxedNote>().into_router().unwrap();
+
+    assert_eq!(post(router, "{}").await, (StatusCode::OK, "{}".to_owned()));
+    assert_agrees::<BoxedNote>("BoxedNote", &json!({"note": "a"})).await;
+}
+
+/// A struct with one field of type `T`, to ask serde whether it reads `{}`.
+#[derive(Deserialize)]
+struct Holder<T> {
+    #[allow(dead_code)]
+    field: T,
+}
+
+/// True when serde reads an object without the field as a `Holder<T>`.
+fn serde_reads_missing<T: DeserializeOwned>() -> bool {
+    serde_json::from_str::<Holder<T>>("{}").is_ok()
+}
+
+#[test]
+fn the_optional_constant_of_every_built_in_type_agrees_with_serde() {
+    macro_rules! check {
+        ($($ty:ty),* $(,)?) => {$(
+            assert_eq!(
+                <$ty as Schema>::OPTIONAL,
+                serde_reads_missing::<$ty>(),
+                "{}",
+                stringify!($ty)
+            );
+        )*};
+    }
+
+    check!(
+        bool,
+        i8,
+        i16,
+        i32,
+        i64,
+        isize,
+        u8,
+        u16,
+        u32,
+        u64,
+        usize,
+        f32,
+        f64,
+        String,
+        Value,
+        Vec<u8>,
+        Vec<Option<u8>>,
+        Option<u8>,
+        Option<Option<u8>>,
+        Option<Vec<u8>>,
+        Box<u8>,
+        Box<Option<u8>>,
+        Box<Box<Option<u8>>>,
+        Option<Box<u8>>,
+        Item,
+        Option<Item>,
+    );
+}
+
+/// A deprecated model, and one that holds it under `#[allow(deprecated)]`
+/// on the field: both derive without a warning. `Holds` derives only
+/// `Schema`, because serde's derive allows `deprecated` only when the struct
+/// itself mentions it.
+#[deny(deprecated)]
+mod deprecated {
+    #[deprecated]
+    #[derive(fastapi_rust::Schema, serde::Serialize, serde::Deserialize)]
+    pub(super) struct Old {
+        pub(super) name: String,
+    }
+
+    #[derive(fastapi_rust::Schema)]
+    pub(super) struct Holds {
+        #[allow(deprecated, dead_code)]
+        pub(super) old: Old,
+    }
+}
+
+#[test]
+fn a_deprecated_model_derives_without_a_warning() {
+    let mut definitions = fastapi_rust::Definitions::new();
+
+    assert_eq!(
+        definitions.schema_of::<deprecated::Holds>(),
+        fastapi_rust::JsonSchema::reference("Holds")
+    );
+    let components: Vec<(String, String)> = definitions
+        .finish()
+        .unwrap()
+        .into_iter()
+        .map(|(name, schema)| (name, schema.to_value().to_string()))
+        .collect();
+    assert_eq!(
+        components,
+        [
+            (
+                "Holds".to_owned(),
+                r##"{"type":"object","properties":{"old":{"$ref":"#/components/schemas/Old"}},"required":["old"]}"##.to_owned()
+            ),
+            (
+                "Old".to_owned(),
+                r#"{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}"#.to_owned()
+            ),
+        ]
+    );
+}
