@@ -354,6 +354,28 @@ async fn a_recursive_type_refers_to_its_own_definition() {
     assert_eq!(post(router, body).await, (StatusCode::OK, body.to_owned()));
 }
 
+/// A type that holds one optional value of itself, behind a `Box`.
+#[derive(Schema, Serialize, Deserialize)]
+struct Link {
+    name: String,
+    next: Option<Box<Link>>,
+}
+
+#[tokio::test]
+async fn a_type_that_boxes_itself_refers_to_its_own_definition() {
+    let router = app::<Link>().into_router().unwrap();
+
+    assert_eq!(
+        document(router.clone()).await,
+        expected_document(
+            "Link",
+            r##""Link":{"type":"object","properties":{"name":{"type":"string"},"next":{"anyOf":[{"$ref":"#/components/schemas/Link"},{"type":"null"}]}},"required":["name"]}"##
+        )
+    );
+    let body = r#"{"name":"a","next":{"name":"b","next":null}}"#;
+    assert_eq!(post(router, body).await, (StatusCode::OK, body.to_owned()));
+}
+
 #[tokio::test]
 async fn types_that_refer_to_each_other_are_defined_once_each() {
     let body = document(app::<Folder>().into_router().unwrap()).await;

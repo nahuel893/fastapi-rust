@@ -726,3 +726,15 @@ impl<T: Schema + ?Sized> Schema for &T {
         T::definitions(definitions);
     }
 }
+
+// A box serializes as the value it owns. It is what lets a type hold a value
+// of itself: `next: Option<Box<Node>>`.
+impl<T: Schema + ?Sized> Schema for Box<T> {
+    fn schema() -> JsonSchema {
+        T::schema()
+    }
+
+    fn definitions(definitions: &mut Definitions) {
+        T::definitions(definitions);
+    }
+}

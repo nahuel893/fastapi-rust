@@ -200,9 +200,9 @@ object cannot have a key twice; and a field's doc comment is not read, since
 | union | rejected | serde does not support unions |
 | generic struct (`Page<T>`), lifetimes, const parameters | rejected | every instance (`Page<Item>`, `Page<User>`) would claim the same component name and clash; a name per instance needs a naming scheme the API does not have. Write the impl by hand, with a name per instance |
 
-A field of type `Box<T>` does not compile: `Schema` has no impl for `Box<T>`
-yet, so `Option<Box<Node>>` cannot be used for a recursive type. `Vec<Node>`
-and `Option<Vec<Node>>` can.
+A type can hold a value of itself behind `Box`, `Vec` or both:
+`next: Option<Box<Node>>`, `children: Vec<Node>`. `Box<T>` is described as
+`T`, because serde writes a box as the value it owns.
 
 ## C3 still holds: names, references, recursion
 
@@ -248,7 +248,7 @@ Observed against FastAPI 0.165.0 with Pydantic 2.14.4.
 | `title` on the model and each property | added | none |
 | The class docstring | the model's `description` | doc comments are not read |
 | Default values | published as `default` | the property is optional; the value is not published |
-| A model holding an optional instance of itself (`parent: "Node \| None"`) | supported | `Option<Box<Node>>` does not compile: `Box<T>` has no `Schema` impl yet; `Vec<Node>` works |
+| A model holding an optional instance of itself (`parent: "Node \| None"`) | supported | `Option<Box<Node>>` |
 
 ## Running it
 
