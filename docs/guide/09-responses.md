@@ -18,7 +18,7 @@ A struct answered as `Json<T>` is published once, under
 `components.schemas`, and referred to with `$ref`, like a struct read as a
 body in step 6.
 
-## The same app in FastAPI and in RastApi
+## The same app in FastAPI and in fastapi-rust
 
 ```python
 from fastapi import FastAPI, HTTPException, Response
@@ -49,7 +49,7 @@ async def delete_item(item_id: int):
 ```
 
 ```rust
-use rastapi::{Created, Definitions, Json, JsonSchema, NoContent, ObjectSchema, Path, RastApi, Schema, Status};
+use fastapi_rust::{Created, Definitions, FastApi, Json, JsonSchema, NoContent, ObjectSchema, Path, Schema, Status};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -90,18 +90,18 @@ async fn delete_item(Path(_item_id): Path<u32>) -> NoContent {
     Status(())
 }
 
-let app = RastApi::new()
+let app = FastApi::new()
     .post("/items", create_item)
     .get("/items/{item_id}", read_item)
     .delete("/items/{item_id}", delete_item);
 ```
 
-The full program is `crates/rastapi/examples/responses.rs`.
+The full program is `crates/fastapi-rust/examples/responses.rs`.
 
 In FastAPI the status code lives in the decorator (`status_code=201`), the
 response model in another argument (`response_model=Item`) and the extra
 responses in a dictionary (`responses={404: ...}`). All three can drift away
-from what the function really returns. In RastApi they are the return type,
+from what the function really returns. In fastapi-rust they are the return type,
 so the compiler keeps the code and the documentation together:
 `Status<201, Json<T>>` answers `201` *and* documents `201`, never `200`.
 
@@ -246,7 +246,7 @@ the bounds `axum` uses, written out, and the implementation also has `call`.)
 
 The arguments are described first, then the return type. A handler whose
 return type does not implement `OperationOutput` no longer compiles as a
-RastApi handler, exactly as for arguments in step 4.
+fastapi-rust handler, exactly as for arguments in step 4.
 
 ## `Status<CODE, T>`: a number in a type
 
@@ -319,7 +319,7 @@ a panic. The compiler evaluates it when it generates code for that `CODE`:
 
 `StatusCode`, `axum::response::Response` and `(StatusCode, T)` carry their
 status as a *value*, chosen when the handler runs. At registration there is
-no value, only the type, so RastApi cannot know which status to document.
+no value, only the type, so fastapi-rust cannot know which status to document.
 They document nothing; a route that returns only them keeps the default `200`
 entry. Wrapped in `Status<CODE, T>` they document `CODE`, so use `Status` when
 the code is fixed, and `Result` with a `Status` on each side when there are
@@ -331,7 +331,7 @@ documented, the error codes are not.
 
 `Undocumented<T>` documents nothing for any `T` that can become a response.
 Use it for response types of other crates: Rust's orphan rule forbids
-implementing RastApi's trait for another crate's type, so the wrapper is the
+implementing fastapi-rust's trait for another crate's type, so the wrapper is the
 way in.
 
 ## What changed in existing documents
@@ -360,7 +360,7 @@ are combined:
 The tests of earlier steps whose handlers return text or `Json<T>` were
 updated to expect the new entry; nothing else in them changed.
 
-## RastApi's own error answers
+## fastapi-rust's own error answers
 
 `ValidationError`, `PathRejection` and `JsonRejection` are responses too, so
 a handler may return them, as in `Result<Json<Item>, ValidationError>`. Each
@@ -384,7 +384,7 @@ error of a `Result` that cannot fail, documents nothing.
   `Status` overwrites the status of its value. Put the `Status` on each side
   instead.
 - **`impl IntoResponse` as a return type** does not compile: it names no
-  type that could document itself. The compiler says so ("is not a RastApi
+  type that could document itself. The compiler says so ("is not a fastapi-rust
   handler", with a note naming `OperationOutput` and `Undocumented<T>`).
   Write `Undocumented<impl IntoResponse>` to keep it out of the document.
 - **A handler that returns only a `ValidationError`** still lists the default
@@ -405,14 +405,14 @@ error of a `Result` that cannot fail, documents nothing.
 `{"id":7,"name":"Ada Lovelace","email":"ada@example.com","tags":["admin","math"]}`.
 The stored user also holds a password, which the answer leaves out. FastAPI
 returns the stored dict and lets `response_model=User` validate and filter it
-on every request. RastApi and `axum` turn the record into a `User` struct,
+on every request. fastapi-rust and `axum` turn the record into a `User` struct,
 which has no password field, and answer `Json<User>`: the filter is the type,
 so it costs a move, not a validation. The numbers are in `docs/benchmarks.md`
 once the full measurement is run.
 
 ## Known differences from FastAPI
 
-| Case | FastAPI | RastApi |
+| Case | FastAPI | fastapi-rust |
 |------|---------|---------|
 | Where the status code is declared | the decorator (`status_code=201`), apart from the return value | the return type (`Status<201, T>`), which also sets it |
 | A handler returning a string | `application/json` with the empty schema (the default response class is JSON) | `text/plain; charset=utf-8` with a string schema, as `axum` sends it |
@@ -426,7 +426,7 @@ once the full measurement is run.
 ## Running it
 
 ```bash
-cargo run -p rastapi --example responses
+cargo run -p fastapi-rust --example responses
 curl -i -X POST http://127.0.0.1:8000/items
 curl -i http://127.0.0.1:8000/items/2
 curl -i -X DELETE http://127.0.0.1:8000/items/1

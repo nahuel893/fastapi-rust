@@ -17,7 +17,7 @@ instead of repeating it:
 
 `Parameter` also gained an optional default, rendered as `schema.default`.
 
-## The same app in FastAPI and in RastApi
+## The same app in FastAPI and in fastapi-rust
 
 ```python
 from fastapi import FastAPI, Query
@@ -31,7 +31,7 @@ async def search(q: str, skip: int = 0, limit: int = 10,
 ```
 
 ```rust
-use rastapi::{Field, Json, ParamValues, Params, Query, RastApi};
+use fastapi_rust::{FastApi, Field, Json, ParamValues, Params, Query};
 use serde_json::{Value, json};
 
 struct Search { q: String, skip: u32, limit: u32, tags: Vec<String>, sort: Option<String> }
@@ -54,7 +54,7 @@ async fn search(Query(search): Query<Search>) -> Json<Value> {
                 "tags": search.tags, "sort": search.sort}))
 }
 
-let app = RastApi::new().get("/search", search);
+let app = FastApi::new().get("/search", search);
 ```
 
 FastAPI reads the names, types and defaults from the function's signature.
@@ -88,7 +88,7 @@ error, not `None`.
 ## The default is declared once
 
 FastAPI's Review Focus for this step: the documentation and the extractor
-must not be able to disagree on a default. In RastApi the default lives in
+must not be able to disagree on a default. In fastapi-rust the default lives in
 one place, `Params::fields()`, and both sides read it from there:
 
 - `params::extract` calls `fields()` and, for an absent parameter, moves the
@@ -146,7 +146,7 @@ A bad item of a repeated parameter adds its index: with `ids: Vec<u8>`,
 
 ## Why not `serde`
 
-`axum`'s own `Query<T>` deserializes the query string with `serde`. RastApi
+`axum`'s own `Query<T>` deserializes the query string with `serde`. fastapi-rust
 does not, for three reasons:
 
 - a `Deserialize` implementation stops at the first error, and this step must
@@ -162,7 +162,7 @@ step 6, for JSON bodies, where its shape fits.
 
 ## The core: sources and raw values
 
-`Query` is a thin layer. The work is in `rastapi::params`, written against a
+`Query` is a thin layer. The work is in `fastapi_rust::params`, written against a
 source of named values:
 
 ```rust
@@ -226,7 +226,7 @@ another `ParamSource`.
 
 `query-params`: `GET /search?q=rust&limit=25` answering
 `{"q":"rust","skip":0,"limit":25}`, with `q` required and `skip` and `limit`
-defaulting to 0 and 10. RastApi uses `Query<T>`; FastAPI
+defaulting to 0 and 10. fastapi-rust uses `Query<T>`; FastAPI
 `q: str, skip: int = 0, limit: int = 10`; `axum` reads
 `Query<HashMap<String, String>>` and converts each value by hand, since the
 benchmark crate has no `serde` derive. It measures decoding the query string
@@ -235,7 +235,7 @@ and reading three parameters, one of them from its default. The numbers are in
 
 ## Known differences from FastAPI
 
-| Case | FastAPI | RastApi |
+| Case | FastAPI | fastapi-rust |
 |------|---------|---------|
 | Declaring parameters | from the function signature | a `Params` implementation (a derive can come later) |
 | `Option<T>` in the schema | `anyOf: [T, null]`, `default: null` | the schema of `T`, `required: false` |
@@ -248,7 +248,7 @@ and reading three parameters, one of them from its default. The numbers are in
 ## Running it
 
 ```bash
-cargo run -p rastapi --example search
+cargo run -p fastapi-rust --example search
 curl 'http://127.0.0.1:8000/search?q=rust&limit=25'
 # {"q":"rust","skip":0,"limit":25,"tags":[],"sort":null}
 curl 'http://127.0.0.1:8000/search?q=rust&tags=web&tags=async&sort=name'

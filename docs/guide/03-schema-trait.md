@@ -21,7 +21,7 @@ This schema accepts `0`, `17` and `255`, and rejects `-1`, `256`, `1.5` and
 `"17"`. Tools such as Swagger UI read it to draw forms; client generators read
 it to choose types.
 
-## The same idea in FastAPI and in RastApi
+## The same idea in FastAPI and in fastapi-rust
 
 ```python
 from typing import Optional
@@ -32,7 +32,7 @@ TypeAdapter(Optional[str]).json_schema()
 ```
 
 ```rust
-use rastapi::Schema;
+use fastapi_rust::Schema;
 
 <Option<String>>::schema().to_value()
 // {"anyOf":[{"type":"string"},{"type":"null"}]}
@@ -43,7 +43,7 @@ produces for `Optional[...]`.
 
 The difference is *when* the work happens. Pydantic inspects the type
 annotation while the program runs: it looks at `Optional[str]`, finds `str`
-inside it, and builds the schema from that. In RastApi the compiler picks the
+inside it, and builds the schema from that. In fastapi-rust the compiler picks the
 right code for `Option<String>` while it builds the program; at run time the
 call only creates the value.
 
@@ -93,7 +93,7 @@ Most methods take `self`, a value of the type. `schema` does not: it is called
 on the type, `u8::schema()`, not on a value, `5u8.schema()`.
 
 The schema belongs to the type, not to one of its values: every `u8` has the
-same one. And RastApi needs it when the app is built, before any request has
+same one. And fastapi-rust needs it when the app is built, before any request has
 arrived, so before any value of the type exists. A function without `self`
 (Python would call it a class method) can be called at that moment.
 
@@ -225,7 +225,7 @@ exactly yet. Each one is owned by a later roadmap step.
 
 ## Known differences from Pydantic
 
-| Case | Pydantic | RastApi today |
+| Case | Pydantic | fastapi-rust today |
 |------|----------|---------------|
 | `int` / any integer type | `{"type":"integer"}` | Adds the exact range of the Rust type as bounds, and the OpenAPI format for `i32` and `i64` |
 | `float` / `f64` | `{"type":"number"}` | Adds `"format":"double"` (`"float"` for `f32`) and the finite range of the Rust type as bounds |

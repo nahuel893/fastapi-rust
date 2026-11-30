@@ -1,4 +1,4 @@
-"""Run every benchmark scenario against RastApi, plain axum and FastAPI.
+"""Run every benchmark scenario against fastapi-rust, plain axum and FastAPI.
 
 Run it from the repository root:
 
@@ -17,7 +17,7 @@ are in ``test_run.py``:
     uv run --project benchmarks/fastapi python -m unittest discover -s benchmarks -v
 
 Adding a scenario: append one ``Scenario`` to ``SCENARIOS`` and add one route
-with the same behavior to ``src/bin/bench_rastapi.rs``,
+with the same behavior to ``src/bin/bench_fastapi_rust.rs``,
 ``src/bin/bench_axum.rs`` and ``fastapi/app.py``.
 """
 
@@ -122,7 +122,7 @@ SCENARIOS = [
         description=(
             "`GET /items/42` returning `{\"item_id\":42}`: one path parameter, "
             "read and validated as an unsigned 32-bit integer (`Path<u32>` in "
-            "RastApi and `axum`, `item_id: int` in FastAPI)."
+            "fastapi-rust and `axum`, `item_id: int` in FastAPI)."
         ),
     ),
     Scenario(
@@ -133,7 +133,7 @@ SCENARIOS = [
             "`GET /search?q=rust&limit=25` returning "
             "`{\"q\":\"rust\",\"skip\":0,\"limit\":25}`: three query parameters, "
             "`q` required, `skip` and `limit` with defaults 0 and 10 (`Query<T>` in "
-            "RastApi, `Query<HashMap<String, String>>` converted by hand in `axum`, "
+            "fastapi-rust, `Query<HashMap<String, String>>` converted by hand in `axum`, "
             "`q: str, skip: int = 0, limit: int = 10` in FastAPI)."
         ),
     ),
@@ -146,7 +146,7 @@ SCENARIOS = [
         description=(
             '`POST /items` with `{"name":"Widget","price":9.99,"tags":["a","b"]}`, '
             "returning the same object: a JSON body deserialized into a struct and "
-            "serialized back (`Json<Item>` in RastApi and `axum`, a pydantic `Item` "
+            "serialized back (`Json<Item>` in fastapi-rust and `axum`, a pydantic `Item` "
             "model as body and return value in FastAPI)."
         ),
     ),
@@ -159,7 +159,7 @@ SCENARIOS = [
             '"email":"ada@example.com","tags":["admin","math"]}`: a stored user '
             "that also holds a password, answered through a response model that "
             "leaves the password out (a `User` struct built from the record and "
-            "answered as `Json<User>` in RastApi and `axum`, a dict filtered by "
+            "answered as `Json<User>` in fastapi-rust and `axum`, a dict filtered by "
             "`response_model=User` in FastAPI)."
         ),
     ),
@@ -172,7 +172,7 @@ SCENARIOS = [
             "`GET /me` with `X-Token: secret` and `Cookie: session=abc123; theme=dark`, "
             "returning `{\"token\":\"secret\",\"session\":\"abc123\",\"theme\":\"dark\"}`: "
             "one required header and two required cookies (`Header<T>` and `Cookie<T>` "
-            "in RastApi, the header and the `Cookie` lines read by hand in `axum`, "
+            "in fastapi-rust, the header and the `Cookie` lines read by hand in `axum`, "
             "`Header()` and `Cookie()` parameters in FastAPI)."
         ),
     ),
@@ -243,9 +243,9 @@ class App:
         )
 
 
-APPS = [App("RastApi"), App("axum"), App("FastAPI")]
+APPS = [App("fastapi-rust"), App("axum"), App("FastAPI")]
 BASELINE_APP = "FastAPI"
-RUST_BINARIES = {"RastApi": "bench-rastapi", "axum": "bench-axum"}
+RUST_BINARIES = {"fastapi-rust": "bench-fastapi-rust", "axum": "bench-axum"}
 # Every scenario answers JSON, error scenarios included (FastAPI's 422 body
 # is JSON too).
 JSON_MEDIA_TYPE = "application/json"
@@ -899,7 +899,7 @@ def environment_tables(oha: str) -> str:
         ("OS", f"{platform.system()} {platform.release()}"),
     ]
     versions = [
-        ("RastApi commit", commit),
+        ("fastapi-rust commit", commit),
         ("rustc", tool_version(["rustc"])),
         ("axum", locked_version("axum")),
         ("tokio", locked_version("tokio")),

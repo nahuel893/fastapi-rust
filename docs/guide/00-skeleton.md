@@ -9,19 +9,19 @@ A *crate* is Rust's unit of compilation: one library or one program. A
 *workspace* is a set of crates that are built together and share one
 `Cargo.lock` and one `target/` directory.
 
-RastApi has two crates:
+fastapi-rust has two crates:
 
 | Crate | Holds |
 |-------|-------|
-| `rastapi` | The framework itself: what users add to their project |
-| `rastapi-macros` | Procedural macros such as `#[derive(Schema)]` and `#[get("/...")]` |
+| `fastapi-rust` | The framework itself: what users add to their project |
+| `fastapi-rust-macros` | Procedural macros such as `#[derive(Schema)]` and `#[get("/...")]` |
 
 Why two? A procedural macro is a program that the compiler runs while
 compiling *your* code: it receives source code and returns source code. Rust
 requires such programs to be compiled as a special kind of crate
 (`proc-macro = true`) that can export nothing but macros. So the macros cannot
-live next to the framework's ordinary types; `rastapi` will re-export them, and
-users will only ever depend on `rastapi`.
+live next to the framework's ordinary types; `fastapi-rust` will re-export them, and
+users will only ever depend on `fastapi-rust`.
 
 FastAPI has no equivalent split, because Python decorators are ordinary
 functions that run at import time.

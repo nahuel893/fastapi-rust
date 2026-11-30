@@ -1,8 +1,8 @@
-# Step 1b: measuring RastApi against FastAPI
+# Step 1b: measuring fastapi-rust against FastAPI
 
 This step adds no feature to the framework. It adds a way to answer one
-question honestly: how much faster (or slower) is RastApi than FastAPI, and
-what does RastApi's own layer cost on top of `axum`?
+question honestly: how much faster (or slower) is fastapi-rust than FastAPI, and
+what does fastapi-rust's own layer cost on top of `axum`?
 
 Everything lives in `benchmarks/`, and one command runs it from the
 repository root:
@@ -20,8 +20,8 @@ Every scenario is written three times, with identical behavior:
 
 | App | Where | Why it is there |
 |-----|-------|-----------------|
-| RastApi | `benchmarks/src/bin/bench_rastapi.rs` | The thing being measured |
-| Plain `axum` | `benchmarks/src/bin/bench_axum.rs` | The ceiling: RastApi is a layer on `axum`, so the gap between the two is the price of that layer |
+| fastapi-rust | `benchmarks/src/bin/bench_fastapi_rust.rs` | The thing being measured |
+| Plain `axum` | `benchmarks/src/bin/bench_axum.rs` | The ceiling: fastapi-rust is a layer on `axum`, so the gap between the two is the price of that layer |
 | FastAPI | `benchmarks/fastapi/app.py` | The reference the project imitates |
 
 The first scenario, `plain-json`, is FastAPI's first-steps app: `GET /`
@@ -123,7 +123,7 @@ These come from the design document and are built into the script:
 - **Release builds and warm-up** for every server.
 - **Same machine, same load generator, same connection count.** The CPU,
   kernel and every version (rustc, `axum`, Python, FastAPI, `uvicorn`, `oha`,
-  and the RastApi commit) are written next to the results.
+  and the fastapi-rust commit) are written next to the results.
 - **Results that favor FastAPI are published like any other.**
 
 Some limits are worth knowing when reading the numbers:
@@ -206,7 +206,7 @@ runs Python code on one core at a time. That is why `uvicorn` scales by
 starting one process per core, each with its own copy of the app and its own
 memory.
 
-RastApi removes the interpreter from the glue and serves all cores from one
+fastapi-rust removes the interpreter from the glue and serves all cores from one
 process with shared memory. So the expected gain is largest on small, fast
 endpoints like `plain-json`, where the glue is most of the work, and shrinks
 when the handler's own work (a database query, for instance) dominates. The
@@ -221,7 +221,7 @@ bodies, validation, ...) each add a scenario:
 1. Add one `Scenario` to the `SCENARIOS` list in `benchmarks/run.py`: a name,
    the method and path, a one-line description, and, when needed, a body, its
    content type, and the expected status (for example 422 for invalid input).
-2. Add one route with the same behavior to each app: `bench_rastapi.rs`,
+2. Add one route with the same behavior to each app: `bench_fastapi_rust.rs`,
    `bench_axum.rs` and `fastapi/app.py`.
 3. Re-run the script and commit the updated `docs/benchmarks.md`.
 

@@ -3,7 +3,7 @@
 This step lets a handler read a typed JSON body, and lets the OpenAPI
 document describe structs. Four pieces were added:
 
-- **`Json<T>`**, RastApi's own JSON type: a body extractor with FastAPI's
+- **`Json<T>`**, fastapi-rust's own JSON type: a body extractor with FastAPI's
   `422` answers, and a response identical to `axum`'s `Json`;
 - **object schemas** (`JsonSchema::Object`, built with `ObjectSchema`) and
   **references** (`JsonSchema::Ref`, `{"$ref": "#/components/schemas/Item"}`);
@@ -15,7 +15,7 @@ document describe structs. Four pieces were added:
 Gathering the named schemas is critical algorithm C3 of the design, so it
 comes with Lean proofs.
 
-## The same app in FastAPI and in RastApi
+## The same app in FastAPI and in fastapi-rust
 
 ```python
 from fastapi import FastAPI
@@ -35,7 +35,7 @@ async def create_item(item: Item) -> Item:
 ```
 
 ```rust
-use rastapi::{Definitions, Json, JsonSchema, ObjectSchema, RastApi, Schema};
+use fastapi_rust::{Definitions, FastApi, Json, JsonSchema, ObjectSchema, Schema};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -66,7 +66,7 @@ async fn create_item(Json(item): Json<Item>) -> Json<Item> {
     Json(item)
 }
 
-let app = RastApi::new().post("/items", create_item);
+let app = FastApi::new().post("/items", create_item);
 ```
 
 `serde` reads and writes the JSON; `Schema` describes it. The `impl Schema`
@@ -158,7 +158,7 @@ key twice.
 
 Optional and nullable are two separate things, as in JSON Schema. FastAPI's
 `description: str | None = None` is both: it may be left out (optional) and
-may be `null` (nullable). In RastApi that is
+may be `null` (nullable). In fastapi-rust that is
 `.optional("description", schema_of::<Option<String>>())`; serde reads a
 missing `Option` field as `None`. A field that may be left out but not be
 `null`, as `#[serde(default)] tags: Vec<String>`, is
@@ -238,7 +238,7 @@ Step 8 replaces `value_error` with Pydantic's error types (`float_parsing`,
 
 `Json<T>` as a return value hands the value to `axum::Json`, so responses
 have the same bytes and the same `content-type: application/json` as before
-this step, when `rastapi::Json` was a re-export of `axum`'s. A test compares
+this step, when `fastapi_rust::Json` was a re-export of `axum`'s. A test compares
 the two, including the `500` answer for a value `serde_json` cannot write.
 
 ### The OpenAPI side
@@ -267,7 +267,7 @@ register nothing, so a named schema there is reported as a
 
 ## What the Lean proofs guarantee
 
-`proofs/RastapiProofs/SchemaComponents.lean` models the types of a program as
+`proofs/FastapiRustProofs/SchemaComponents.lean` models the types of a program as
 a finite graph: each node defines a name and asks for other nodes (its
 fields), in any shape, cycles included. `visit` is `define` applied to a list
 of nodes, written to follow the Rust code step by step: a name held by the
@@ -311,7 +311,7 @@ and a `schema()` that refers to `Item` while `definitions` defines `Itme`).
 ## Benchmark scenario
 
 `json-body`: `POST /items` with `{"name":"Widget","price":9.99,"tags":["a","b"]}`,
-answering the same object, with `Json<Item>` in RastApi and `axum` and a
+answering the same object, with `Json<Item>` in fastapi-rust and `axum` and a
 Pydantic `Item` as body and return type in FastAPI. It measures reading,
 checking and writing a small struct. The harness checks first that the three
 apps answer it identically. The numbers are in `docs/benchmarks.md` once the
@@ -321,7 +321,7 @@ full measurement is run.
 
 Observed against FastAPI 0.165.0 with Pydantic 2.14.4.
 
-| Case | FastAPI | RastApi |
+| Case | FastAPI | fastapi-rust |
 |------|---------|---------|
 | `Content-Type` absent or not JSON | `422` `model_attributes_type`, with the body text as `input` | `415` |
 | `ctx.error` of `json_invalid` | Python's message (`Expecting value`) | `serde_json`'s message, with its line and column |
@@ -334,7 +334,7 @@ Observed against FastAPI 0.165.0 with Pydantic 2.14.4.
 | The `422` response in OpenAPI | has a `content` schema (`HTTPValidationError`) | description only |
 
 The byte offsets of `json_invalid` agree with FastAPI's for ASCII bodies:
-FastAPI counts characters, RastApi counts bytes.
+FastAPI counts characters, fastapi-rust counts bytes.
 
 ### Known limits
 
@@ -356,7 +356,7 @@ there:
 ## Running it
 
 ```bash
-cargo run -p rastapi --example json_body
+cargo run -p fastapi-rust --example json_body
 curl -X POST http://127.0.0.1:8000/items -H 'content-type: application/json' \
   -d '{"name": "Widget", "price": 9.99}'
 curl http://127.0.0.1:8000/openapi.json

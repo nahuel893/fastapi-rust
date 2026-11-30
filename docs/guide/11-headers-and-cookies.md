@@ -6,8 +6,8 @@ the design (C7):
 
 - **`Header<T>`** and **`HeaderSource`**, typed request headers;
 - **`Cookie<T>`** and **`CookieSource`**, typed cookies;
-- **`rastapi::cookie::parse`** and **`serialize`**, the `Cookie` header
-  grammar over bytes, proven in Lean (`proofs/RastapiProofs/Cookie.lean`);
+- **`fastapi_rust::cookie::parse`** and **`serialize`**, the `Cookie` header
+  grammar over bytes, proven in Lean (`proofs/FastapiRustProofs/Cookie.lean`);
 - **`cookie::is_name`**, the names a `Cookie` header can carry;
 - **`RawParam::from_bytes`**, a raw value from bytes that may not be UTF-8;
 - **`OperationError::InvalidHeaderName`** and **`InvalidCookieName`**, for
@@ -18,7 +18,7 @@ Neither extractor parses or validates anything itself: each is a
 or a cookie converts, defaults, repeats and fails exactly like a query
 parameter.
 
-## The same app in FastAPI and in RastApi
+## The same app in FastAPI and in fastapi-rust
 
 ```python
 from typing import Annotated
@@ -35,7 +35,7 @@ async def me(x_token: Annotated[str, Header()],
 ```
 
 ```rust
-use rastapi::{Cookie, Field, Header, Json, ParamValues, Params, RastApi};
+use fastapi_rust::{Cookie, FastApi, Field, Header, Json, ParamValues, Params};
 use serde_json::{Value, json};
 
 struct Auth { token: String, agent: Option<String> }
@@ -72,11 +72,11 @@ async fn me(Header(auth): Header<Auth>, Cookie(prefs): Cookie<Prefs>) -> Json<Va
                 "theme": prefs.theme, "recent": prefs.recent}))
 }
 
-let app = RastApi::new().get("/me", me);
+let app = FastApi::new().get("/me", me);
 ```
 
 FastAPI turns the parameter `x_token` into the header `x-token`
-(`convert_underscores`). RastApi has no parameter name to convert: the field
+(`convert_underscores`). fastapi-rust has no parameter name to convert: the field
 name *is* the header name, written as it is sent, in lowercase.
 
 ## Headers
@@ -136,7 +136,7 @@ stricter: a header value cannot hold control characters such as a line feed,
 so a field named `bad\nname` is accepted at registration but no request can
 ever carry it, and a required field of that name always answers `422`.
 
-One limit of OpenAPI, not of RastApi: the specification tells tools to ignore
+One limit of OpenAPI, not of fastapi-rust: the specification tells tools to ignore
 header parameters named `Accept`, `Content-Type` and `Authorization`. A
 `Header<T>` field with one of those names is read and validated as any other
 and is listed in `/openapi.json`, but Swagger UI at `/docs` will not show it
@@ -162,7 +162,7 @@ Quotes are removed after splitting, so a quoted value cannot hold `;`:
 `a="x;y"` gives the pair `a` = `"x` and skips `y"`.
 
 ```rust
-use rastapi::cookie;
+use fastapi_rust::cookie;
 
 let pairs: Vec<(&[u8], &[u8])> =
     cookie::parse(b" a = 1 ;; junk; =x; b=\"two words\"; a=3").collect();
@@ -174,7 +174,7 @@ no encoding.
 
 ### What is proven
 
-`proofs/RastapiProofs/Cookie.lean` models `parse` and `serialize` over
+`proofs/FastapiRustProofs/Cookie.lean` models `parse` and `serialize` over
 `List UInt8`, function by function, without Mathlib, and proves:
 
 | Theorem | Statement |
@@ -194,7 +194,7 @@ counterexample per condition, such as `(" a", "1")`, which comes back as
 `("a", "1")`.
 
 Each theorem has a `proptest` of the same name in
-`crates/rastapi/tests/cookie.rs`, and `parse_never_panics` runs the parser on
+`crates/fastapi-rust/tests/cookie.rs`, and `parse_never_panics` runs the parser on
 arbitrary bytes, checking that every name and value points inside the input:
 the parser never invents a cookie.
 
@@ -244,7 +244,7 @@ GET `/`: the handler declares the cookie parameter `a=b`, which no `Cookie` head
 
 `headers-cookies`: `GET /me` with `X-Token: secret` and
 `Cookie: session=abc123; theme=dark`, answering
-`{"token":"secret","session":"abc123","theme":"dark"}`. RastApi uses
+`{"token":"secret","session":"abc123","theme":"dark"}`. fastapi-rust uses
 `Header<T>` and `Cookie<T>`; FastAPI `Header()` and `Cookie()` parameters;
 `axum` reads the header and splits the `Cookie` lines by hand. The harness
 gained request headers per scenario (`Scenario.headers`, sent by `send` and
@@ -253,7 +253,7 @@ once the full measurement is run.
 
 ## Known differences from FastAPI
 
-| Case | FastAPI | RastApi |
+| Case | FastAPI | fastapi-rust |
 |------|---------|---------|
 | Header name of a field | the parameter name, `_` turned into `-` | the field name, as written; must be lowercase |
 | Header bytes that are not UTF-8 | decoded as Latin-1, accepted | `string_unicode` |
@@ -266,7 +266,7 @@ once the full measurement is run.
 ## Running it
 
 ```bash
-cargo run -p rastapi --example headers_cookies
+cargo run -p fastapi-rust --example headers_cookies
 curl -H 'X-Token: secret' -H 'User-Agent: curl' \
      -H 'Cookie: session=abc123; theme=dark' -H 'Cookie: recent=a; recent=b' \
      http://127.0.0.1:8000/me

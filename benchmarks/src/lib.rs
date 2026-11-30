@@ -1,6 +1,6 @@
 //! Shared startup code for the benchmark servers.
 //!
-//! Both binaries (`bench-rastapi` and `bench-axum`) take the same command
+//! Both binaries (`bench-fastapi-rust` and `bench-axum`) take the same command
 //! line and build the same `tokio` runtime, so that the only difference
 //! between them is the web layer being measured.
 
@@ -66,7 +66,7 @@ pub const USAGE: &str = "usage: <server> --port <n> --threads <n>";
 /// # Examples
 ///
 /// ```
-/// use rastapi_bench::parse_args;
+/// use fastapi_rust_bench::parse_args;
 ///
 /// let args = ["--port", "18000", "--threads", "1"].map(String::from);
 /// let config = parse_args(args).unwrap();
@@ -114,7 +114,7 @@ fn parse_value<T: std::str::FromStr>(
 ///
 /// ```
 /// use std::num::NonZeroUsize;
-/// use rastapi_bench::run_on_runtime;
+/// use fastapi_rust_bench::run_on_runtime;
 ///
 /// let answer = run_on_runtime(NonZeroUsize::MIN, async { 42 }).unwrap();
 /// assert_eq!(answer, 42);
@@ -142,7 +142,7 @@ pub fn run_on_runtime<F: Future>(threads: NonZeroUsize, server: F) -> std::io::R
 /// # Examples
 ///
 /// ```no_run
-/// let config = rastapi_bench::config_from_env_or_exit();
+/// let config = fastapi_rust_bench::config_from_env_or_exit();
 /// println!("listening on port {}", config.port);
 /// ```
 #[must_use]

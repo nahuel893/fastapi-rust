@@ -1,6 +1,6 @@
 # Step 2: route validation and `/openapi.json`
 
-This step puts RastApi's own checks in front of `axum` and publishes the first
+This step puts fastapi-rust's own checks in front of `axum` and publishes the first
 OpenAPI document. Three pieces were added:
 
 - a **path template parser** (`PathTemplate`), which splits `/items/{id}` into
@@ -25,7 +25,7 @@ For the "hello" example the document is:
 ```json
 {
   "openapi": "3.1.0",
-  "info": { "title": "RastApi", "version": "0.1.0" },
+  "info": { "title": "fastapi-rust", "version": "0.1.0" },
   "paths": {
     "/": {
       "get": {
@@ -58,7 +58,7 @@ Two choices make the document predictable:
 Title and version come from the builder:
 
 ```rust
-RastApi::new().title("Items API").version("2.1.0")
+FastApi::new().title("Items API").version("2.1.0")
 ```
 
 ### The same thing in FastAPI
@@ -67,11 +67,11 @@ FastAPI builds the document the first time `/openapi.json` is requested, from
 the routes registered on the app, and keeps it in `app.openapi_schema` for
 later requests. `FastAPI(title=..., version=...)` plays the role of
 `.title(..)` and `.version(..)`. The default title in FastAPI is `"FastAPI"`;
-in RastApi it is `"RastApi"`.
+in fastapi-rust it is `"fastapi-rust"`.
 
 FastAPI registers its `/openapi.json` route when the app is created, before
 any user route, so a user route at the same path is silently never reached.
-RastApi reports it instead: registering `/openapi.json` gives
+fastapi-rust reports it instead: registering `/openapi.json` gives
 `RouteError::ReservedPath`, whatever the method.
 
 The path stays reserved for every method even when a parameter route could
@@ -130,7 +130,7 @@ its own, whatever other routes exist. FastAPI has no such limit.
 Why reject `%`, spaces and non-ASCII text? A request path arrives
 percent-encoded (`/café` is sent as `/caf%C3%A9`), and `axum` compares literal
 segments with the encoded text. A route written `/café` would register and
-never match. RastApi could encode the route itself, but then `/caf%c3%a9`
+never match. fastapi-rust could encode the route itself, but then `/caf%c3%a9`
 (lowercase hexadecimal, the same URL) still would not match. Rejecting the
 route with a clear error is the honest choice until there is a real need.
 
@@ -156,7 +156,7 @@ trace. Now the route methods never fail: a rejected route is left out and its
 `into_router` and `serve` then return all the errors at once:
 
 ```rust
-let error = RastApi::new()
+let error = FastApi::new()
     .get("items", list_items)            // no leading slash
     .get("/items/{id}", read_item)
     .delete("/items/{item_id}", remove)  // other name, same shape
@@ -180,7 +180,7 @@ There are three reasons for this design:
    with `assert_eq!`, and a program can decide what to do with it. A panic
    message is only text.
 
-A route reaches `axum` only after RastApi accepted it, and RastApi's rules
+A route reaches `axum` only after fastapi-rust accepted it, and fastapi-rust's rules
 cover every case in which `axum` 0.8 panics on a route path. That claim rests
 on reading `axum`'s and `matchit`'s source and on tests, not on a proof: a
 property test registers about a thousand random route sets on every run (long names, many
@@ -232,7 +232,7 @@ What the proofs do **not** cover:
 - **The error messages.** Their wording is checked by Rust unit tests only.
 - **That the Rust code equals the model.** Lean checks the model, not the Rust
   source. The link is kept in two other ways: every theorem has a `proptest`
-  test of the same name in `crates/rastapi/tests/` that checks the same
+  test of the same name in `crates/fastapi-rust/tests/` that checks the same
   statement on thousands of random inputs, and the same example paths are
   checked on both sides. Tests can miss cases; this link is evidence, not
   proof.
@@ -322,7 +322,7 @@ close. That is the whole value of the exercise: the checker does not accept
 ## Running it
 
 ```bash
-cargo run -p rastapi --example hello
+cargo run -p fastapi-rust --example hello
 curl http://127.0.0.1:8000/openapi.json
 
 cd proofs && lake build

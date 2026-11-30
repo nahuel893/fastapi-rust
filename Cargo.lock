@@ -116,6 +116,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "fastapi-rust"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "form_urlencoded",
+ "http-body-util",
+ "proptest",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "tokio",
+ "tower",
+]
+
+[[package]]
+name = "fastapi-rust-macros"
+version = "0.1.0"
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -465,25 +484,6 @@ checksum = "513962919efc330f829edb2535844d1b912b0fbe2ca165d613e4e8788bb05a5a"
 dependencies = [
  "rand_core",
 ]
-
-[[package]]
-name = "rastapi"
-version = "0.1.0"
-dependencies = [
- "axum",
- "form_urlencoded",
- "http-body-util",
- "proptest",
- "serde",
- "serde_json",
- "serde_path_to_error",
- "tokio",
- "tower",
-]
-
-[[package]]
-name = "rastapi-macros"
-version = "0.1.0"
 
 [[package]]
 name = "regex-syntax"

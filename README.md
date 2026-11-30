@@ -1,4 +1,4 @@
-# RastApi
+# fastapi-rust
 
 A FastAPI-like web framework for Rust, built on [`axum`](https://github.com/tokio-rs/axum).
 
@@ -23,7 +23,7 @@ custom errors are the next steps of the roadmap.
 ## Quick start
 
 ```rust
-use rastapi::{Json, RastApi, ServeError};
+use fastapi_rust::{FastApi, Json, ServeError};
 use serde_json::{Value, json};
 
 async fn root() -> Json<Value> {
@@ -32,16 +32,16 @@ async fn root() -> Json<Value> {
 
 #[tokio::main]
 async fn main() -> Result<(), ServeError> {
-    RastApi::new().get("/", root).serve("127.0.0.1:8000").await
+    FastApi::new().get("/", root).serve("127.0.0.1:8000").await
 }
 ```
 
 ```bash
-cargo run -p rastapi --example hello
+cargo run -p fastapi-rust --example hello
 curl http://127.0.0.1:8000/
 # {"message":"Hello World"}
 curl http://127.0.0.1:8000/openapi.json
-# {"openapi":"3.1.0","info":{"title":"RastApi","version":"0.1.0"},"paths":{"/":{"get":{"responses":{"200":{"description":"Successful Response","content":{"application/json":{"schema":{}}}}}}}}}
+# {"openapi":"3.1.0","info":{"title":"fastapi-rust","version":"0.1.0"},"paths":{"/":{"get":{"responses":{"200":{"description":"Successful Response","content":{"application/json":{"schema":{}}}}}}}}}
 ```
 
 Open <http://127.0.0.1:8000/docs> in a browser for the Swagger UI page. Its
@@ -51,7 +51,7 @@ assets load from a CDN, so it needs network access; see
 ### Path parameters
 
 ```rust
-use rastapi::{Json, Path, RastApi, ServeError};
+use fastapi_rust::{FastApi, Json, Path, ServeError};
 use serde_json::{Value, json};
 
 async fn read_item(Path(item_id): Path<u32>) -> Json<Value> {
@@ -60,7 +60,7 @@ async fn read_item(Path(item_id): Path<u32>) -> Json<Value> {
 
 #[tokio::main]
 async fn main() -> Result<(), ServeError> {
-    RastApi::new()
+    FastApi::new()
         .get("/items/{item_id}", read_item)
         .serve("127.0.0.1:8000")
         .await
@@ -68,7 +68,7 @@ async fn main() -> Result<(), ServeError> {
 ```
 
 ```bash
-cargo run -p rastapi --example items
+cargo run -p fastapi-rust --example items
 curl http://127.0.0.1:8000/items/42
 # {"item_id":42}
 curl http://127.0.0.1:8000/items/abc
@@ -80,7 +80,7 @@ arguments describe themselves, and how to write your own extractor.
 
 ### More inputs and outputs
 
-Each has a runnable example in `crates/rastapi/examples/` and a guide chapter:
+Each has a runnable example in `crates/fastapi-rust/examples/` and a guide chapter:
 
 | Feature | Example | Guide |
 |---|---|---|

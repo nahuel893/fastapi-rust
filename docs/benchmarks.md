@@ -17,7 +17,7 @@ The ratio column divides each app's requests per second by FastAPI's in the same
 
 | | |
 |---|---|
-| RastApi commit | 1a12424 |
+| fastapi-rust commit | 1a12424 |
 | rustc | 1.99.0 (b940084d7 2026-09-28) (Arch Linux rust 1:1.99.0-1) |
 | axum | 0.8.9 |
 | tokio | 1.54.1 |
@@ -46,7 +46,7 @@ The ratio column divides each app's requests per second by FastAPI's in the same
 
 | App | Requests/s | vs FastAPI | p50 (ms) | p99 (ms) | Max (ms) | Peak memory (MiB) | Startup (ms) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| RastApi | 105,922 | 12.96x | 0.581 | 0.992 | 14.870 | 5.9 | 3 |
+| fastapi-rust | 105,922 | 12.96x | 0.581 | 0.992 | 14.870 | 5.9 | 3 |
 | axum | 99,419 | 12.16x | 0.608 | 1.221 | 6.908 | 5.4 | 3 |
 | FastAPI | 8,175 | 1.00x | 7.709 | 10.178 | 231.846 | 59.7 | 294 |
 
@@ -54,19 +54,19 @@ The ratio column divides each app's requests per second by FastAPI's in the same
 
 | App | Requests/s | vs FastAPI | p50 (ms) | p99 (ms) | Max (ms) | Peak memory (MiB) | Startup (ms) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| RastApi | 223,378 | 12.17x | 0.223 | 1.067 | 18.242 | 8.2 | 3 |
+| fastapi-rust | 223,378 | 12.17x | 0.223 | 1.067 | 18.242 | 8.2 | 3 |
 | axum | 236,949 | 12.91x | 0.213 | 0.974 | 6.709 | 7.6 | 4 |
 | FastAPI | 18,349 | 1.00x | 2.578 | 14.140 | 62.424 | 755.8 | 813 |
 
 ## Scenario `path-param`
 
-`GET /items/42` returning `{"item_id":42}`: one path parameter, read and validated as an unsigned 32-bit integer (`Path<u32>` in RastApi and `axum`, `item_id: int` in FastAPI).
+`GET /items/42` returning `{"item_id":42}`: one path parameter, read and validated as an unsigned 32-bit integer (`Path<u32>` in fastapi-rust and `axum`, `item_id: int` in FastAPI).
 
 ### single-core (one runtime thread, one `uvicorn` worker)
 
 | App | Requests/s | vs FastAPI | p50 (ms) | p99 (ms) | Max (ms) | Peak memory (MiB) | Startup (ms) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| RastApi | 98,978 | 13.46x | 0.631 | 1.007 | 5.740 | 6.0 | 3 |
+| fastapi-rust | 98,978 | 13.46x | 0.631 | 1.007 | 5.740 | 6.0 | 3 |
 | axum | 93,575 | 12.72x | 0.647 | 1.265 | 5.820 | 5.4 | 3 |
 | FastAPI | 7,356 | 1.00x | 8.490 | 11.515 | 301.355 | 59.9 | 324 |
 
@@ -74,19 +74,19 @@ The ratio column divides each app's requests per second by FastAPI's in the same
 
 | App | Requests/s | vs FastAPI | p50 (ms) | p99 (ms) | Max (ms) | Peak memory (MiB) | Startup (ms) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| RastApi | 239,341 | 11.28x | 0.210 | 0.967 | 8.050 | 8.0 | 3 |
+| fastapi-rust | 239,341 | 11.28x | 0.210 | 0.967 | 8.050 | 8.0 | 3 |
 | axum | 212,081 | 10.00x | 0.237 | 1.107 | 4.732 | 7.6 | 3 |
 | FastAPI | 21,209 | 1.00x | 2.120 | 14.132 | 43.377 | 757.2 | 676 |
 
 ## Scenario `query-params`
 
-`GET /search?q=rust&limit=25` returning `{"q":"rust","skip":0,"limit":25}`: three query parameters, `q` required, `skip` and `limit` with defaults 0 and 10 (`Query<T>` in RastApi, `Query<HashMap<String, String>>` converted by hand in `axum`, `q: str, skip: int = 0, limit: int = 10` in FastAPI).
+`GET /search?q=rust&limit=25` returning `{"q":"rust","skip":0,"limit":25}`: three query parameters, `q` required, `skip` and `limit` with defaults 0 and 10 (`Query<T>` in fastapi-rust, `Query<HashMap<String, String>>` converted by hand in `axum`, `q: str, skip: int = 0, limit: int = 10` in FastAPI).
 
 ### single-core (one runtime thread, one `uvicorn` worker)
 
 | App | Requests/s | vs FastAPI | p50 (ms) | p99 (ms) | Max (ms) | Peak memory (MiB) | Startup (ms) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| RastApi | 99,967 | 17.05x | 0.617 | 1.175 | 7.030 | 6.0 | 3 |
+| fastapi-rust | 99,967 | 17.05x | 0.617 | 1.175 | 7.030 | 6.0 | 3 |
 | axum | 100,928 | 17.21x | 0.591 | 1.022 | 5.871 | 5.3 | 3 |
 | FastAPI | 5,863 | 1.00x | 10.730 | 13.445 | 324.241 | 59.8 | 299 |
 
@@ -94,19 +94,19 @@ The ratio column divides each app's requests per second by FastAPI's in the same
 
 | App | Requests/s | vs FastAPI | p50 (ms) | p99 (ms) | Max (ms) | Peak memory (MiB) | Startup (ms) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| RastApi | 228,137 | 12.25x | 0.226 | 0.976 | 6.873 | 8.1 | 3 |
+| fastapi-rust | 228,137 | 12.25x | 0.226 | 0.976 | 6.873 | 8.1 | 3 |
 | axum | 233,095 | 12.52x | 0.219 | 0.968 | 3.913 | 7.7 | 3 |
 | FastAPI | 18,623 | 1.00x | 2.952 | 11.485 | 46.452 | 757.5 | 662 |
 
 ## Scenario `json-body`
 
-`POST /items` with `{"name":"Widget","price":9.99,"tags":["a","b"]}`, returning the same object: a JSON body deserialized into a struct and serialized back (`Json<Item>` in RastApi and `axum`, a pydantic `Item` model as body and return value in FastAPI).
+`POST /items` with `{"name":"Widget","price":9.99,"tags":["a","b"]}`, returning the same object: a JSON body deserialized into a struct and serialized back (`Json<Item>` in fastapi-rust and `axum`, a pydantic `Item` model as body and return value in FastAPI).
 
 ### single-core (one runtime thread, one `uvicorn` worker)
 
 | App | Requests/s | vs FastAPI | p50 (ms) | p99 (ms) | Max (ms) | Peak memory (MiB) | Startup (ms) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| RastApi | 89,757 | 14.93x | 0.696 | 1.261 | 4.351 | 6.1 | 3 |
+| fastapi-rust | 89,757 | 14.93x | 0.696 | 1.261 | 4.351 | 6.1 | 3 |
 | axum | 90,531 | 15.05x | 0.668 | 1.271 | 4.345 | 5.6 | 3 |
 | FastAPI | 6,014 | 1.00x | 10.004 | 23.191 | 325.427 | 59.9 | 314 |
 
@@ -114,19 +114,19 @@ The ratio column divides each app's requests per second by FastAPI's in the same
 
 | App | Requests/s | vs FastAPI | p50 (ms) | p99 (ms) | Max (ms) | Peak memory (MiB) | Startup (ms) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| RastApi | 224,352 | 13.56x | 0.222 | 1.064 | 7.349 | 8.4 | 3 |
+| fastapi-rust | 224,352 | 13.56x | 0.222 | 1.064 | 7.349 | 8.4 | 3 |
 | axum | 215,822 | 13.04x | 0.228 | 1.146 | 6.075 | 7.8 | 3 |
 | FastAPI | 16,548 | 1.00x | 3.015 | 15.063 | 44.891 | 758.0 | 755 |
 
 ## Scenario `response-model`
 
-`GET /users/7` returning `{"id":7,"name":"Ada Lovelace","email":"ada@example.com","tags":["admin","math"]}`: a stored user that also holds a password, answered through a response model that leaves the password out (a `User` struct built from the record and answered as `Json<User>` in RastApi and `axum`, a dict filtered by `response_model=User` in FastAPI).
+`GET /users/7` returning `{"id":7,"name":"Ada Lovelace","email":"ada@example.com","tags":["admin","math"]}`: a stored user that also holds a password, answered through a response model that leaves the password out (a `User` struct built from the record and answered as `Json<User>` in fastapi-rust and `axum`, a dict filtered by `response_model=User` in FastAPI).
 
 ### single-core (one runtime thread, one `uvicorn` worker)
 
 | App | Requests/s | vs FastAPI | p50 (ms) | p99 (ms) | Max (ms) | Peak memory (MiB) | Startup (ms) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| RastApi | 84,737 | 12.04x | 0.702 | 1.409 | 5.033 | 6.0 | 3 |
+| fastapi-rust | 84,737 | 12.04x | 0.702 | 1.409 | 5.033 | 6.0 | 3 |
 | axum | 87,887 | 12.48x | 0.689 | 1.473 | 13.146 | 5.3 | 3 |
 | FastAPI | 7,040 | 1.00x | 8.768 | 14.052 | 367.293 | 59.9 | 324 |
 
@@ -134,19 +134,19 @@ The ratio column divides each app's requests per second by FastAPI's in the same
 
 | App | Requests/s | vs FastAPI | p50 (ms) | p99 (ms) | Max (ms) | Peak memory (MiB) | Startup (ms) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| RastApi | 214,700 | 11.85x | 0.232 | 1.094 | 11.801 | 8.2 | 3 |
+| fastapi-rust | 214,700 | 11.85x | 0.232 | 1.094 | 11.801 | 8.2 | 3 |
 | axum | 219,512 | 12.11x | 0.229 | 1.054 | 4.380 | 7.6 | 3 |
 | FastAPI | 18,125 | 1.00x | 2.747 | 14.140 | 64.739 | 757.8 | 821 |
 
 ## Scenario `headers-cookies`
 
-`GET /me` with `X-Token: secret` and `Cookie: session=abc123; theme=dark`, returning `{"token":"secret","session":"abc123","theme":"dark"}`: one required header and two required cookies (`Header<T>` and `Cookie<T>` in RastApi, the header and the `Cookie` lines read by hand in `axum`, `Header()` and `Cookie()` parameters in FastAPI).
+`GET /me` with `X-Token: secret` and `Cookie: session=abc123; theme=dark`, returning `{"token":"secret","session":"abc123","theme":"dark"}`: one required header and two required cookies (`Header<T>` and `Cookie<T>` in fastapi-rust, the header and the `Cookie` lines read by hand in `axum`, `Header()` and `Cookie()` parameters in FastAPI).
 
 ### single-core (one runtime thread, one `uvicorn` worker)
 
 | App | Requests/s | vs FastAPI | p50 (ms) | p99 (ms) | Max (ms) | Peak memory (MiB) | Startup (ms) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| RastApi | 82,060 | 14.70x | 0.756 | 1.355 | 8.057 | 6.0 | 3 |
+| fastapi-rust | 82,060 | 14.70x | 0.756 | 1.355 | 8.057 | 6.0 | 3 |
 | axum | 86,476 | 15.49x | 0.714 | 1.341 | 7.315 | 5.5 | 3 |
 | FastAPI | 5,581 | 1.00x | 10.920 | 18.622 | 397.175 | 59.9 | 340 |
 
@@ -154,6 +154,6 @@ The ratio column divides each app's requests per second by FastAPI's in the same
 
 | App | Requests/s | vs FastAPI | p50 (ms) | p99 (ms) | Max (ms) | Peak memory (MiB) | Startup (ms) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| RastApi | 189,334 | 11.57x | 0.268 | 1.245 | 5.876 | 8.2 | 3 |
+| fastapi-rust | 189,334 | 11.57x | 0.268 | 1.245 | 5.876 | 8.2 | 3 |
 | axum | 156,960 | 9.59x | 0.332 | 1.482 | 9.690 | 7.7 | 3 |
 | FastAPI | 16,369 | 1.00x | 3.508 | 12.222 | 51.375 | 757.1 | 812 |

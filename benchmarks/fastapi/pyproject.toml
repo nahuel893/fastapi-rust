@@ -1,7 +1,7 @@
 [project]
-name = "rastapi-bench-fastapi"
+name = "fastapi-rust-bench-fastapi"
 version = "0.1.0"
-description = "The FastAPI side of the RastApi benchmarks, and the environment that runs benchmarks/run.py."
+description = "The FastAPI side of the fastapi-rust benchmarks, and the environment that runs benchmarks/run.py."
 requires-python = ">=3.14"
 dependencies = [
     "fastapi",

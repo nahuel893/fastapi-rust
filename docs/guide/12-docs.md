@@ -5,7 +5,7 @@ documentation at `/docs`. Every app now serves it, next to `/openapi.json`,
 with no code to write:
 
 ```bash
-cargo run -p rastapi --example hello
+cargo run -p fastapi-rust --example hello
 # open http://127.0.0.1:8000/docs in a browser
 ```
 
@@ -15,7 +15,7 @@ cargo run -p rastapi --example hello
 that reads an OpenAPI document and draws it as a web page: one block per path
 and method, with its parameters, request body and responses. Each operation
 has a "Try it out" button that fills a form, sends the real request to the
-server and shows the response. It knows nothing about RastApi; everything it
+server and shows the response. It knows nothing about fastapi-rust; everything it
 shows comes from `/openapi.json`. That is the payoff of building the document
 since step 2: the page is as good as the document, and every later step that
 improves the document improves the page for free.
@@ -27,7 +27,7 @@ the API at all:
 
 ```html
 <link type="text/css" rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css">
-<title>RastApi - Swagger UI</title>
+<title>fastapi-rust - Swagger UI</title>
 ...
 <div id="swagger-ui">
 </div>
@@ -56,11 +56,11 @@ extra schema keywords such as `pattern`).
 
 ## Why the assets come from a CDN
 
-Swagger UI is more than a megabyte of JavaScript and CSS. RastApi does not embed it:
+Swagger UI is more than a megabyte of JavaScript and CSS. fastapi-rust does not embed it:
 the page loads it from jsDelivr, a public CDN, as FastAPI does. That keeps the
 crate small and lets the browser cache the files across every app that uses
 the same URL. The URL pins major version 5, so fixes arrive without a release
-of RastApi, and a breaking version 6 does not.
+of fastapi-rust, and a breaking version 6 does not.
 
 The cost is that the page needs that CDN:
 
@@ -77,7 +77,7 @@ The cost is that the page needs that CDN:
 
 This step has no option to move, disable or self-host the page. FastAPI has
 them (`FastAPI(docs_url=None)`, then a custom route built with
-`get_swagger_ui_html(swagger_js_url=...)`); RastApi will add them when there
+`get_swagger_ui_html(swagger_js_url=...)`); fastapi-rust will add them when there
 is a need. The same goes for mounting: the page asks for `/openapi.json` at the
 root of the host, so an app nested under a prefix inside a larger `axum`
 router gets a page that fetches the wrong URL.
@@ -128,21 +128,21 @@ with the same CDN URLs, the same options and the title
 
 - FastAPI adds a favicon from its own website and an `oauth2RedirectUrl`
   pointing at `/docs/oauth2-redirect`, a second route it serves for OAuth2
-  logins in Swagger UI. RastApi has neither: there is no security support yet.
+  logins in Swagger UI. fastapi-rust has neither: there is no security support yet.
 - FastAPI lists a second preset, `SwaggerUIBundle.SwaggerUIStandalonePreset`,
-  which does not exist in the bundle and evaluates to `undefined`. RastApi
+  which does not exist in the bundle and evaluates to `undefined`. fastapi-rust
   leaves it out.
-- FastAPI puts the title in the page as it is; RastApi escapes it.
-- FastAPI renders the page on each request; RastApi builds it once.
+- FastAPI puts the title in the page as it is; fastapi-rust escapes it.
+- FastAPI renders the page on each request; fastapi-rust builds it once.
 - FastAPI registers `/docs` when the app is created, so a user route at the
-  same path is silently never reached; RastApi reports the clash.
+  same path is silently never reached; fastapi-rust reports the clash.
 - FastAPI also serves ReDoc at `/redoc`, another documentation viewer.
-  RastApi does not, for now.
+  fastapi-rust does not, for now.
 
 ## Running it
 
 ```bash
-cargo run -p rastapi --example hello
+cargo run -p fastapi-rust --example hello
 curl -i http://127.0.0.1:8000/docs
 ```
 

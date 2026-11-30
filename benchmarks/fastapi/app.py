@@ -1,7 +1,7 @@
 """The benchmark app written with FastAPI.
 
 Every scenario in ``benchmarks/run.py`` has one route here, one in
-``src/bin/bench_rastapi.rs`` and one in ``src/bin/bench_axum.rs``, all with the
+``src/bin/bench_fastapi_rust.rs`` and one in ``src/bin/bench_axum.rs``, all with the
 same behavior. Handlers are ``async def`` so that they run on the event loop,
 like the Rust handlers, instead of in a thread pool.
 """

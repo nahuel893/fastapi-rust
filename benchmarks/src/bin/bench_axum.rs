@@ -1,8 +1,8 @@
-//! The benchmark app written with plain `axum`: the ceiling RastApi is
-//! measured against, since RastApi is a layer on top of it.
+//! The benchmark app written with plain `axum`: the ceiling fastapi-rust is
+//! measured against, since fastapi-rust is a layer on top of it.
 //!
 //! Every scenario in `benchmarks/run.py` has one route here, one in
-//! `bench_rastapi.rs` and one in `fastapi/app.py`, all with the same behavior.
+//! `bench_fastapi_rust.rs` and one in `fastapi/app.py`, all with the same behavior.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -13,7 +13,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::get;
 use axum::routing::post;
 use axum::{Json, Router};
-use rastapi_bench::{config_from_env_or_exit, run_on_runtime};
+use fastapi_rust_bench::{config_from_env_or_exit, run_on_runtime};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 

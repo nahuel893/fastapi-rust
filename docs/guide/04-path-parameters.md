@@ -16,7 +16,7 @@ were added:
 The error location (`loc`) is critical algorithm C6 of the design, so it
 comes with Lean proofs.
 
-## The same app in FastAPI and in RastApi
+## The same app in FastAPI and in fastapi-rust
 
 ```python
 from fastapi import FastAPI
@@ -29,18 +29,18 @@ async def read_item(item_id: int):
 ```
 
 ```rust
-use rastapi::{Json, Path, RastApi};
+use fastapi_rust::{FastApi, Json, Path};
 use serde_json::{Value, json};
 
 async fn read_item(Path(item_id): Path<u32>) -> Json<Value> {
     Json(json!({"item_id": item_id}))
 }
 
-let app = RastApi::new().get("/items/{item_id}", read_item);
+let app = FastApi::new().get("/items/{item_id}", read_item);
 ```
 
 FastAPI matches the function parameter to the template by its *name*
-(`item_id`). RastApi matches by *position*: `Path<T>` holds one value per
+(`item_id`). fastapi-rust matches by *position*: `Path<T>` holds one value per
 template parameter, in template order. Several parameters are a tuple:
 
 ```rust
@@ -72,7 +72,7 @@ below).
 
 FastAPI reads the handler's signature with Python's introspection when the
 route is registered, and builds the OpenAPI operation from the parameter
-types. Rust has no run-time introspection, so RastApi asks the types
+types. Rust has no run-time introspection, so fastapi-rust asks the types
 themselves. Every handler argument implements:
 
 ```rust
@@ -99,12 +99,12 @@ surprise on the first request.
 
 `axum`'s own `HeaderMap`, `Method`, `Uri` and `Request` implement
 `OperationInput` and describe nothing. Any other foreign extractor does not
-compile as a RastApi handler argument until it implements the trait; Rust's
+compile as a fastapi-rust handler argument until it implements the trait; Rust's
 orphan rule then requires a wrapper type of your own (shown below).
 
 ## How `Endpoint` reads a function's argument types
 
-`RastApi::get` used to require `H: Handler<T, ()>` (step 1). It now requires:
+`FastApi::get` used to require `H: Handler<T, ()>` (step 1). It now requires:
 
 ```rust
 pub trait Endpoint<T>: Handler<T, ()> {
@@ -118,7 +118,7 @@ the bounds `axum` uses are written out in its implementations.
 
 `axum` implements `Handler` once per number of arguments, with a macro, and
 uses `T` to tell those implementations apart: `((),)` for no arguments,
-`(M, T1, T2)` for two, and so on. RastApi does the same, with the same
+`(M, T1, T2)` for two, and so on. fastapi-rust does the same, with the same
 markers, adding one bound per argument:
 
 ```rust
@@ -158,7 +158,7 @@ that. A header extractor:
 ```rust
 use axum::extract::FromRequestParts;
 use axum::http::{StatusCode, request::Parts};
-use rastapi::{Operation, OperationError, OperationInput, Parameter, ParameterLocation, RouteInfo, Schema};
+use fastapi_rust::{Operation, OperationError, OperationInput, Parameter, ParameterLocation, RouteInfo, Schema};
 
 /// The `x-api-key` header.
 struct ApiKey(String);
@@ -181,7 +181,7 @@ impl OperationInput for ApiKey {
 }
 ```
 
-`RastApi::new().get("/me", |ApiKey(key): ApiKey| async move { key })` now
+`FastApi::new().get("/me", |ApiKey(key): ApiKey| async move { key })` now
 documents the header in `/openapi.json` and rejects requests without it. A
 body extractor is the same with `FromRequest` and `set_request_body`. To use a
 foreign `axum` extractor, wrap it (`struct MyQuery<T>(axum::extract::Query<T>)`)
@@ -273,7 +273,7 @@ Two more cases answer without running the handler:
   pairs from the matched route pattern and the request path when this
   happens.
 - `Path<T>` seeing another number of parameters than it reads is a `500`: a
-  server mistake, not the client's. `RastApi` checks the count against the
+  server mistake, not the client's. `FastApi` checks the count against the
   template at registration, so it only happens outside that check: on a
   plain `axum` router, or when the app's router is nested under a prefix
   that has parameters of its own (`nest("/tenants/{tenant}", router)`), since
@@ -283,7 +283,7 @@ Two more cases answer without running the handler:
 
 ## What the Lean proofs guarantee
 
-`proofs/RastapiProofs/ErrorLoc.lean` models JSON values, `Loc`, its
+`proofs/FastapiRustProofs/ErrorLoc.lean` models JSON values, `Loc`, its
 `resolve` (follow the keys and indexes, `none` if a step is missing), and
 `collect`, the error collection of `Path`: given the request's
 `(name, input)` pairs and whether each one parses, it returns the failures.
@@ -294,7 +294,7 @@ Two more cases answer without running the handler:
 | `collect_sound` | every reported pair is a parameter of the request, and it fails |
 | `collect_complete` | every failing parameter is reported, and the report equals the filter of the failures, so it keeps template order |
 | `collect_loc_resolves` | with unique names, `[name]` resolves, in the object the parameters form, to exactly the reported input |
-| `collect_path_loc_resolves` | the same for the `["path", name]` RastApi reports, through `resolve_append` |
+| `collect_path_loc_resolves` | the same for the `["path", name]` fastapi-rust reports, through `resolve_append` |
 
 Together they are C6 for path parameters: every reported location is a real
 path into the input and points at the offending value. Names are unique
@@ -308,13 +308,13 @@ them not valid UTF-8 once decoded, to `/{a}/{b}/{c}/{d}` read as
 ## Benchmark scenario
 
 `path-param`: `GET /items/42` answering `{"item_id": 42}`, with `Path<u32>`
-in RastApi and `axum` and `item_id: int` in FastAPI. It measures the cost of
+in fastapi-rust and `axum` and `item_id: int` in FastAPI. It measures the cost of
 reading and validating one parameter. The numbers are in
 `docs/benchmarks.md` once the full measurement is run.
 
 ## Known differences from FastAPI
 
-| Case | FastAPI | RastApi |
+| Case | FastAPI | fastapi-rust |
 |------|---------|---------|
 | Matching arguments to the template | by name | by position, in template order |
 | Integer text `1.0`, ` 1`, `1_000` | accepted, as `1`, `1` and `1000` (Pydantic 2.14) | rejected with `int_parsing`: only an optional sign and digits |
@@ -328,7 +328,7 @@ reading and validating one parameter. The numbers are in
 ## Running it
 
 ```bash
-cargo run -p rastapi --example items
+cargo run -p fastapi-rust --example items
 curl http://127.0.0.1:8000/items/42
 curl http://127.0.0.1:8000/items/abc
 curl http://127.0.0.1:8000/openapi.json

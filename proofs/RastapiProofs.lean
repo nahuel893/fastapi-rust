@@ -1,6 +1,0 @@
-import RastapiProofs.Collect
-import RastapiProofs.Cookie
-import RastapiProofs.ErrorLoc
-import RastapiProofs.PathTemplate
-import RastapiProofs.Registry
-import RastapiProofs.SchemaComponents

@@ -2,7 +2,7 @@
 
 Until this step, a handler with several arguments answered with the errors
 of the first argument that failed. FastAPI reports the errors of every
-parameter in one `422`. This step closes that gap, and to do it RastApi stops
+parameter in one `422`. This step closes that gap, and to do it fastapi-rust stops
 borrowing `axum`'s way of calling a handler and writes its own.
 
 ## What FastAPI does
@@ -38,7 +38,7 @@ The first `return` is the limit: the rejection of `A` is the whole answer and
 asks of it is `IntoResponse`, so by the time the handler machinery sees a
 rejection it is an opaque response.
 
-## What RastApi does now
+## What fastapi-rust does now
 
 `Endpoint` no longer builds on `axum`'s `Handler`. It has a second method,
 `call`, written by the same kind of macro, that reads every argument and
@@ -51,7 +51,7 @@ pub trait Endpoint<T>: Clone + Send + Sync + Sized + 'static {
 }
 ```
 
-`RastApi::get` and the other methods hand `axum` a closure that calls it. The
+`FastApi::get` and the other methods hand `axum` a closure that calls it. The
 functions accepted are the same as before: the bounds of the implementation
 are the ones `axum` uses, written out (`FromRequestParts` for every argument
 but the last, `FromRequest` for the last, a `Send` future).
@@ -72,7 +72,7 @@ With the `headers_cookies` example, whose handler reads a `Header` argument
 and then a `Cookie` argument, both with a required field:
 
 ```bash
-cargo run -p rastapi --example headers_cookies
+cargo run -p fastapi-rust --example headers_cookies
 curl -H 'Cookie: theme=dark' http://127.0.0.1:8000/me
 # {"detail":[{"type":"missing","loc":["header","x-token"],"msg":"Field required","input":null},
 #            {"type":"missing","loc":["cookie","session"],"msg":"Field required","input":null}]}
@@ -128,7 +128,7 @@ The six benchmark scenarios, which all go through `call`, are in
 ## The proof (critical algorithm C8)
 
 The rule is small, and a mistake in it would be silent: an error dropped, or a
-handler called with an argument that was refused. `proofs/RastapiProofs/Collect.lean`
+handler called with an argument that was refused. `proofs/FastapiRustProofs/Collect.lean`
 models the loop (`collect`) over what each argument gives (`ok`, `invalid`
 with its errors, or `other` with its response) and proves:
 
@@ -140,12 +140,12 @@ with its errors, or `other` with its response) and proves:
 | `mem_errorsOf` | That list has every error of every rejected argument, and nothing else |
 
 The first three have a property test of the same name in
-`crates/rastapi/src/collect.rs`, run against the real `Rejections` type with
+`crates/fastapi-rust/src/collect.rs`, run against the real `Rejections` type with
 real responses.
 
 ## Known differences from FastAPI
 
-| Case | FastAPI | RastApi |
+| Case | FastAPI | fastapi-rust |
 |------|---------|---------|
 | Order of the errors | by kind: path, query, header, cookie, then body | by the order of the handler's arguments |
 | A dependency that raises (`401`) while parameters are invalid | the exception is the answer | the same, and the arguments after it are not read; the ones before it were read and their errors are dropped |
@@ -155,6 +155,6 @@ real responses.
 ## Running it
 
 ```bash
-cargo test -p rastapi --test collect
+cargo test -p fastapi-rust --test collect
 cd proofs && lake build
 ```

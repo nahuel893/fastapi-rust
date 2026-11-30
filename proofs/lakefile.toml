@@ -1,5 +1,5 @@
-name = "RastapiProofs"
-defaultTargets = ["RastapiProofs"]
+name = "FastapiRustProofs"
+defaultTargets = ["FastapiRustProofs"]
 
 [[lean_lib]]
-name = "RastapiProofs"
+name = "FastapiRustProofs"

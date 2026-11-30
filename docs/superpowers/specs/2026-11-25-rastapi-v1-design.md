@@ -1,11 +1,11 @@
-# RastApi v1 — Design
+# fastapi-rust v1 — Design
 
 Date: 2026-11-25
 Status: design approved 2026-11-25; engineering standards section added the same day
 
 ## Intent
 
-RastApi is a web framework for Rust that offers the developer experience of
+fastapi-rust is a web framework for Rust that offers the developer experience of
 FastAPI: declare typed routes, get conversion, validation, error responses and
 OpenAPI documentation for free.
 
@@ -57,7 +57,7 @@ These are the natural content of later versions; see "After v1".
 
 ## Approaches
 
-How the code of a RastApi user looks was the main decision.
+How the code of a fastapi-rust user looks was the main decision.
 
 **A. Decorator-style macros.**
 `#[get("/items/{id}")]` on the handler; the macro reads the function signature
@@ -82,7 +82,7 @@ like FastAPI.
 ### User-facing shape (phase B)
 
 ```rust
-use rastapi::{Json, Path, Query, RastApi, Schema};
+use fastapi_rust::{FastApi, Json, Path, Query, Schema};
 
 #[derive(Schema, serde::Deserialize, serde::Serialize)]
 struct Item {
@@ -94,7 +94,7 @@ async fn read_item(Path(id): Path<u32>) -> Json<Item> { /* ... */ }
 
 #[tokio::main]
 async fn main() {
-    RastApi::new()
+    FastApi::new()
         .get("/items/{id}", read_item)
         .serve("127.0.0.1:8000")
         .await
@@ -111,11 +111,11 @@ async fn read_item(Path(id): Path<u32>) -> Json<Item> { /* ... */ }
 
 ### How it works
 
-- `RastApi` wraps an `axum::Router` and, next to it, an OpenAPI document that
+- `FastApi` wraps an `axum::Router` and, next to it, an OpenAPI document that
   grows as routes are registered.
 - A `Schema` trait lets a type describe itself as JSON Schema.
 - Parameter types (`Path<T>`, `Query<T>`, `Json<T>`, headers, cookies) are
-  RastApi's own extractors. Each one does two jobs: extract and validate the
+  fastapi-rust's own extractors. Each one does two jobs: extract and validate the
   value at request time, and describe itself to the OpenAPI document at
   registration time.
 - Response types describe their schema and status code the same way.
@@ -128,7 +128,7 @@ async fn read_item(Path(id): Path<u32>) -> Json<Item> { /* ... */ }
 - OpenAPI starts at step 2, not at the end, so every later step adds behavior
   and its documentation together.
 - OpenAPI version 3.1.
-- Cargo workspace with two crates: `rastapi` (engine) and `rastapi-macros`
+- Cargo workspace with two crates: `fastapi-rust` (engine) and `fastapi-rust-macros`
   (procedural macros must live in their own crate).
 - `/docs` loads Swagger UI from a CDN, as FastAPI does, instead of embedding
   the assets.
@@ -284,7 +284,7 @@ critical algorithms; generated documentation.
   have done. Shared data is behind `Arc`.
 - Validation checks borrow the value; they do not copy it.
 - Optimize from measurements. Hot paths get a `criterion` benchmark before
-  anyone optimizes them, and RastApi is compared against plain `axum` and
+  anyone optimizes them, and fastapi-rust is compared against plain `axum` and
   against FastAPI (see "Benchmarks against FastAPI").
 
 ### Test-driven development
@@ -312,7 +312,7 @@ critical algorithms; generated documentation.
 
 ## Benchmarks against FastAPI
 
-Measuring RastApi against FastAPI is part of the workflow, not a final report.
+Measuring fastapi-rust against FastAPI is part of the workflow, not a final report.
 
 ### Why a difference is expected, and where
 
@@ -323,7 +323,7 @@ resolving parameters, calling the handler, building the response. That glue
 runs under the interpreter and, because of the global interpreter lock, on one
 core per process.
 
-RastApi removes the interpreter from the glue and uses all cores in one
+fastapi-rust removes the interpreter from the glue and uses all cores in one
 process. The expected gain is therefore largest on small, fast endpoints and
 shrinks when the handler's own work (a database query, for instance) dominates.
 These are expectations; the numbers in `docs/benchmarks.md` are the claim.
@@ -350,8 +350,8 @@ One scenario per request-path feature, added by the step that builds it:
 | Response model | 9 |
 | Headers and cookies | 11 |
 
-Each scenario exists three times with identical behavior: in RastApi, in
-FastAPI, and in plain `axum` (the ceiling: it shows what RastApi's layer
+Each scenario exists three times with identical behavior: in fastapi-rust, in
+FastAPI, and in plain `axum` (the ceiling: it shows what fastapi-rust's layer
 costs).
 
 ### Fairness rules
@@ -361,7 +361,7 @@ costs).
 - Two comparisons are reported: one core each (one `uvicorn` worker against a
   single-threaded runtime), and all cores each (one worker per core against the
   multi-threaded runtime).
-- RastApi is built in release mode. Both servers are warmed up before
+- fastapi-rust is built in release mode. Both servers are warmed up before
   measuring.
 - Same machine, same load generator, same connection count; the hardware and
   versions are recorded next to the results.

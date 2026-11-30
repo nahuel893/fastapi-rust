@@ -318,7 +318,7 @@ class BuiltBinariesTests(unittest.TestCase):
     def test_paths_come_from_cargo_messages(self) -> None:
         messages = "\n".join(
             [
-                '{"reason":"compiler-artifact","target":{"name":"rastapi_bench"},'
+                '{"reason":"compiler-artifact","target":{"name":"fastapi_rust_bench"},'
                 '"executable":null}',
                 '{"reason":"compiler-artifact","target":{"name":"bench-axum"},'
                 '"executable":"/elsewhere/target/release/bench-axum","fresh":true}',

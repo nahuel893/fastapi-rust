@@ -1,9 +1,9 @@
 # Step 1: the app and its routes
 
-This step adds the `RastApi` type. You register a handler for an HTTP method
+This step adds the `FastApi` type. You register a handler for an HTTP method
 and a path, and the app answers requests with it.
 
-## The same app in FastAPI and in RastApi
+## The same app in FastAPI and in fastapi-rust
 
 ```python
 app = FastAPI()
@@ -18,7 +18,7 @@ async fn root() -> Json<Value> {
     Json(json!({"message": "Hello World"}))
 }
 
-RastApi::new().get("/", root).serve("127.0.0.1:8000").await
+FastApi::new().get("/", root).serve("127.0.0.1:8000").await
 ```
 
 Two differences are visible already:
@@ -32,8 +32,8 @@ Two differences are visible already:
 
 ## What happens when a request arrives
 
-RastApi does not parse HTTP or match paths itself. It owns an `axum::Router`
-and forwards each registration to it, once RastApi's own checks have accepted
+fastapi-rust does not parse HTTP or match paths itself. It owns an `axum::Router`
+and forwards each registration to it, once fastapi-rust's own checks have accepted
 the route (since step 2; a rejected route never reaches `axum`).
 
 1. `hyper` reads the bytes from the socket and parses them into a request.
@@ -75,7 +75,7 @@ the route is first called.
 functions with different parameter lists can all implement the same trait.
 
 This trait is the hook the rest of the roadmap builds on: from step 4,
-RastApi's own parameter types will both extract a value from the request and
+fastapi-rust's own parameter types will both extract a value from the request and
 describe themselves for the OpenAPI document.
 
 ## The builder style
@@ -83,7 +83,7 @@ describe themselves for the OpenAPI document.
 Each route method takes the app by value and returns it, so calls chain:
 
 ```rust
-RastApi::new()
+FastApi::new()
     .get("/items", list_items)
     .post("/items", create_item)
 ```
@@ -93,7 +93,7 @@ method router; the second call does not replace the first.
 
 ## Known differences from FastAPI
 
-| Case | FastAPI | RastApi today |
+| Case | FastAPI | fastapi-rust today |
 |------|---------|---------------|
 | `/items/` requested, `/items` registered | Redirects (307) to `/items` | 404 |
 | `HEAD` on a `get` route | 405 | 200 without body, as HTTP recommends |
@@ -110,7 +110,7 @@ method router; the second call does not replace the first.
 
 In step 1 the cases from "registered twice" down to "`?` or `#`", and a path
 with more than 25 parameters, either made `axum` panic or registered a route
-that could never match. Step 2 put RastApi's own path template parser and
+that could never match. Step 2 put fastapi-rust's own path template parser and
 route registry in front of `axum` (the first two algorithms with Lean models
 and proofs), so each of them is now a typed error.
 The route methods record these errors and keep chaining; `into_router` and
