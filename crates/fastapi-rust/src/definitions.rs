@@ -18,6 +18,7 @@ use std::fmt;
 
 use serde_json::Value;
 
+use crate::constraints::{self, ConstraintError};
 use crate::schema::{COMPONENTS_PREFIX, JsonSchema, Schema};
 
 /// The named schemas a set of types refer to, gathered by type.
@@ -122,6 +123,15 @@ pub enum SchemaError {
         /// The name referred to.
         name: String,
     },
+    /// The named schema holds constraints that do not fit their value's
+    /// type, or that no value satisfies
+    /// ([`Constraints::apply`](crate::Constraints::apply)).
+    InvalidConstraint {
+        /// The name of the schema holding them.
+        name: String,
+        /// What is wrong with them.
+        error: ConstraintError,
+    },
 }
 
 impl fmt::Display for SchemaError {
@@ -136,6 +146,9 @@ impl fmt::Display for SchemaError {
             ),
             Self::DanglingReference { name } => {
                 write!(f, "a schema refers to `{name}`, which no type defines")
+            }
+            Self::InvalidConstraint { name, error } => {
+                write!(f, "the schema `{name}` has invalid constraints: {error}")
             }
         }
     }
@@ -247,7 +260,8 @@ impl Definitions {
     ///
     /// Every problem, in this order: each [`SchemaError::NameConflict`] in
     /// the order found, then each [`SchemaError::InvalidName`] and each
-    /// [`SchemaError::DanglingReference`], sorted by name. A name is reported
+    /// [`SchemaError::DanglingReference`], sorted by name, then each
+    /// [`SchemaError::InvalidConstraint`], by name. A name is reported
     /// once per kind of problem. A reference is dangling when no finished
     /// definition has its name, whether a definition or a schema returned by
     /// [`schema_of`](Self::schema_of) holds it.
@@ -312,6 +326,13 @@ impl Definitions {
                 .filter(|name| !self.is_defined(name))
                 .map(|name| SchemaError::DanglingReference { name }),
         );
+        problems.extend(self.entries.iter().filter_map(|(name, entry)| {
+            let error = constraints::schema_problem(entry.schema.as_ref()?)?;
+            Some(SchemaError::InvalidConstraint {
+                name: name.clone(),
+                error,
+            })
+        }));
         problems
     }
 
@@ -414,7 +435,9 @@ fn references<'s>(schema: &'s JsonSchema, out: &mut Vec<&'s str>) {
     match schema {
         JsonSchema::Ref(name) => out.push(name),
         JsonSchema::Array { items } => references(items, out),
-        JsonSchema::Nullable(inner) => references(inner, out),
+        JsonSchema::Nullable(inner) | JsonSchema::Constrained { schema: inner, .. } => {
+            references(inner, out);
+        }
         JsonSchema::Object(object) => {
             for property in object.schemas() {
                 references(property, out);

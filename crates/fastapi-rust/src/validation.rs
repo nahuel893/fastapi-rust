@@ -123,6 +123,29 @@ impl Loc {
         &self.segments
     }
 
+    /// The longest prefix of the location that resolves inside `value`, and
+    /// what it points at. The whole location when it resolves. Lean:
+    /// `realPrefix`.
+    pub(crate) fn real_prefix<'v>(&self, value: &'v Value) -> (Loc, &'v Value) {
+        let mut current = value;
+        let mut length = 0;
+        for segment in &self.segments {
+            let next = match (segment, current) {
+                (LocSegment::Key(key), Value::Object(object)) => object.get(key),
+                (LocSegment::Index(index), Value::Array(items)) => items.get(*index),
+                _ => None,
+            };
+            match next {
+                Some(next) => {
+                    current = next;
+                    length += 1;
+                }
+                None => break,
+            }
+        }
+        (self.segments[..length].iter().cloned().collect(), current)
+    }
+
     /// Follows the location inside `value` and returns what it points at, or
     /// `None` when a step does not exist: a missing key or index, a key
     /// applied to something that is not an object, or an index applied to
@@ -277,6 +300,12 @@ impl ErrorDetail {
             input: Value::from(input),
             ctx: error.context().cloned(),
         }
+    }
+
+    /// Moves the detail to `loc`, with `input` as the value found there.
+    pub(crate) fn relocate(&mut self, loc: Loc, input: Value) {
+        self.loc = loc;
+        self.input = input;
     }
 
     /// Sets the values the message refers to. An empty map leaves `ctx`

@@ -50,6 +50,7 @@ use std::fmt::Write as _;
 
 use serde_json::Value;
 
+use crate::constraints::{Bound, Constrainable, Constraints, Measure};
 use crate::operation::{Operation, OperationError, Parameter, ParameterLocation};
 use crate::param::FromParam;
 use crate::path::not_unicode;
@@ -159,15 +160,23 @@ pub trait Params: Sized {
     fn from_values(values: Self::Values) -> Self;
 }
 
-/// One declared parameter: its name and, optionally, its default.
+/// One declared parameter: its name and, optionally, its default and its
+/// constraints.
+///
+/// Constraints ([`gt`](Field::gt), [`ge`](Field::ge), [`lt`](Field::lt),
+/// [`le`](Field::le), [`min_length`](Field::min_length),
+/// [`max_length`](Field::max_length)) are FastAPI's `Query(ge=1)` and the
+/// like: declared once here, published in the parameter's schema and
+/// enforced on every request, with Pydantic's errors. A parameter without
+/// constraints is read exactly as before: the check is skipped.
 ///
 /// # Examples
 ///
 /// ```
 /// use fastapi_rust::Field;
 ///
-/// let q: Field<String> = Field::new("q");
-/// let limit: Field<u32> = Field::new("limit").default(10);
+/// let q: Field<String> = Field::new("q").min_length(3);
+/// let limit: Field<u32> = Field::new("limit").default(10).ge(1).le(100);
 ///
 /// assert!(!q.has_default());
 /// assert_eq!(limit.default_json(), Some(serde_json::json!(10)));
@@ -176,6 +185,33 @@ pub trait Params: Sized {
 pub struct Field<T> {
     name: &'static str,
     default: Option<FieldDefault<T>>,
+    rules: Option<Rules<T>>,
+}
+
+/// The constraints of a parameter and how to measure its value.
+///
+/// The measuring function is chosen where the first constraint is set
+/// (where `T: Constrainable` is known), so reading a value needs no
+/// `Constrainable` bound and a parameter without constraints pays nothing.
+#[derive(Debug, Clone)]
+struct Rules<T> {
+    constraints: Constraints,
+    measure: for<'v> fn(&'v T) -> Measure<'v>,
+}
+
+impl<T> Rules<T> {
+    /// Checks `value`, read from `text`, pushing one error per violated
+    /// constraint. True when it meets them all.
+    fn check(
+        &self,
+        value: &T,
+        text: &str,
+        loc: &impl Fn() -> Loc,
+        errors: &mut Vec<ErrorDetail>,
+    ) -> bool {
+        self.constraints
+            .check_text((self.measure)(value), text, loc, errors)
+    }
 }
 
 /// A default value and how to write it in the documentation.
@@ -206,6 +242,7 @@ impl<T> Field<T> {
         Self {
             name,
             default: None,
+            rules: None,
         }
     }
 
@@ -269,6 +306,162 @@ impl<T> Field<T> {
     pub fn into_default(self) -> Option<T> {
         self.default.map(|default| default.value)
     }
+
+    /// The constraints declared on the parameter; empty when none.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fastapi_rust::{Constraints, Field};
+    ///
+    /// assert_eq!(Field::<u8>::new("n").ge(1).constraints(), Constraints::new().ge(1));
+    /// assert!(Field::<u8>::new("n").constraints().is_empty());
+    /// ```
+    #[must_use]
+    pub fn constraints(&self) -> Constraints {
+        self.rules
+            .as_ref()
+            .map_or_else(Constraints::new, |rules| rules.constraints)
+    }
+
+    /// `schema` with the parameter's constraints, if it has any.
+    fn publish(&self, schema: crate::schema::JsonSchema) -> crate::schema::JsonSchema {
+        match &self.rules {
+            Some(rules) => rules.constraints.apply(schema),
+            None => schema,
+        }
+    }
+}
+
+impl<T: Constrainable> Field<T> {
+    /// The value must be greater than `bound`: FastAPI's `gt`. Published
+    /// as `exclusiveMinimum`; a smaller or equal value is a `greater_than`
+    /// error.
+    ///
+    /// The bound is an integer for an integer parameter and a finite number
+    /// for a float one; any other bound, or a set of constraints no value of
+    /// the type satisfies, is refused when the app is built
+    /// ([`OperationError::InvalidConstraint`]). On an `Option` parameter the
+    /// constraint applies to the value when it is sent.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fastapi_rust::{Field, ParamValue, ParameterLocation};
+    ///
+    /// let price = Field::<f64>::new("price").gt(0);
+    /// let mut errors = Vec::new();
+    /// let raw = [fastapi_rust::RawParam::Text("0".into())];
+    ///
+    /// assert_eq!(f64::read(price, ParameterLocation::Query, raw.into_iter(), &mut errors), None);
+    /// assert_eq!(errors[0].kind(), "greater_than");
+    /// ```
+    #[must_use]
+    pub fn gt(self, bound: impl Into<Bound>) -> Self {
+        self.constrain(|constraints| constraints.gt(bound))
+    }
+
+    /// The value must be greater than or equal to `bound`: FastAPI's `ge`.
+    /// Published as `minimum` (the tighter of it and the type's own);
+    /// a smaller value is a `greater_than_equal` error. See [`gt`](Field::gt)
+    /// for the rules on bounds.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fastapi_rust::{Constraints, Field, ParamValue, Parameter, ParameterLocation, Schema};
+    ///
+    /// let limit = Field::<u32>::new("limit").ge(1);
+    /// let schema = Constraints::new().ge(1).apply(u32::schema());
+    ///
+    /// assert_eq!(
+    ///     u32::parameter(&limit, ParameterLocation::Query),
+    ///     Parameter::new(ParameterLocation::Query, "limit", true, schema.clone()),
+    /// );
+    /// assert_eq!(schema.to_value().to_string(), r#"{"type":"integer","minimum":1,"maximum":4294967295}"#);
+    /// ```
+    #[must_use]
+    pub fn ge(self, bound: impl Into<Bound>) -> Self {
+        self.constrain(|constraints| constraints.ge(bound))
+    }
+
+    /// The value must be less than `bound`: FastAPI's `lt`. Published as
+    /// `exclusiveMaximum`; a larger or equal value is a `less_than` error.
+    /// See [`gt`](Field::gt) for the rules on bounds.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fastapi_rust::{Constraints, Field};
+    ///
+    /// assert_eq!(Field::<f32>::new("ratio").lt(1).constraints(), Constraints::new().lt(1));
+    /// ```
+    #[must_use]
+    pub fn lt(self, bound: impl Into<Bound>) -> Self {
+        self.constrain(|constraints| constraints.lt(bound))
+    }
+
+    /// The value must be less than or equal to `bound`: FastAPI's `le`.
+    /// Published as `maximum` (the tighter of it and the type's own); a
+    /// larger value is a `less_than_equal` error. See [`gt`](Field::gt) for
+    /// the rules on bounds.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fastapi_rust::{Constraints, Field};
+    ///
+    /// assert_eq!(Field::<i64>::new("n").le(100).constraints(), Constraints::new().le(100));
+    /// ```
+    #[must_use]
+    pub fn le(self, bound: impl Into<Bound>) -> Self {
+        self.constrain(|constraints| constraints.le(bound))
+    }
+
+    /// The text must have at least `length` characters (Unicode code
+    /// points, not bytes): FastAPI's `min_length`. Published as
+    /// `minLength`; a shorter text is a `string_too_short` error. Only for
+    /// a parameter whose schema is a string; refused on any other when the
+    /// app is built.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fastapi_rust::{Constraints, Field};
+    ///
+    /// assert_eq!(Field::<String>::new("q").min_length(3).constraints(), Constraints::new().min_length(3));
+    /// ```
+    #[must_use]
+    pub fn min_length(self, length: usize) -> Self {
+        self.constrain(|constraints| constraints.min_length(length))
+    }
+
+    /// The text must have at most `length` characters (Unicode code
+    /// points, not bytes): FastAPI's `max_length`. Published as
+    /// `maxLength`; a longer text is a `string_too_long` error. See
+    /// [`min_length`](Field::min_length).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fastapi_rust::{Constraints, Field};
+    ///
+    /// let q = Field::<Option<String>>::new("q").max_length(50);
+    /// assert_eq!(q.constraints(), Constraints::new().max_length(50));
+    /// ```
+    #[must_use]
+    pub fn max_length(self, length: usize) -> Self {
+        self.constrain(|constraints| constraints.max_length(length))
+    }
+
+    /// Changes the constraints with `change`.
+    fn constrain(mut self, change: impl FnOnce(Constraints) -> Constraints) -> Self {
+        self.rules = Some(Rules {
+            constraints: change(self.constraints()),
+            measure: T::measure,
+        });
+        self
+    }
 }
 
 impl<T: FromParam + Into<Value> + Clone> Field<T> {
@@ -297,11 +490,11 @@ impl<T: FromParam + Into<Value> + Clone> Field<T> {
     #[must_use]
     pub fn default(self, value: T) -> Self {
         Self {
-            name: self.name,
             default: Some(FieldDefault {
                 value,
                 to_json: |value: &T| value.clone().into(),
             }),
+            ..self
         }
     }
 }
@@ -739,15 +932,24 @@ fn missing(loc: Loc) -> ErrorDetail {
     ErrorDetail::new("missing", loc, "Field required", ())
 }
 
-/// Converts one raw value, or pushes its error, located at `loc()`.
-fn parse<T: FromParam>(
+/// Converts one raw value into the parameter's value with `wrap`, and
+/// checks it against `rules`, or pushes its errors, located at `loc()`.
+fn parse<T: FromParam, V>(
     raw: RawParam<'_>,
-    loc: impl FnOnce() -> Loc,
+    loc: impl Fn() -> Loc,
+    rules: Option<&Rules<V>>,
+    wrap: impl FnOnce(T) -> V,
     errors: &mut Vec<ErrorDetail>,
-) -> Option<T> {
+) -> Option<V> {
     match raw {
         RawParam::Text(text) => match T::from_param(&text) {
-            Ok(value) => Some(value),
+            Ok(value) => {
+                let value = wrap(value);
+                match rules {
+                    Some(rules) if !rules.check(&value, &text, &loc, errors) => None,
+                    _ => Some(value),
+                }
+            }
             Err(error) => {
                 errors.push(ErrorDetail::from_param(loc(), &text, &error));
                 None
@@ -771,7 +973,8 @@ impl<T: FromParam> ParamValue for T {
     ) -> Option<Self> {
         let name = field.name;
         if let Some(raw) = raw.last() {
-            return parse(raw, || field_loc(location, name), errors);
+            let loc = || field_loc(location, name);
+            return parse(raw, loc, field.rules.as_ref(), |value| value, errors);
         }
         let default = field.into_default();
         if default.is_none() {
@@ -781,7 +984,8 @@ impl<T: FromParam> ParamValue for T {
     }
 
     fn parameter(field: &Field<Self>, location: ParameterLocation) -> Parameter {
-        let parameter = Parameter::new(location, field.name, !field.has_default(), T::schema());
+        let schema = field.publish(T::schema());
+        let parameter = Parameter::new(location, field.name, !field.has_default(), schema);
         match field.default_json() {
             Some(default) => parameter.with_default(default),
             None => parameter,
@@ -804,13 +1008,16 @@ impl<T: FromParam> ParamValue for Option<T> {
         errors: &mut Vec<ErrorDetail>,
     ) -> Option<Self> {
         match raw.last() {
-            Some(raw) => parse(raw, || field_loc(location, field.name), errors).map(Some),
+            Some(raw) => {
+                let loc = || field_loc(location, field.name);
+                parse(raw, loc, field.rules.as_ref(), Some, errors)
+            }
             None => Some(None),
         }
     }
 
     fn parameter(field: &Field<Self>, location: ParameterLocation) -> Parameter {
-        Parameter::new(location, field.name, false, T::schema())
+        Parameter::new(location, field.name, false, field.publish(T::schema()))
     }
 
     fn register_schemas(operation: &mut Operation) {
@@ -832,7 +1039,8 @@ impl<T: FromParam> ParamValue for Vec<T> {
         let items: Vec<T> = raw
             .enumerate()
             .filter_map(|(index, raw)| {
-                parse(raw, || field_loc(location, field.name).index(index), errors)
+                let loc = || field_loc(location, field.name).index(index);
+                parse(raw, loc, None::<&Rules<T>>, |value| value, errors)
             })
             .collect();
         (errors.len() == before).then_some(items)

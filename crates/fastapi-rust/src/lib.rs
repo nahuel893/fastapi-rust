@@ -31,6 +31,7 @@
 
 mod app;
 mod collect;
+mod constraints;
 mod definitions;
 mod docs;
 mod endpoint;
@@ -52,6 +53,7 @@ mod validation;
 pub mod cookie;
 
 pub use app::FastApi;
+pub use constraints::{At, Bound, Constrainable, ConstraintError, Constraints, Measure};
 pub use cookie::{Cookie, CookieSource};
 pub use definitions::{Definitions, SchemaError};
 pub use endpoint::Endpoint;

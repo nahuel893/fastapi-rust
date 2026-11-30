@@ -20,6 +20,7 @@ use serde::de::{DeserializeOwned, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
+use crate::constraints::At;
 use crate::operation::{Operation, OperationError, OperationInput, RequestBody, RouteInfo};
 use crate::schema::Schema;
 use crate::validation::{ErrorDetail, Loc, LocSegment, ValidationError};
@@ -42,6 +43,10 @@ const UNSUPPORTED_MEDIA_TYPE: &str = "Expected request with `Content-Type: appli
 ///   `["body", <byte offset>]`), a missing field (`missing` at the field,
 ///   with the object that lacks it as `input`) or any other mismatch with
 ///   `T` (`value_error` at the offending value);
+/// - then checks the constraints `T` declares ([`Schema::validate`]), and
+///   answers `422` with every violation, each at the offending value and
+///   with that value, as sent, as `input` ([`Json::from_body`]). For a
+///   type that declares none, `validate` does nothing;
 /// - documents the route's request body as `application/json`, required,
 ///   with the schema of `T`, and the `422` answer.
 ///
@@ -104,12 +109,13 @@ impl<T> From<T> for Json<T> {
 }
 
 impl<T: DeserializeOwned> Json<T> {
-    /// Reads a JSON body from its bytes, as the extractor does once the
-    /// `Content-Type` is checked and the body is read.
+    /// Reads a JSON body from its bytes into `T`, without checking the
+    /// constraints `T` declares: [`from_body`](Json::from_body) does both.
     ///
     /// # Errors
     ///
-    /// The `422` error the extractor answers with: see [`Json`].
+    /// The `422` error the extractor answers with for a body that is not a
+    /// `T`: see [`Json`].
     ///
     /// # Examples
     ///
@@ -139,6 +145,69 @@ impl<T: DeserializeOwned> Json<T> {
             .map(Json)
             .map_err(|error| ValidationError::new(explain::<T>(bytes, &error)))
     }
+}
+
+impl<T: DeserializeOwned + Schema> Json<T> {
+    /// Reads a JSON body from its bytes, as the extractor does once the
+    /// `Content-Type` is checked and the body is read: into `T`
+    /// ([`from_bytes`](Json::from_bytes)), then against the constraints `T`
+    /// declares ([`Schema::validate`]).
+    ///
+    /// Every violation is reported, in the order `validate` finds them,
+    /// located under `["body"]`. On failure only, the body is parsed again
+    /// to report each offending value exactly as it was sent (`0`, not
+    /// `0.0`, for a float field sent as `0`). A location the body does not
+    /// have, which only a `validate` that names a wrong key can produce, is
+    /// cut to its longest prefix the body has, so that every location
+    /// points at a real value.
+    ///
+    /// # Errors
+    ///
+    /// The `422` error the extractor answers with: see [`Json`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fastapi_rust::Json;
+    ///
+    /// let Json(names) = Json::<Vec<String>>::from_body(br#"["a", "b"]"#)?;
+    /// assert_eq!(names, ["a", "b"]);
+    /// # Ok::<(), fastapi_rust::ValidationError>(())
+    /// ```
+    pub fn from_body(bytes: &[u8]) -> Result<Self, ValidationError> {
+        let Json(value) = Self::from_bytes(bytes)?;
+        let mut errors = Vec::new();
+        let root = At::root();
+        value.validate(root.key("body"), &mut errors);
+        if errors.is_empty() {
+            return Ok(Json(value));
+        }
+        if let Ok(body) = serde_json::from_slice::<Value>(bytes) {
+            for detail in &mut errors {
+                locate(detail, &body);
+            }
+        }
+        // `errors` is not empty: the fallback is never taken.
+        Err(ValidationError::from_details(errors).unwrap_or_else(|| {
+            ValidationError::new(ErrorDetail::new(
+                "value_error",
+                Loc::new().key("body"),
+                "Value error",
+                Value::Null,
+            ))
+        }))
+    }
+}
+
+/// Points `detail`, located under `["body"]`, at the value `body` has
+/// there, as sent; a location `body` does not have is cut to its longest
+/// prefix that it has.
+fn locate(detail: &mut ErrorDetail, body: &Value) {
+    let inside: Loc = detail.loc().segments().iter().skip(1).cloned().collect();
+    let (prefix, input) = inside.real_prefix(body);
+    let mut loc = Loc::new().key("body");
+    loc.extend(prefix.segments().iter().cloned());
+    detail.relocate(loc, input.clone());
 }
 
 /// Why [`Json`] rejected a request.
@@ -199,7 +268,7 @@ impl IntoResponse for JsonRejection {
     }
 }
 
-impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for Json<T> {
+impl<S: Send + Sync, T: DeserializeOwned + Schema> FromRequest<S> for Json<T> {
     type Rejection = JsonRejection;
 
     async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
@@ -209,7 +278,7 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for Json<T> {
         let bytes = Bytes::from_request(request, state)
             .await
             .map_err(JsonRejection::Body)?;
-        Json::from_bytes(&bytes).map_err(JsonRejection::Invalid)
+        Json::from_body(&bytes).map_err(JsonRejection::Invalid)
     }
 }
 

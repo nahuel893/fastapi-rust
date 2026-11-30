@@ -12,7 +12,9 @@
 
 use serde_json::{Map, Number, Value, json};
 
+use crate::constraints::{At, Constraints};
 use crate::definitions::Definitions;
+use crate::validation::ErrorDetail;
 
 /// A JSON Schema fragment in the OpenAPI 3.1 dialect.
 ///
@@ -192,6 +194,33 @@ pub enum JsonSchema {
     /// assert_eq!(JsonSchema::Any.to_value().to_string(), "{}");
     /// ```
     Any,
+    /// The values of `schema` that also meet `constraints`. Build it with
+    /// [`Constraints::apply`].
+    ///
+    /// It renders as `schema` with the constraints' keywords added
+    /// (`minimum`, `exclusiveMinimum`, `maximum`, `exclusiveMaximum`,
+    /// `minLength`, `maxLength`); where `schema` already has one of them,
+    /// the tighter bound is kept.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fastapi_rust::{Constraints, JsonSchema, Schema};
+    ///
+    /// let schema = Constraints::new().max_length(8).apply(String::schema());
+    ///
+    /// assert_eq!(schema, JsonSchema::Constrained {
+    ///     schema: Box::new(JsonSchema::String),
+    ///     constraints: Constraints::new().max_length(8),
+    /// });
+    /// assert_eq!(schema.to_value().to_string(), r#"{"type":"string","maxLength":8}"#);
+    /// ```
+    Constrained {
+        /// The schema of the value, before the constraints.
+        schema: Box<JsonSchema>,
+        /// What the value must also meet.
+        constraints: Constraints,
+    },
 }
 
 impl JsonSchema {
@@ -296,6 +325,10 @@ impl JsonSchema {
             JsonSchema::Object(object) => object.to_value(),
             JsonSchema::Ref(name) => json!({ "$ref": format!("{COMPONENTS_PREFIX}{name}") }),
             JsonSchema::Any => Value::Object(Map::new()),
+            JsonSchema::Constrained {
+                schema,
+                constraints,
+            } => constraints.render(schema),
         }
     }
 }
@@ -423,6 +456,65 @@ pub trait Schema {
     /// assert!(!String::OPTIONAL);
     /// ```
     const OPTIONAL: bool = false;
+
+    /// Checks the constraints the type declares on `self`, located at `at`,
+    /// pushing one error per violation to `errors`. Default: none.
+    ///
+    /// [`Json`](crate::Json) calls it on the body once it is read, with `at`
+    /// the location `["body"]`. A struct that declares constraints checks
+    /// each constrained field with [`Constraints::check`] and calls
+    /// `validate` on the fields that hold other such types, passing
+    /// `at.key(..)`; `Option<T>` and `Vec<T>` forward to `T`, a list item
+    /// located at its index. The constraints checked are the ones
+    /// [`definitions`](Schema::definitions) publishes, from one value of
+    /// [`Constraints`] per field, so the two cannot drift apart. A derive
+    /// macro can generate both from field attributes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fastapi_rust::{At, Constraints, Definitions, ErrorDetail, JsonSchema, ObjectSchema, Schema};
+    /// use serde_json::json;
+    ///
+    /// struct Item {
+    ///     name: String,
+    /// }
+    ///
+    /// impl Item {
+    ///     /// `name` is 1 to 8 characters long: stated once, used twice.
+    ///     fn name_rules() -> Constraints {
+    ///         Constraints::new().min_length(1).max_length(8)
+    ///     }
+    /// }
+    ///
+    /// impl Schema for Item {
+    ///     fn schema() -> JsonSchema {
+    ///         JsonSchema::reference("Item")
+    ///     }
+    ///
+    ///     fn definitions(definitions: &mut Definitions) {
+    ///         definitions.define::<Self>("Item", |definitions| {
+    ///             let name = Self::name_rules().apply(definitions.schema_of::<String>());
+    ///             JsonSchema::Object(ObjectSchema::new().required("name", name))
+    ///         });
+    ///     }
+    ///
+    ///     fn validate(&self, at: At<'_>, errors: &mut Vec<ErrorDetail>) {
+    ///         Self::name_rules().check(&self.name, at.key("name"), errors);
+    ///     }
+    /// }
+    ///
+    /// let items = vec![Item { name: "ok".to_owned() }, Item { name: String::new() }];
+    /// let mut errors = Vec::new();
+    /// let root = At::root();
+    /// items.validate(root.key("body"), &mut errors);
+    ///
+    /// assert_eq!(errors.len(), 1);
+    /// assert_eq!(errors[0].loc().to_value(), json!(["body", 1, "name"]));
+    /// ```
+    fn validate(&self, at: At<'_>, errors: &mut Vec<ErrorDetail>) {
+        let _ = (at, errors);
+    }
 }
 
 impl Schema for bool {
@@ -565,8 +657,16 @@ impl<T: Schema> Schema for Option<T> {
     fn definitions(definitions: &mut Definitions) {
         T::definitions(definitions);
     }
+
+    fn validate(&self, at: At<'_>, errors: &mut Vec<ErrorDetail>) {
+        if let Some(value) = self {
+            value.validate(at, errors);
+        }
+    }
 }
 
+// Each item is checked at its index. For an item type that declares no
+// constraints the loop does nothing, and the compiler removes it.
 impl<T: Schema> Schema for Vec<T> {
     fn schema() -> JsonSchema {
         JsonSchema::Array {
@@ -576,6 +676,12 @@ impl<T: Schema> Schema for Vec<T> {
 
     fn definitions(definitions: &mut Definitions) {
         T::definitions(definitions);
+    }
+
+    fn validate(&self, at: At<'_>, errors: &mut Vec<ErrorDetail>) {
+        for (index, item) in self.iter().enumerate() {
+            item.validate(at.index(index), errors);
+        }
     }
 }
 
@@ -757,6 +863,9 @@ impl<T: Schema + ?Sized> Schema for &T {
     fn definitions(definitions: &mut Definitions) {
         T::definitions(definitions);
     }
+    fn validate(&self, at: At<'_>, errors: &mut Vec<ErrorDetail>) {
+        T::validate(self, at, errors);
+    }
 }
 
 // A box serializes as the value it owns. It is what lets a type hold a value
@@ -770,5 +879,9 @@ impl<T: Schema + ?Sized> Schema for Box<T> {
 
     fn definitions(definitions: &mut Definitions) {
         T::definitions(definitions);
+    }
+
+    fn validate(&self, at: At<'_>, errors: &mut Vec<ErrorDetail>) {
+        T::validate(self, at, errors);
     }
 }

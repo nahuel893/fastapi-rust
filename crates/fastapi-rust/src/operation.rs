@@ -14,6 +14,7 @@ use std::fmt;
 use axum::http::StatusCode;
 use serde_json::{Map, Value};
 
+use crate::constraints::{self, ConstraintError};
 use crate::path_template::PathTemplate;
 use crate::registry::Method;
 use crate::schema::JsonSchema;
@@ -414,6 +415,26 @@ pub enum OperationError {
         /// The name as declared.
         name: String,
     },
+    /// A parameter's constraints do not fit its type, no value satisfies
+    /// them, or its default does not satisfy them
+    /// ([`Field::ge`](crate::Field::ge) and the other builders).
+    InvalidConstraint {
+        /// Where the parameter is read from.
+        location: ParameterLocation,
+        /// Its name.
+        name: String,
+        /// What is wrong with the constraints.
+        error: ConstraintError,
+    },
+    /// The schema of the request body holds constraints that do not fit
+    /// their value's type, or that no value satisfies. Constraints inside a
+    /// named schema are reported as
+    /// [`SchemaError::InvalidConstraint`](crate::SchemaError::InvalidConstraint)
+    /// instead.
+    InvalidBodyConstraint {
+        /// What is wrong with the constraints.
+        error: ConstraintError,
+    },
 }
 
 impl fmt::Display for OperationError {
@@ -471,6 +492,19 @@ impl fmt::Display for OperationError {
                 f,
                 "the handler declares the cookie parameter `{name}`, which no `Cookie` header \
                  can carry"
+            ),
+            Self::InvalidConstraint {
+                location,
+                name,
+                error,
+            } => write!(
+                f,
+                "the handler declares the {location} parameter `{name}` with invalid \
+                 constraints: {error}"
+            ),
+            Self::InvalidBodyConstraint { error } => write!(
+                f,
+                "the handler declares a request body with invalid constraints: {error}"
             ),
         }
     }
@@ -582,6 +616,9 @@ impl Operation {
     /// - [`OperationError::InvalidDefault`] for a parameter whose default is
     ///   `null` while its schema does not accept `null` (a NaN or infinite
     ///   float, which JSON cannot write, becomes `null`).
+    /// - [`OperationError::InvalidConstraint`] for a parameter whose schema
+    ///   holds constraints that do not fit its type or that no value
+    ///   satisfies, or whose default its constraints reject.
     /// - [`OperationError::DuplicateParameter`] if a parameter with the same
     ///   location and name was already added (header names are compared
     ///   without regard to case).
@@ -617,6 +654,15 @@ impl Operation {
                 name: parameter.name,
             });
         }
+        if let Some(error) =
+            constraints::parameter_problem(&parameter.schema, parameter.default.as_ref())
+        {
+            return Err(OperationError::InvalidConstraint {
+                location: parameter.location,
+                name: parameter.name,
+                error,
+            });
+        }
         if self
             .parameters
             .iter()
@@ -639,6 +685,8 @@ impl Operation {
     ///   empty.
     /// - [`OperationError::DuplicateRequestBody`] if a body was already
     ///   declared.
+    /// - [`OperationError::InvalidBodyConstraint`] if the body's schema holds
+    ///   constraints that do not fit their type or that no value satisfies.
     ///
     /// On error the operation is left unchanged.
     ///
@@ -662,6 +710,9 @@ impl Operation {
         }
         if self.request_body.is_some() {
             return Err(OperationError::DuplicateRequestBody);
+        }
+        if let Some(error) = constraints::schema_problem(&body.schema) {
+            return Err(OperationError::InvalidBodyConstraint { error });
         }
         self.request_body = Some(body);
         Ok(())
