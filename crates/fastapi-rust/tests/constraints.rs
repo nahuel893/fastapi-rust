@@ -1151,7 +1151,7 @@ async fn an_unconstrained_json_body_is_read_and_documented_as_before() {
 // ---------------------------------------------------------------------------
 
 mod nested {
-    use fastapi_rust::{Json, Loc};
+    use fastapi_rust::{At, Json, Loc, Schema};
     use proptest::prelude::*;
     use serde_json::{Value, json};
 
@@ -1263,17 +1263,841 @@ mod nested {
             }
         }
 
-        /// Lean: `leaves_resolve` (C6): every location is a real path into
-        /// the body, and its `input` is the value there, as sent.
+        /// Lean: `leaves_resolve` (C6): every location `validate` itself
+        /// reports, before `Json` locates it, is a real path into the
+        /// body.
         #[test]
         fn leaves_resolve(order in order()) {
-            let bytes = serde_json::to_vec(&order).unwrap_or_default();
-            if let Err(error) = Json::<Order>::from_body(&bytes) {
-                for detail in error.details() {
-                    prop_assert_eq!(detail.loc().segments().first(), Some(&fastapi_rust::LocSegment::Key("body".to_owned())));
-                    prop_assert_eq!(inside_body(detail.loc()).resolve(&order), Some(detail.input()));
-                }
+            let Ok(parsed) = serde_json::from_value::<Order>(order.clone()) else {
+                return Err(TestCaseError::fail("the generated order does not parse"));
+            };
+            let mut errors = Vec::new();
+            parsed.validate(At::root(), &mut errors);
+            for detail in &errors {
+                prop_assert!(detail.loc().resolve(&order).is_some(), "{:?} in {}", detail.loc(), order);
             }
         }
+
+        /// Lean: `fromBody_validate` (C6): for a body that matches its
+        /// type, `from_body` reports exactly what `validate` found, under
+        /// `"body"`, each at a real path into the body with the value
+        /// there, as sent, as `input`.
+        #[test]
+        fn from_body_validate(order in order()) {
+            let bytes = serde_json::to_vec(&order).unwrap_or_default();
+            let Ok(parsed) = serde_json::from_value::<Order>(order.clone()) else {
+                return Err(TestCaseError::fail("the generated order does not parse"));
+            };
+            let mut raw = Vec::new();
+            parsed.validate(At::root().key("body"), &mut raw);
+            let found: Vec<(Value, String)> = raw.iter().map(|detail| (detail.loc().to_value(), detail.kind().to_owned())).collect();
+            let reported = match Json::<Order>::from_body(&bytes) {
+                Ok(_) => Vec::new(),
+                Err(error) => error.details().to_vec(),
+            };
+            let located: Vec<(Value, String)> = reported.iter().map(|detail| (detail.loc().to_value(), detail.kind().to_owned())).collect();
+            prop_assert_eq!(located, found);
+            for detail in &reported {
+                prop_assert_eq!(detail.loc().segments().first(), Some(&fastapi_rust::LocSegment::Key("body".to_owned())));
+                prop_assert_eq!(inside_body(detail.loc()).resolve(&order), Some(detail.input()));
+            }
+        }
+    }
+}
+
+/// `Json::from_body` on bodies that do not match their type's fields: keys
+/// left out, sent under an alias, or a struct sent as an array.
+mod located {
+    use fastapi_rust::{ErrorDetail, Json};
+    use proptest::prelude::*;
+    use serde_json::{Value, json};
+
+    use super::review::Pair;
+
+    /// A `Pair` as a client may send it: an object with some of its keys
+    /// (and others), or an array of its two fields.
+    fn pair() -> impl Strategy<Value = Value> {
+        let text = || prop::sample::select(vec!["", "a"]);
+        prop_oneof![
+            (
+                prop::option::of(text()),
+                prop::option::of(text()),
+                prop::option::of(text()),
+            )
+                .prop_map(|(first, second, other)| {
+                    let mut object = serde_json::Map::new();
+                    for (key, value) in [("first", first), ("second", second), ("other", other)] {
+                        if let Some(value) = value {
+                            object.insert(key.to_owned(), json!(value));
+                        }
+                    }
+                    Value::Object(object)
+                }),
+            (text(), text()).prop_map(|(first, second)| json!([first, second])),
+        ]
+    }
+
+    /// Every error the body has, located by the rule written out by hand:
+    /// a field the object has, or does not have, is reported at its name;
+    /// with an array, at the array. Identical errors once.
+    fn expected(body: &Value) -> Vec<(Value, Value)> {
+        let mut found: Vec<(Value, Value)> = Vec::new();
+        for (index, key) in ["first", "second"].into_iter().enumerate() {
+            let (loc, input, value) = match body {
+                Value::Object(object) => (
+                    json!(["body", key]),
+                    object.get(key).cloned().unwrap_or_else(|| body.clone()),
+                    object.get(key).cloned().unwrap_or_else(|| json!("")),
+                ),
+                _ => (json!(["body"]), body.clone(), body[index].clone()),
+            };
+            if value == json!("") && !found.contains(&(loc.clone(), input.clone())) {
+                found.push((loc, input));
+            }
+        }
+        found
+    }
+
+    fn reported(body: &Value) -> Vec<ErrorDetail> {
+        let bytes = serde_json::to_vec(body).unwrap_or_default();
+        match Json::<Pair>::from_body(&bytes) {
+            Ok(_) => Vec::new(),
+            Err(error) => error.details().to_vec(),
+        }
+    }
+
+    proptest! {
+        /// Lean: `fromBody_nodup`: no detail is reported twice.
+        #[test]
+        fn from_body_nodup(body in pair()) {
+            let reported = reported(&body);
+            for (index, detail) in reported.iter().enumerate() {
+                prop_assert!(!reported[..index].contains(detail), "{:?} twice", detail);
+            }
+        }
+
+        /// Lean: `fromBody_complete`: every error is reported, located.
+        #[test]
+        fn from_body_complete(body in pair()) {
+            let reported: Vec<(Value, Value)> = reported(&body)
+                .iter()
+                .map(|detail| (detail.loc().to_value(), detail.input().clone()))
+                .collect();
+            for error in expected(&body) {
+                prop_assert!(reported.contains(&error), "{:?} not in {:?}", error, reported);
+            }
+        }
+
+        /// Lean: `fromBody_sound`: nothing else is reported.
+        #[test]
+        fn from_body_sound(body in pair()) {
+            let expected = expected(&body);
+            for detail in reported(&body) {
+                let error = (detail.loc().to_value(), detail.input().clone());
+                prop_assert!(expected.contains(&error), "{:?} not in {:?}", error, expected);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Regressions found by the adversarial review of step 8
+// ---------------------------------------------------------------------------
+
+mod review {
+    use axum::http::StatusCode;
+    use fastapi_rust::{
+        At, Constrainable, ConstraintError, Constraints, Definitions, ErrorDetail, FastApi, Field,
+        FromParam, Json, JsonSchema, Measure, Method, ObjectSchema, OperationError, ParamError,
+        ParamValues, ParameterLocation, Params, Path, Query, RouteError, Schema, SchemaError,
+    };
+    use serde::{Deserialize, Serialize};
+
+    use super::{build_errors, get, parameters, post, query_app};
+
+    // -- Blocker 1: a float bound is a value of the field's float type -----
+
+    /// `x: f32` with `gt(0.1)`, `y: Option<f32>` with `le(0.1)`.
+    struct Singles;
+
+    impl Params for Singles {
+        type Values = (f32, Option<f32>);
+
+        fn fields() -> <Self::Values as ParamValues>::Fields {
+            (Field::new("x").gt(0.1), Field::new("y").le(0.1))
+        }
+
+        fn from_values(_: Self::Values) -> Self {
+            Self
+        }
+    }
+
+    fn singles() -> FastApi {
+        FastApi::new().get("/f", |Query(_): Query<Singles>| async { "ok" })
+    }
+
+    #[tokio::test]
+    async fn an_f32_bound_is_published_checked_and_reported_as_the_f32_it_becomes() {
+        assert_eq!(
+            parameters(singles(), "/f").await,
+            r#"[{"name":"x","in":"query","required":true,"schema":{"type":"number","format":"float","minimum":-3.402823466385289e+38,"maximum":3.402823466385289e+38,"exclusiveMinimum":0.10000000149011612}},{"name":"y","in":"query","required":false,"schema":{"type":"number","format":"float","minimum":-3.402823466385289e+38,"maximum":0.10000000149011612}}]"#
+        );
+        assert_eq!(
+            get(singles(), "/f?x=0.1", &[]).await,
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                r#"{"detail":[{"type":"greater_than","loc":["query","x"],"msg":"Input should be greater than 0.10000000149011612","input":"0.1","ctx":{"gt":0.10000000149011612}}]}"#
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            get(singles(), "/f?x=0.2&y=0.1", &[]).await,
+            (StatusCode::OK, "ok".to_owned())
+        );
+    }
+
+    /// `n: f32` with `gt(16_777_217)`, which `f32` cannot hold.
+    struct WideInteger;
+
+    impl Params for WideInteger {
+        type Values = (f32,);
+
+        fn fields() -> <Self::Values as ParamValues>::Fields {
+            (Field::new("n").gt(16_777_217),)
+        }
+
+        fn from_values(_: Self::Values) -> Self {
+            Self
+        }
+    }
+
+    /// `gt: f64` with `gt(2^53 + 3)`, `ge: f64` with `ge(2^53 + 1)`.
+    struct BeyondTwoPow53;
+
+    impl Params for BeyondTwoPow53 {
+        type Values = (f64, f64);
+
+        fn fields() -> <Self::Values as ParamValues>::Fields {
+            (
+                Field::new("gt").gt(9_007_199_254_740_995_i64),
+                Field::new("ge").ge(9_007_199_254_740_993_i64),
+            )
+        }
+
+        fn from_values(_: Self::Values) -> Self {
+            Self
+        }
+    }
+
+    #[tokio::test]
+    async fn an_integer_bound_on_a_float_field_becomes_the_nearest_float() {
+        let wide = || FastApi::new().get("/w", |Query(_): Query<WideInteger>| async { "ok" });
+        assert!(
+            parameters(wide(), "/w")
+                .await
+                .contains(r#""exclusiveMinimum":16777216.0"#)
+        );
+        assert_eq!(
+            get(wide(), "/w?n=16777217", &[]).await.1,
+            r#"{"detail":[{"type":"greater_than","loc":["query","n"],"msg":"Input should be greater than 16777216","input":"16777217","ctx":{"gt":16777216.0}}]}"#
+        );
+
+        let big = || FastApi::new().get("/b", |Query(_): Query<BeyondTwoPow53>| async { "ok" });
+        let published = parameters(big(), "/b").await;
+        assert!(
+            published.contains(r#""exclusiveMinimum":9007199254740996.0"#),
+            "{published}"
+        );
+        assert!(
+            published.contains(r#""minimum":9007199254740992.0"#),
+            "{published}"
+        );
+        assert_eq!(
+            get(big(), "/b?gt=9007199254740995&ge=9007199254740993", &[])
+                .await
+                .1,
+            r#"{"detail":[{"type":"greater_than","loc":["query","gt"],"msg":"Input should be greater than 9007199254740996","input":"9007199254740995","ctx":{"gt":9007199254740996.0}}]}"#
+        );
+    }
+
+    /// A body with `f32` fields: `gt(0.1)` and `le(0.1)`.
+    #[derive(Deserialize)]
+    struct SingleBody {
+        above: f32,
+        below: f32,
+    }
+
+    impl SingleBody {
+        fn above_rules() -> Constraints {
+            Constraints::new().gt(0.1)
+        }
+
+        fn below_rules() -> Constraints {
+            Constraints::new().le(0.1)
+        }
+    }
+
+    impl Schema for SingleBody {
+        fn schema() -> JsonSchema {
+            JsonSchema::reference("SingleBody")
+        }
+
+        fn definitions(definitions: &mut Definitions) {
+            definitions.define::<Self>("SingleBody", |definitions| {
+                JsonSchema::Object(
+                    ObjectSchema::new()
+                        .required(
+                            "above",
+                            Self::above_rules().apply(definitions.schema_of::<f32>()),
+                        )
+                        .required(
+                            "below",
+                            Self::below_rules().apply(definitions.schema_of::<f32>()),
+                        ),
+                )
+            });
+        }
+
+        fn validate(&self, at: At<'_>, errors: &mut Vec<ErrorDetail>) {
+            Self::above_rules().check(&self.above, at.key("above"), errors);
+            Self::below_rules().check(&self.below, at.key("below"), errors);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_f32_body_field_is_checked_against_the_f32_bound() {
+        let app = FastApi::new().post("/s", |Json(_): Json<SingleBody>| async { "ok" });
+
+        assert_eq!(
+            post(app, "/s", r#"{"above": 0.1, "below": 0.1}"#).await.1,
+            r#"{"detail":[{"type":"greater_than","loc":["body","above"],"msg":"Input should be greater than 0.10000000149011612","input":0.1,"ctx":{"gt":0.10000000149011612}}]}"#
+        );
+    }
+
+    #[test]
+    fn float_sets_are_judged_in_the_field_type_when_the_app_is_built() {
+        struct Equal;
+        impl Params for Equal {
+            type Values = (f32,);
+            fn fields() -> <Self::Values as ParamValues>::Fields {
+                (Field::new("x").ge(0.1).le(0.1),)
+            }
+            fn from_values(_: Self::Values) -> Self {
+                Self
+            }
+        }
+        struct EqualBeyond;
+        impl Params for EqualBeyond {
+            type Values = (f64,);
+            fn fields() -> <Self::Values as ParamValues>::Fields {
+                (Field::new("x")
+                    .ge(9_007_199_254_740_993_i64)
+                    .le(9_007_199_254_740_993_i64),)
+            }
+            fn from_values(_: Self::Values) -> Self {
+                Self
+            }
+        }
+        struct Adjacent;
+        impl Params for Adjacent {
+            type Values = (f32,);
+            fn fields() -> <Self::Values as ParamValues>::Fields {
+                (Field::new("x").gt(1.0_f32).lt(1.0 + f32::EPSILON),)
+            }
+            fn from_values(_: Self::Values) -> Self {
+                Self
+            }
+        }
+        struct DefaultAtBound;
+        impl Params for DefaultAtBound {
+            type Values = (f32,);
+            fn fields() -> <Self::Values as ParamValues>::Fields {
+                (Field::new("x").default(0.1_f32).le(0.1),)
+            }
+            fn from_values(_: Self::Values) -> Self {
+                Self
+            }
+        }
+        struct DefaultBelowBound;
+        impl Params for DefaultBelowBound {
+            type Values = (f32,);
+            fn fields() -> <Self::Values as ParamValues>::Fields {
+                (Field::new("x").default(0.1_f32).gt(0.1),)
+            }
+            fn from_values(_: Self::Values) -> Self {
+                Self
+            }
+        }
+        struct BeyondF32;
+        impl Params for BeyondF32 {
+            type Values = (f32,);
+            fn fields() -> <Self::Values as ParamValues>::Fields {
+                (Field::new("x").lt(1e39),)
+            }
+            fn from_values(_: Self::Values) -> Self {
+                Self
+            }
+        }
+
+        assert!(query_app::<Equal>().into_router().is_ok());
+        assert!(query_app::<EqualBeyond>().into_router().is_ok());
+        assert!(query_app::<DefaultAtBound>().into_router().is_ok());
+        assert_eq!(
+            build_errors(query_app::<Adjacent>()),
+            super::invalid(
+                "x",
+                ConstraintError::Unsatisfiable {
+                    constraints: "gt(1), lt(1.0000001192092896)".to_owned()
+                }
+            )
+        );
+        assert_eq!(
+            build_errors(query_app::<DefaultBelowBound>()),
+            super::invalid("x", ConstraintError::DefaultViolates { constraint: "gt" })
+        );
+        assert_eq!(
+            build_errors(query_app::<BeyondF32>()),
+            super::invalid("x", ConstraintError::NotFinite { constraint: "lt" })
+        );
+    }
+
+    // -- Advisory 3: a whole float bound on an integer is that integer -----
+
+    struct WholeFloat;
+
+    impl Params for WholeFloat {
+        type Values = (u32,);
+
+        fn fields() -> <Self::Values as ParamValues>::Fields {
+            (Field::new("n").gt(1.0),)
+        }
+
+        fn from_values(_: Self::Values) -> Self {
+            Self
+        }
+    }
+
+    #[tokio::test]
+    async fn a_whole_float_bound_on_an_integer_is_taken_as_that_integer() {
+        let app = || FastApi::new().get("/q", |Query(_): Query<WholeFloat>| async { "ok" });
+
+        assert_eq!(
+            parameters(app(), "/q").await,
+            r#"[{"name":"n","in":"query","required":true,"schema":{"type":"integer","minimum":0,"maximum":4294967295,"exclusiveMinimum":1}}]"#
+        );
+        assert_eq!(
+            get(app(), "/q?n=1", &[]).await.1,
+            r#"{"detail":[{"type":"greater_than","loc":["query","n"],"msg":"Input should be greater than 1","input":"1","ctx":{"gt":1}}]}"#
+        );
+    }
+
+    // -- Blocker 2: constraint layers are judged and enforced together ------
+
+    /// A `u8` of at most 10, which states and checks its own constraint.
+    #[derive(Debug, Deserialize)]
+    struct Tiny(u8);
+
+    impl Tiny {
+        fn rules() -> Constraints {
+            Constraints::new().le(10)
+        }
+    }
+
+    impl Schema for Tiny {
+        fn schema() -> JsonSchema {
+            Self::rules().apply(u8::schema())
+        }
+
+        fn validate(&self, at: At<'_>, errors: &mut Vec<ErrorDetail>) {
+            Self::rules().check(&self.0, at, errors);
+        }
+    }
+
+    impl FromParam for Tiny {
+        fn from_param(text: &str) -> Result<Self, ParamError> {
+            u8::from_param(text).map(Tiny)
+        }
+    }
+
+    impl Constrainable for Tiny {
+        fn measure(&self) -> Measure<'_> {
+            self.0.measure()
+        }
+    }
+
+    /// `n: Tiny` with `ge(5)` on the field.
+    struct TinyAtLeastFive;
+
+    impl Params for TinyAtLeastFive {
+        type Values = (Tiny,);
+
+        fn fields() -> <Self::Values as ParamValues>::Fields {
+            (Field::new("n").ge(5),)
+        }
+
+        fn from_values(_: Self::Values) -> Self {
+            Self
+        }
+    }
+
+    /// `n: Tiny` with `ge(20)`: no `Tiny` is that large.
+    struct TinyAtLeastTwenty;
+
+    impl Params for TinyAtLeastTwenty {
+        type Values = (Tiny,);
+
+        fn fields() -> <Self::Values as ParamValues>::Fields {
+            (Field::new("n").ge(20),)
+        }
+
+        fn from_values(_: Self::Values) -> Self {
+            Self
+        }
+    }
+
+    /// Two layers on one inline field: `le(10)` then `ge(20)`, and
+    /// `max_length(3)` then `min_length(5)`.
+    #[derive(Deserialize)]
+    struct Stacked;
+
+    impl Schema for Stacked {
+        fn schema() -> JsonSchema {
+            JsonSchema::reference("Stacked")
+        }
+
+        fn definitions(definitions: &mut Definitions) {
+            definitions.define::<Self>("Stacked", |definitions| {
+                let n = Constraints::new()
+                    .le(10)
+                    .apply(definitions.schema_of::<u8>());
+                let s = Constraints::new()
+                    .max_length(3)
+                    .apply(definitions.schema_of::<String>());
+                JsonSchema::Object(
+                    ObjectSchema::new()
+                        .required("n", Constraints::new().ge(20).apply(n))
+                        .required("s", Constraints::new().min_length(5).apply(s)),
+                )
+            });
+        }
+    }
+
+    #[tokio::test]
+    async fn constraints_of_a_type_and_of_its_field_are_enforced_together() {
+        let app = || FastApi::new().get("/q", |Query(_): Query<TinyAtLeastFive>| async { "ok" });
+
+        assert_eq!(
+            parameters(app(), "/q").await,
+            r#"[{"name":"n","in":"query","required":true,"schema":{"type":"integer","minimum":5,"maximum":10}}]"#
+        );
+        assert_eq!(
+            get(app(), "/q?n=11", &[]).await.1,
+            r#"{"detail":[{"type":"less_than_equal","loc":["query","n"],"msg":"Input should be less than or equal to 10","input":"11","ctx":{"le":10}}]}"#
+        );
+        assert_eq!(
+            get(app(), "/q?n=4", &[]).await.1,
+            r#"{"detail":[{"type":"greater_than_equal","loc":["query","n"],"msg":"Input should be greater than or equal to 5","input":"4","ctx":{"ge":5}}]}"#
+        );
+        assert_eq!(
+            get(app(), "/q?n=7", &[]).await,
+            (StatusCode::OK, "ok".to_owned())
+        );
+    }
+
+    #[test]
+    fn layers_no_value_satisfies_together_are_refused_when_the_app_is_built() {
+        assert_eq!(
+            build_errors(query_app::<TinyAtLeastTwenty>()),
+            super::invalid(
+                "n",
+                ConstraintError::Unsatisfiable {
+                    constraints: "ge(20), le(10)".to_owned()
+                }
+            )
+        );
+        assert_eq!(
+            build_errors(FastApi::new().post("/s", |Json(_): Json<Stacked>| async { "" })),
+            [RouteError::InvalidSchema {
+                method: Method::Post,
+                path: "/s".to_owned(),
+                error: SchemaError::InvalidConstraint {
+                    name: "Stacked".to_owned(),
+                    error: ConstraintError::Unsatisfiable {
+                        constraints: "ge(20), le(10)".to_owned()
+                    },
+                },
+            }]
+        );
+    }
+
+    // -- Blocker 3: every published schema is checked ------------------------
+
+    /// A `u32` with `gt(5).lt(3)` in its own schema.
+    #[derive(Serialize)]
+    struct Never(u32);
+
+    impl Schema for Never {
+        fn schema() -> JsonSchema {
+            Constraints::new().gt(5).lt(3).apply(u32::schema())
+        }
+    }
+
+    impl FromParam for Never {
+        fn from_param(text: &str) -> Result<Self, ParamError> {
+            u32::from_param(text).map(Never)
+        }
+    }
+
+    /// An `f64` with a NaN bound in its own schema.
+    #[derive(Serialize)]
+    struct NanBounded(f64);
+
+    impl Schema for NanBounded {
+        fn schema() -> JsonSchema {
+            Constraints::new().gt(f64::NAN).apply(f64::schema())
+        }
+    }
+
+    #[test]
+    fn path_and_response_schemas_are_checked_when_the_app_is_built() {
+        assert_eq!(
+            build_errors(FastApi::new().get("/items/{id}", |Path(_): Path<Never>| async { "" })),
+            [RouteError::InvalidHandler {
+                method: Method::Get,
+                path: "/items/{id}".to_owned(),
+                error: OperationError::InvalidConstraint {
+                    location: ParameterLocation::Path,
+                    name: "id".to_owned(),
+                    error: ConstraintError::Unsatisfiable {
+                        constraints: "gt(5), lt(3)".to_owned()
+                    },
+                },
+            }]
+        );
+        assert_eq!(
+            build_errors(FastApi::new().get("/nan", || async { Json(NanBounded(1.0)) })),
+            [RouteError::InvalidHandler {
+                method: Method::Get,
+                path: "/nan".to_owned(),
+                error: OperationError::InvalidResponseConstraint {
+                    status: 200,
+                    error: ConstraintError::NotFinite { constraint: "gt" },
+                },
+            }]
+        );
+    }
+
+    #[test]
+    fn a_bound_with_no_json_form_is_never_written() {
+        let schema = Constraints::new()
+            .gt(f64::NAN)
+            .lt(f64::INFINITY)
+            .apply(f64::schema());
+
+        assert_eq!(
+            schema.to_value().to_string(),
+            r#"{"type":"number","format":"double","minimum":-1.7976931348623157e+308,"maximum":1.7976931348623157e+308}"#
+        );
+    }
+
+    // -- Blocker 4: a body `Value` cannot hold ------------------------------
+
+    /// `price: f64` with `gt(0)`.
+    #[derive(Deserialize)]
+    struct Priced {
+        price: f64,
+    }
+
+    impl Schema for Priced {
+        fn schema() -> JsonSchema {
+            JsonSchema::reference("Priced")
+        }
+
+        fn definitions(definitions: &mut Definitions) {
+            definitions.define::<Self>("Priced", |definitions| {
+                JsonSchema::Object(
+                    ObjectSchema::new().required(
+                        "price",
+                        Constraints::new()
+                            .gt(0)
+                            .apply(definitions.schema_of::<f64>()),
+                    ),
+                )
+            });
+        }
+
+        fn validate(&self, at: At<'_>, errors: &mut Vec<ErrorDetail>) {
+            Constraints::new()
+                .gt(0)
+                .check(&self.price, at.key("price"), errors);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failing_body_that_json_values_cannot_hold_is_a_json_error() {
+        let app = || FastApi::new().post("/p", |Json(_): Json<Priced>| async { "ok" });
+        let body = r#"{"price": 0, "extra": 1e500}"#;
+        let column = serde_json::from_str::<serde_json::Value>(body)
+            .unwrap_err()
+            .column();
+
+        assert_eq!(
+            post(app(), "/p", body).await,
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!(
+                    r#"{{"detail":[{{"type":"json_invalid","loc":["body",{}],"msg":"JSON decode error","input":{{}},"ctx":{{"error":"number out of range at line 1 column {column}"}}}}]}}"#,
+                    column - 1
+                )
+            )
+        );
+        assert_eq!(
+            post(app(), "/p", r#"{"price": 1, "extra": 1e500}"#).await,
+            (StatusCode::OK, "ok".to_owned())
+        );
+    }
+
+    // -- Blocker 5: values that are not where their field name says ---------
+
+    /// Two `#[serde(default)]` strings of at least one character.
+    #[derive(Deserialize)]
+    pub(super) struct Pair {
+        #[serde(default)]
+        first: String,
+        #[serde(default)]
+        second: String,
+    }
+
+    impl Schema for Pair {
+        fn schema() -> JsonSchema {
+            JsonSchema::reference("Pair")
+        }
+
+        fn definitions(definitions: &mut Definitions) {
+            definitions.define::<Self>("Pair", |definitions| {
+                let one = || Constraints::new().min_length(1);
+                JsonSchema::Object(
+                    ObjectSchema::new()
+                        .optional("first", one().apply(definitions.schema_of::<String>()))
+                        .optional("second", one().apply(definitions.schema_of::<String>())),
+                )
+            });
+        }
+
+        fn validate(&self, at: At<'_>, errors: &mut Vec<ErrorDetail>) {
+            let one = Constraints::new().min_length(1);
+            one.check(&self.first, at.key("first"), errors);
+            one.check(&self.second, at.key("second"), errors);
+        }
+    }
+
+    /// `name`, also read as `old_name`, of at least two characters.
+    #[derive(Deserialize)]
+    struct Renamed {
+        #[serde(alias = "old_name")]
+        name: String,
+    }
+
+    impl Schema for Renamed {
+        fn schema() -> JsonSchema {
+            JsonSchema::reference("Renamed")
+        }
+
+        fn definitions(definitions: &mut Definitions) {
+            definitions.define::<Self>("Renamed", |definitions| {
+                JsonSchema::Object(
+                    ObjectSchema::new().required(
+                        "name",
+                        Constraints::new()
+                            .min_length(2)
+                            .apply(definitions.schema_of::<String>()),
+                    ),
+                )
+            });
+        }
+
+        fn validate(&self, at: At<'_>, errors: &mut Vec<ErrorDetail>) {
+            Constraints::new()
+                .min_length(2)
+                .check(&self.name, at.key("name"), errors);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_field_missing_from_its_object_keeps_its_name_with_the_object_as_input() {
+        let pair = || FastApi::new().post("/p", |Json(_): Json<Pair>| async { "ok" });
+        let renamed = || FastApi::new().post("/r", |Json(_): Json<Renamed>| async { "ok" });
+
+        assert_eq!(
+            post(pair(), "/p", "{}").await.1,
+            r#"{"detail":[{"type":"string_too_short","loc":["body","first"],"msg":"String should have at least 1 character","input":{},"ctx":{"min_length":1}},{"type":"string_too_short","loc":["body","second"],"msg":"String should have at least 1 character","input":{},"ctx":{"min_length":1}}]}"#
+        );
+        assert_eq!(
+            post(renamed(), "/r", r#"{"old_name": "x"}"#).await.1,
+            r#"{"detail":[{"type":"string_too_short","loc":["body","name"],"msg":"String should have at least 2 characters","input":{"old_name":"x"},"ctx":{"min_length":2}}]}"#
+        );
+    }
+
+    #[tokio::test]
+    async fn errors_that_become_identical_once_located_are_reported_once() {
+        let pair = FastApi::new().post("/p", |Json(_): Json<Pair>| async { "ok" });
+
+        // serde reads a struct from an array of its fields: the array has no
+        // keys, so both errors are located at the array itself.
+        assert_eq!(
+            post(pair, "/p", r#"["", ""]"#).await.1,
+            r#"{"detail":[{"type":"string_too_short","loc":["body"],"msg":"String should have at least 1 character","input":["",""],"ctx":{"min_length":1}}]}"#
+        );
+    }
+
+    // -- Advisory 2: a value outside its type reports the published bound ---
+
+    /// `n: u8` with `ge(1).le(10)`.
+    struct OneToTen;
+
+    impl Params for OneToTen {
+        type Values = (u8,);
+
+        fn fields() -> <Self::Values as ParamValues>::Fields {
+            (Field::new("n").ge(1).le(10),)
+        }
+
+        fn from_values(_: Self::Values) -> Self {
+            Self
+        }
+    }
+
+    /// `n: u8` with `lt(5)` only: the type's maximum is still published.
+    struct BelowFive;
+
+    impl Params for BelowFive {
+        type Values = (u8,);
+
+        fn fields() -> <Self::Values as ParamValues>::Fields {
+            (Field::new("n").lt(5),)
+        }
+
+        fn from_values(_: Self::Values) -> Self {
+            Self
+        }
+    }
+
+    #[tokio::test]
+    async fn a_value_outside_its_type_reports_the_bounds_its_schema_publishes() {
+        let one_to_ten = || FastApi::new().get("/q", |Query(_): Query<OneToTen>| async { "ok" });
+        let below_five = || FastApi::new().get("/q", |Query(_): Query<BelowFive>| async { "ok" });
+
+        assert_eq!(
+            get(one_to_ten(), "/q?n=300", &[]).await.1,
+            r#"{"detail":[{"type":"less_than_equal","loc":["query","n"],"msg":"Input should be less than or equal to 10","input":"300","ctx":{"le":10}}]}"#
+        );
+        assert_eq!(
+            get(one_to_ten(), "/q?n=-1", &[]).await.1,
+            r#"{"detail":[{"type":"greater_than_equal","loc":["query","n"],"msg":"Input should be greater than or equal to 1","input":"-1","ctx":{"ge":1}}]}"#
+        );
+        assert_eq!(
+            get(below_five(), "/q?n=300", &[]).await.1,
+            r#"{"detail":[{"type":"less_than_equal","loc":["query","n"],"msg":"Input should be less than or equal to 255","input":"300","ctx":{"le":255}},{"type":"less_than","loc":["query","n"],"msg":"Input should be less than 5","input":"300","ctx":{"lt":5}}]}"#
+        );
     }
 }

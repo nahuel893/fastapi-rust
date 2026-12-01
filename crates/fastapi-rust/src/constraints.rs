@@ -44,14 +44,26 @@ use std::fmt;
 
 use serde_json::{Map, Number, Value};
 
+use crate::param::ParamError;
 use crate::schema::JsonSchema;
 use crate::validation::{ErrorDetail, Loc};
 
 /// A numeric bound: an integer or a floating point number, as written.
 ///
 /// Built with `From` from any integer type of up to 64 bits, `f32` or `f64`,
-/// so `ge(1)` and `gt(0.5)` both work. An integer bound is published as an
-/// integer (`"minimum": 1`) and a float bound as a float.
+/// so `ge(1)` and `gt(0.5)` both work. It takes 16 bytes.
+///
+/// A bound is used as a value of the type it constrains, converted once by
+/// one rule wherever it is used (published, checked, reported, and judged
+/// when the app is built):
+///
+/// - on a float value, it is the nearest value of that float type: `gt(0.1)`
+///   on an `f32` is `gt(0.10000000149011612)`, and an integer that the type
+///   cannot hold, such as `2^53 + 1` on an `f64`, is the float it rounds to.
+///   An integer the type holds exactly stays an integer (`"minimum": 1`);
+/// - on an integer value, a whole float is that integer (`gt(1.0)` is
+///   `gt(1)`), as in Pydantic; a fractional one is refused when the app is
+///   built.
 ///
 /// # Examples
 ///
@@ -64,39 +76,61 @@ use crate::validation::{ErrorDetail, Loc};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bound(Num);
 
-/// A number compared exactly: an integer is never rounded to compare it
-/// with a float.
+/// A bound as stored: 16 bytes. An unsigned value is `Unsigned` only above
+/// `i64::MAX`, so each integer has one form.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Num {
+    Signed(i64),
+    Unsigned(u64),
+    Float(f64),
+}
+
+/// A number while it is compared: integers widened, so that no comparison
+/// rounds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Exact {
     Int(i128),
     Float(f64),
 }
 
+impl From<i64> for Bound {
+    fn from(value: i64) -> Self {
+        Bound(Num::Signed(value))
+    }
+}
+
+impl From<u64> for Bound {
+    fn from(value: u64) -> Self {
+        Bound(i64::try_from(value).map_or(Num::Unsigned(value), Num::Signed))
+    }
+}
+
 macro_rules! bound_from_integer {
-    ($($ty:ty),*) => {
+    ($wide:ty: $($ty:ty),*) => {
         $(
             impl From<$ty> for Bound {
                 fn from(value: $ty) -> Self {
-                    Bound(Num::Int(i128::from(value)))
+                    Bound::from(<$wide>::from(value))
                 }
             }
         )*
     };
 }
 
-bound_from_integer!(i8, i16, i32, i64, u8, u16, u32, u64);
+bound_from_integer!(i64: i8, i16, i32);
+bound_from_integer!(u64: u8, u16, u32);
 
 impl From<isize> for Bound {
     fn from(value: isize) -> Self {
-        // `isize` fits in `i128` on every platform Rust supports.
-        Bound(Num::Int(i128::try_from(value).unwrap_or(i128::MAX)))
+        // `isize` fits in `i64` on every platform Rust supports.
+        Bound(Num::Signed(i64::try_from(value).unwrap_or(i64::MAX)))
     }
 }
 
 impl From<usize> for Bound {
     fn from(value: usize) -> Self {
-        // `usize` fits in `i128` on every platform Rust supports.
-        Bound(Num::Int(i128::try_from(value).unwrap_or(i128::MAX)))
+        // `usize` fits in `u64` on every platform Rust supports.
+        Bound::from(u64::try_from(value).unwrap_or(u64::MAX))
     }
 }
 
@@ -116,12 +150,12 @@ impl From<f64> for Bound {
 const TWO_POW_127: f64 = 170_141_183_460_469_231_731_687_303_715_884_105_728.0;
 
 /// Compares two numbers exactly. `None` only when one is NaN.
-fn compare(a: Num, b: Num) -> Option<Ordering> {
+fn compare(a: Exact, b: Exact) -> Option<Ordering> {
     match (a, b) {
-        (Num::Int(a), Num::Int(b)) => Some(a.cmp(&b)),
-        (Num::Float(a), Num::Float(b)) => a.partial_cmp(&b),
-        (Num::Int(a), Num::Float(b)) => compare_int_float(a, b),
-        (Num::Float(a), Num::Int(b)) => compare_int_float(b, a).map(Ordering::reverse),
+        (Exact::Int(a), Exact::Int(b)) => Some(a.cmp(&b)),
+        (Exact::Float(a), Exact::Float(b)) => a.partial_cmp(&b),
+        (Exact::Int(a), Exact::Float(b)) => compare_int_float(a, b),
+        (Exact::Float(a), Exact::Int(b)) => compare_int_float(b, a).map(Ordering::reverse),
     }
 }
 
@@ -148,22 +182,112 @@ fn compare_int_float(int: i128, float: f64) -> Option<Ordering> {
     })
 }
 
+/// The kind of number a numeric value is: what a bound is converted to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NumKind {
+    /// Any integer type.
+    Integer,
+    /// `f32`: a JSON Schema `number` of format `float`.
+    Single,
+    /// `f64`, and any other `number`.
+    Double,
+}
+
+impl NumKind {
+    /// The kind of a measured value, if it is a number.
+    fn of_measure(measure: Measure<'_>) -> Option<NumKind> {
+        match measure {
+            Measure::Integer(_) => Some(NumKind::Integer),
+            Measure::Float32(_) => Some(NumKind::Single),
+            Measure::Float(_) => Some(NumKind::Double),
+            Measure::Text(_) | Measure::Absent => None,
+        }
+    }
+
+    /// The kind of the values of `schema`, if they are numbers.
+    fn of_schema(schema: &JsonSchema) -> Option<NumKind> {
+        match base_of(schema) {
+            JsonSchema::Integer { .. } => Some(NumKind::Integer),
+            JsonSchema::Number {
+                format: Some("float"),
+                ..
+            } => Some(NumKind::Single),
+            JsonSchema::Number { .. } => Some(NumKind::Double),
+            _ => None,
+        }
+    }
+}
+
 impl Num {
-    /// The number as JSON. A non-finite float has no JSON form: `null`.
-    fn to_json(self) -> Value {
+    /// The number, widened for comparing.
+    fn exact(self) -> Exact {
         match self {
-            Num::Int(value) => Number::from_i128(value)
-                .map_or_else(|| Value::from(value.to_string()), Value::Number),
-            Num::Float(value) => Number::from_f64(value).map_or(Value::Null, Value::Number),
+            Num::Signed(value) => Exact::Int(i128::from(value)),
+            Num::Unsigned(value) => Exact::Int(i128::from(value)),
+            Num::Float(value) => Exact::Float(value),
+        }
+    }
+
+    /// A whole, finite float as the integer it is, when one fits.
+    // Both casts are exact: `value` is whole and within range.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn whole(value: f64) -> Num {
+        if (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&value) {
+            Num::Signed(value as i64)
+        } else if (0.0..18_446_744_073_709_551_616.0).contains(&value) {
+            Num::Unsigned(value as u64)
+        } else {
+            Num::Float(value)
+        }
+    }
+
+    /// The bound as a value of `kind`: see [`Bound`]. A float bound beyond
+    /// the range of `f32` becomes infinite, which the check made when the
+    /// app is built refuses.
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+    fn in_kind(self, kind: NumKind) -> Num {
+        match (kind, self) {
+            (NumKind::Integer, Num::Float(value)) if value.is_finite() && value.fract() == 0.0 => {
+                Num::whole(value)
+            }
+            (NumKind::Integer | NumKind::Double, Num::Float(_)) | (NumKind::Integer, _) => self,
+            (NumKind::Single, Num::Float(value)) => Num::Float(f64::from(value as f32)),
+            (NumKind::Single | NumKind::Double, integer) => {
+                let Exact::Int(value) = integer.exact() else {
+                    return integer;
+                };
+                // Rounded to the nearest value of the type, ties to even.
+                let rounded = if kind == NumKind::Single {
+                    f64::from(value as f32)
+                } else {
+                    value as f64
+                };
+                if compare_int_float(value, rounded) == Some(Ordering::Equal) {
+                    integer
+                } else {
+                    Num::Float(rounded)
+                }
+            }
+        }
+    }
+
+    /// The number as JSON; `None` for a non-finite float, which JSON
+    /// cannot write.
+    fn to_json(self) -> Option<Value> {
+        match self {
+            Num::Signed(value) => Some(Value::from(value)),
+            Num::Unsigned(value) => Some(Value::from(value)),
+            Num::Float(value) => Number::from_f64(value).map(Value::Number),
         }
     }
 
     /// The number as a float, as Pydantic reports the bound of a float
-    /// value. Rounds integers beyond 2^53.
+    /// value. Exact for a bound converted to a float kind.
     #[allow(clippy::cast_precision_loss)]
     fn to_float(self) -> f64 {
         match self {
-            Num::Int(value) => value as f64,
+            Num::Signed(value) => value as f64,
+            Num::Unsigned(value) => value as f64,
             Num::Float(value) => value,
         }
     }
@@ -171,19 +295,31 @@ impl Num {
     /// The number read from JSON, exactly.
     fn from_json(number: &Number) -> Option<Num> {
         if let Some(value) = number.as_i64() {
-            return Some(Num::Int(i128::from(value)));
+            return Some(Num::Signed(value));
         }
         if let Some(value) = number.as_u64() {
-            return Some(Num::Int(i128::from(value)));
+            return Some(Num::Unsigned(value));
         }
         number.as_f64().map(Num::Float)
+    }
+}
+
+impl Exact {
+    /// The number as JSON; `null` for a non-finite float.
+    fn to_json(self) -> Value {
+        match self {
+            Exact::Int(value) => Number::from_i128(value)
+                .map_or_else(|| Value::from(value.to_string()), Value::Number),
+            Exact::Float(value) => Number::from_f64(value).map_or(Value::Null, Value::Number),
+        }
     }
 }
 
 impl fmt::Display for Num {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Num::Int(value) => write!(f, "{value}"),
+            Num::Signed(value) => write!(f, "{value}"),
+            Num::Unsigned(value) => write!(f, "{value}"),
             Num::Float(value) => write!(f, "{value}"),
         }
     }
@@ -210,8 +346,11 @@ impl fmt::Display for Num {
 pub enum Measure<'a> {
     /// A whole number.
     Integer(i128),
-    /// A floating point number. A NaN violates every numeric constraint.
+    /// An `f64`, or any floating point number other than an `f32`. A NaN
+    /// violates every numeric constraint.
     Float(f64),
+    /// An `f32`: bounds are compared as the `f32` values nearest them.
+    Float32(f32),
     /// Text, whose length is its number of Unicode code points.
     Text(&'a str),
     /// No value: an absent optional value.
@@ -223,28 +362,34 @@ impl Measure<'_> {
     /// one is known.
     fn to_input(self) -> Value {
         match self {
-            Measure::Integer(value) => Num::Int(value).to_json(),
-            Measure::Float(value) => Num::Float(value).to_json(),
             Measure::Text(text) => Value::from(text),
             Measure::Absent => Value::Null,
+            number => number.number().map_or(Value::Null, Exact::to_json),
         }
     }
 
     /// The number, if the value is one.
-    fn number(self) -> Option<Num> {
+    fn number(self) -> Option<Exact> {
         match self {
-            Measure::Integer(value) => Some(Num::Int(value)),
-            Measure::Float(value) => Some(Num::Float(value)),
+            Measure::Integer(value) => Some(Exact::Int(value)),
+            Measure::Float(value) => Some(Exact::Float(value)),
+            Measure::Float32(value) => Some(Exact::Float(f64::from(value))),
             Measure::Text(_) | Measure::Absent => None,
         }
+    }
+
+    /// True for a floating point number, whose bounds are reported as
+    /// floats.
+    fn is_float(self) -> bool {
+        matches!(self, Measure::Float(_) | Measure::Float32(_))
     }
 
     /// What the constraints read of a JSON value.
     fn of_json(value: &Value) -> Measure<'_> {
         match value {
-            Value::Number(number) => match Num::from_json(number) {
-                Some(Num::Int(value)) => Measure::Integer(value),
-                Some(Num::Float(value)) => Measure::Float(value),
+            Value::Number(number) => match Num::from_json(number).map(Num::exact) {
+                Some(Exact::Int(value)) => Measure::Integer(value),
+                Some(Exact::Float(value)) => Measure::Float(value),
                 None => Measure::Absent,
             },
             Value::String(text) => Measure::Text(text),
@@ -320,7 +465,7 @@ impl Constrainable for usize {
 
 impl Constrainable for f32 {
     fn measure(&self) -> Measure<'_> {
-        Measure::Float(f64::from(*self))
+        Measure::Float32(*self)
     }
 }
 
@@ -678,8 +823,9 @@ impl Constraints {
         errors: &mut Vec<ErrorDetail>,
     ) {
         let measure = value.measure();
-        for kind in self.violations(measure) {
-            errors.push(self.detail(kind, measure, at.to_loc(), measure.to_input()));
+        let constraints = self.for_measure(measure);
+        for kind in constraints.violations(measure) {
+            errors.push(constraints.detail(kind, measure, at.to_loc(), measure.to_input()));
         }
     }
 
@@ -693,12 +839,137 @@ impl Constraints {
         loc: &impl Fn() -> Loc,
         errors: &mut Vec<ErrorDetail>,
     ) -> bool {
+        self.for_measure(measure)
+            .check_text_kinds(measure, &Kind::ORDER, text, loc, errors)
+    }
+
+    /// [`check_text`](Self::check_text) on the constraints `kinds` only.
+    /// The constraints are already converted to the value's type.
+    fn check_text_kinds(
+        &self,
+        measure: Measure<'_>,
+        kinds: &[Kind],
+        text: &str,
+        loc: &impl Fn() -> Loc,
+        errors: &mut Vec<ErrorDetail>,
+    ) -> bool {
         let mut accepted = true;
-        for kind in self.violations(measure) {
+        for kind in self.violations(measure).filter(|kind| kinds.contains(kind)) {
             errors.push(self.detail(kind, measure, loc(), Value::from(text)));
             accepted = false;
         }
         accepted
+    }
+
+    /// Reports the constraints a parameter's text violates when its type
+    /// refused it as out of its range (`error`, a `less_than_equal` or
+    /// `greater_than_equal` [`ParamError`] whose `ctx` holds the type's
+    /// bound): the bounds on that side that every value beyond the type's
+    /// bound violates, with `text` as `input`, pushed to `errors`.
+    ///
+    /// True when the type's own bound is no longer the one the schema
+    /// publishes on that side (a `le` or `ge` constraint as tight or
+    /// tighter replaced it), so its error must not be reported. Only
+    /// integer types and the full range of `f32` and `f64` are recognized;
+    /// any other error is left as it is (false, nothing pushed).
+    pub(crate) fn check_out_of_range(
+        &self,
+        error: &ParamError,
+        text: &str,
+        loc: &impl Fn() -> Loc,
+        errors: &mut Vec<ErrorDetail>,
+    ) -> bool {
+        let (above, key) = match error.kind() {
+            "less_than_equal" => (true, "le"),
+            "greater_than_equal" => (false, "ge"),
+            _ => return false,
+        };
+        let Some(Value::Number(bound)) = error.context().and_then(|ctx| ctx.get(key)) else {
+            return false;
+        };
+        // A value of the type just beyond its bound: every value beyond it
+        // violates whatever this one violates on that side.
+        let beyond = match Num::from_json(bound).map(Num::exact) {
+            Some(Exact::Int(bound)) => Measure::Integer(if above { bound + 1 } else { bound - 1 }),
+            Some(Exact::Float(bound)) if bound.abs().to_bits() == f64::from(f32::MAX).to_bits() => {
+                Measure::Float32(if above {
+                    f32::INFINITY
+                } else {
+                    f32::NEG_INFINITY
+                })
+            }
+            Some(Exact::Float(bound)) if bound.abs().to_bits() == f64::MAX.to_bits() => {
+                Measure::Float(if above {
+                    f64::INFINITY
+                } else {
+                    f64::NEG_INFINITY
+                })
+            }
+            _ => return false,
+        };
+        let constraints = self.for_measure(beyond);
+        let (inclusive, side): (Kind, &[Kind]) = if above {
+            (Kind::Le, &[Kind::Le, Kind::Lt])
+        } else {
+            (Kind::Ge, &[Kind::Ge, Kind::Gt])
+        };
+        let replaced = constraints.violations(beyond).any(|kind| kind == inclusive);
+        constraints.check_text_kinds(beyond, side, text, loc, errors);
+        replaced
+    }
+
+    /// These constraints as values of the type `measure` is a value of.
+    fn for_measure(&self, measure: Measure<'_>) -> Constraints {
+        self.in_kind(NumKind::of_measure(measure))
+    }
+
+    /// These constraints with each bound converted to `kind`: see
+    /// [`Bound`]. Unchanged without a kind.
+    fn in_kind(&self, kind: Option<NumKind>) -> Constraints {
+        let Some(kind) = kind else {
+            return *self;
+        };
+        let convert = |bound: Option<Bound>| bound.map(|Bound(bound)| Bound(bound.in_kind(kind)));
+        Constraints {
+            gt: convert(self.gt),
+            ge: convert(self.ge),
+            lt: convert(self.lt),
+            le: convert(self.le),
+            ..*self
+        }
+    }
+
+    /// The constraints of both sets: a value meets them exactly when it
+    /// meets both (Lean: `meet_accepts`). Each bound keeps the tighter of
+    /// the two, as `publish` does with keywords: the larger `gt` and `ge`,
+    /// the smaller `lt` and `le`, the larger `min_length`, the smaller
+    /// `max_length`. Both sets are converted to one type first.
+    fn meet(&self, other: &Constraints) -> Constraints {
+        /// The bound of `a` and `b` that is `keep` of the other.
+        fn pick(a: Option<Bound>, b: Option<Bound>, keep: Ordering) -> Option<Bound> {
+            match (a, b) {
+                (Some(Bound(x)), Some(Bound(y))) => {
+                    Some(Bound(if compare(y.exact(), x.exact()) == Some(keep) {
+                        y
+                    } else {
+                        x
+                    }))
+                }
+                (a, None) => a,
+                (None, b) => b,
+            }
+        }
+        Constraints {
+            gt: pick(self.gt, other.gt, Ordering::Greater),
+            ge: pick(self.ge, other.ge, Ordering::Greater),
+            lt: pick(self.lt, other.lt, Ordering::Less),
+            le: pick(self.le, other.le, Ordering::Less),
+            min_length: self.min_length.max(other.min_length),
+            max_length: match (self.max_length, other.max_length) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            },
+        }
     }
 
     /// The constraints `measure` violates, each once, in report order.
@@ -721,11 +992,11 @@ impl Constraints {
 
     /// True when the constraint `kind` is set and the value, with `number`
     /// or `length`, does not meet it.
-    fn violates(&self, kind: Kind, number: Option<Num>, length: Option<usize>) -> bool {
+    fn violates(&self, kind: Kind, number: Option<Exact>, length: Option<usize>) -> bool {
         // `holds` is what the comparison of the value with the bound must
         // be. An unordered comparison (a NaN value) meets no bound.
         let breaks = |bound: Option<Bound>, holds: fn(Ordering) -> bool| match (bound, number) {
-            (Some(Bound(bound)), Some(value)) => !compare(value, bound).is_some_and(holds),
+            (Some(Bound(bound)), Some(value)) => !compare(value, bound.exact()).is_some_and(holds),
             _ => false,
         };
         match kind {
@@ -766,6 +1037,8 @@ impl Constraints {
     }
 
     /// The error for the violated constraint `kind`, in Pydantic's words.
+    /// The constraints are already converted to the value's type, so the
+    /// bound reported is the one compared.
     ///
     /// The bound of a float value is reported as a float (`{"gt": 5.0}`),
     /// as Pydantic converts it; the message writes it as Rust writes the
@@ -773,13 +1046,14 @@ impl Constraints {
     fn detail(&self, kind: Kind, measure: Measure<'_>, loc: Loc, input: Value) -> ErrorDetail {
         let relation = kind.relation();
         let (msg, ctx_value) = if let Some(bound) = self.bound(kind) {
-            let bound = match measure {
-                Measure::Float(_) => Num::Float(bound.to_float()),
-                _ => bound,
+            let bound = if measure.is_float() {
+                Num::Float(bound.to_float())
+            } else {
+                bound
             };
             (
                 format!("Input should be {relation} {bound}"),
-                bound.to_json(),
+                bound.exact().to_json(),
             )
         } else {
             let length = self.length(kind).unwrap_or_default();
@@ -812,11 +1086,14 @@ impl Constraints {
     }
 
     /// Renders `inner`, the schema of the value before the constraints,
-    /// with the constraints' keywords added.
+    /// with the constraints' keywords added, their bounds converted to the
+    /// type of `inner`'s values. A bound JSON cannot write (NaN or
+    /// infinite) is left out: the check made when the app is built refuses
+    /// it, so a served document never has one.
     pub(crate) fn render(&self, inner: &JsonSchema) -> Value {
         let mut value = inner.to_value();
         if let Value::Object(object) = &mut value {
-            for keyword in self.keywords() {
+            for keyword in self.in_kind(NumKind::of_schema(inner)).keywords() {
                 publish(object, keyword);
             }
         }
@@ -841,9 +1118,18 @@ impl Constraints {
     }
 
     /// Why these constraints cannot be published on `schema`, the schema of
-    /// the value before them, if they cannot. Run when the app is built.
-    pub(crate) fn problem(&self, schema: &JsonSchema) -> Option<ConstraintError> {
-        let base = base_of(schema);
+    /// the value before them, if they cannot: [`schema_problem`] of the
+    /// constrained schema. Run when the app is built.
+    #[cfg(test)]
+    fn problem(&self, schema: &JsonSchema) -> Option<ConstraintError> {
+        schema_problem(&self.apply(schema.clone()))
+    }
+
+    /// Why this one layer of constraints, already converted to the type of
+    /// `base`, cannot apply to a value of `base`, if it cannot: a bound
+    /// that is not a finite number of the type, a constraint of the wrong
+    /// kind, or a fractional bound on an integer.
+    fn layer_problem(&self, base: &JsonSchema) -> Option<ConstraintError> {
         for kind in Kind::ORDER {
             if let Some(Num::Float(bound)) = self.bound(kind) {
                 if !bound.is_finite() {
@@ -865,36 +1151,49 @@ impl Constraints {
                 });
             }
         }
-        let satisfiable = match base {
+        if matches!(base, JsonSchema::Integer { .. }) {
+            // Whole floats were converted to integers: what is left is a
+            // fraction (or a whole number beyond 64 bits, which is fine).
+            if let Some(kind) = Kind::ORDER.into_iter().find(
+                |&kind| matches!(self.bound(kind), Some(Num::Float(bound)) if bound.fract() != 0.0),
+            ) {
+                return Some(ConstraintError::NotInteger {
+                    constraint: kind.name(),
+                });
+            }
+        }
+        None
+    }
+
+    /// True when some value of `base` meets every constraint, converted to
+    /// its type.
+    fn satisfiable(&self, base: &JsonSchema) -> bool {
+        match base {
             JsonSchema::Integer {
                 minimum, maximum, ..
-            } => {
-                if let Some(kind) = Kind::ORDER
-                    .into_iter()
-                    .find(|&kind| matches!(self.bound(kind), Some(Num::Float(_))))
-                {
-                    return Some(ConstraintError::NotInteger {
-                        constraint: kind.name(),
-                    });
-                }
-                self.integer_satisfiable(*minimum, *maximum)
-            }
+            } => self.integer_satisfiable(*minimum, *maximum),
             JsonSchema::Number {
                 minimum, maximum, ..
-            } => self.number_satisfiable(*minimum, *maximum),
+            } => self.number_satisfiable(
+                *minimum,
+                *maximum,
+                NumKind::of_schema(base) == Some(NumKind::Single),
+            ),
             _ => self.length_satisfiable(),
-        };
-        (!satisfiable).then(|| ConstraintError::Unsatisfiable {
-            constraints: self.describe(),
-        })
+        }
     }
 
     /// True when some integer in `minimum..=maximum` meets every bound.
-    /// The bounds are integers. Lean: `satisfiable`.
+    /// The bounds are whole. Lean: `satisfiable`.
     fn integer_satisfiable(&self, minimum: Option<i128>, maximum: Option<i128>) -> bool {
-        let int = |bound: Option<Bound>| match bound {
-            Some(Bound(Num::Int(value))) => Some(value),
-            _ => None,
+        // A whole float beyond 64 bits saturates to `i128`'s range, which
+        // keeps its side of every comparison with a 64-bit integer.
+        #[allow(clippy::cast_possible_truncation)]
+        let int = |bound: Option<Bound>| {
+            bound.map(|Bound(bound)| match bound.exact() {
+                Exact::Int(value) => value,
+                Exact::Float(value) => value as i128,
+            })
         };
         let lowest = [
             minimum,
@@ -915,32 +1214,39 @@ impl Constraints {
         lowest.zip(highest).is_none_or(|(low, high)| low <= high)
     }
 
-    /// True when the interval the bounds leave between `minimum` and
-    /// `maximum` is not empty. Two adjacent floats with exclusive bounds
-    /// leave a non-empty interval with no float in it: that is not
-    /// detected.
-    fn number_satisfiable(&self, minimum: Option<f64>, maximum: Option<f64>) -> bool {
-        // (bound, exclusive)
-        let lower = [
-            minimum.map(|value| (Num::Float(value), false)),
-            self.ge.map(|Bound(bound)| (bound, false)),
-            self.gt.map(|Bound(bound)| (bound, true)),
-        ];
-        let upper = [
-            maximum.map(|value| (Num::Float(value), false)),
-            self.le.map(|Bound(bound)| (bound, false)),
-            self.lt.map(|Bound(bound)| (bound, true)),
-        ];
-        lower.into_iter().flatten().all(|(low, low_exclusive)| {
-            upper
-                .into_iter()
-                .flatten()
-                .all(|(high, high_exclusive)| match compare(low, high) {
-                    Some(Ordering::Less) => true,
-                    Some(Ordering::Equal) => !low_exclusive && !high_exclusive,
-                    Some(Ordering::Greater) | None => false,
-                })
-        })
+    /// True when some float of the type (`f32` when `single`, else `f64`)
+    /// in `minimum..=maximum` meets every bound. The bounds are values of
+    /// the type, so the smallest value above `gt` is the next float up:
+    /// two adjacent floats with exclusive bounds leave no value.
+    fn number_satisfiable(&self, minimum: Option<f64>, maximum: Option<f64>, single: bool) -> bool {
+        // The bounds are values of the type: the cast is exact.
+        #[allow(clippy::cast_possible_truncation)]
+        let step = |bound: Num, up: bool| {
+            let value = bound.to_float();
+            if single {
+                f64::from(next_f32(value as f32, up))
+            } else {
+                next_f64(value, up)
+            }
+        };
+        let value = |bound: Option<Bound>| bound.map(|Bound(bound)| bound.to_float());
+        let lowest = [
+            minimum,
+            value(self.ge),
+            self.gt.map(|Bound(gt)| step(gt, true)),
+        ]
+        .into_iter()
+        .flatten()
+        .reduce(f64::max);
+        let highest = [
+            maximum,
+            value(self.le),
+            self.lt.map(|Bound(lt)| step(lt, false)),
+        ]
+        .into_iter()
+        .flatten()
+        .reduce(f64::min);
+        lowest.zip(highest).is_none_or(|(low, high)| low <= high)
     }
 
     /// True when some length meets both length constraints.
@@ -958,6 +1264,43 @@ impl Constraints {
                 constraint: kind.name(),
             })
     }
+}
+
+/// The `f64` next to `value`, above it when `up`, below otherwise
+/// (`f64::next_up` and `next_down`, which are newer than the crate's
+/// minimum Rust version). NaN and the infinity in that direction are kept.
+fn next_f64(value: f64, up: bool) -> f64 {
+    if value.is_nan() || (value.is_infinite() && (value > 0.0) == up) {
+        return value;
+    }
+    let bits = value.to_bits();
+    if bits << 1 == 0 {
+        // Zero, of either sign: the smallest subnormal of the right sign.
+        let smallest = f64::from_bits(1);
+        return if up { smallest } else { -smallest };
+    }
+    f64::from_bits(if (value > 0.0) == up {
+        bits + 1
+    } else {
+        bits - 1
+    })
+}
+
+/// [`next_f64`] for an `f32`.
+fn next_f32(value: f32, up: bool) -> f32 {
+    if value.is_nan() || (value.is_infinite() && (value > 0.0) == up) {
+        return value;
+    }
+    let bits = value.to_bits();
+    if bits << 1 == 0 {
+        let smallest = f32::from_bits(1);
+        return if up { smallest } else { -smallest };
+    }
+    f32::from_bits(if (value > 0.0) == up {
+        bits + 1
+    } else {
+        bits - 1
+    })
 }
 
 /// A JSON Schema keyword a constraint publishes. Lean: `Keyword`.
@@ -983,13 +1326,14 @@ impl Keyword {
         }
     }
 
-    fn to_json(self) -> Value {
+    /// The keyword's value as JSON; `None` for a bound JSON cannot write.
+    fn to_json(self) -> Option<Value> {
         match self {
             Keyword::Minimum(bound)
             | Keyword::ExclusiveMinimum(bound)
             | Keyword::Maximum(bound)
             | Keyword::ExclusiveMaximum(bound) => bound.to_json(),
-            Keyword::MinLength(length) | Keyword::MaxLength(length) => Value::from(length),
+            Keyword::MinLength(length) | Keyword::MaxLength(length) => Some(Value::from(length)),
         }
     }
 
@@ -1000,15 +1344,15 @@ impl Keyword {
             return true;
         };
         let (ours, larger_is_tighter) = match self {
-            Keyword::Minimum(bound) | Keyword::ExclusiveMinimum(bound) => (bound, true),
-            Keyword::Maximum(bound) | Keyword::ExclusiveMaximum(bound) => (bound, false),
-            Keyword::MinLength(length) => (Num::Int(length_int(length)), true),
-            Keyword::MaxLength(length) => (Num::Int(length_int(length)), false),
+            Keyword::Minimum(bound) | Keyword::ExclusiveMinimum(bound) => (bound.exact(), true),
+            Keyword::Maximum(bound) | Keyword::ExclusiveMaximum(bound) => (bound.exact(), false),
+            Keyword::MinLength(length) => (Exact::Int(length_int(length)), true),
+            Keyword::MaxLength(length) => (Exact::Int(length_int(length)), false),
         };
         let Some(theirs) = Num::from_json(existing) else {
             return true;
         };
-        match compare(ours, theirs) {
+        match compare(ours, theirs.exact()) {
             Some(Ordering::Greater) => larger_is_tighter,
             Some(Ordering::Less) => !larger_is_tighter,
             Some(Ordering::Equal) | None => false,
@@ -1022,17 +1366,20 @@ fn length_int(length: usize) -> i128 {
 }
 
 /// Adds `keyword` to a rendered schema object. When the object already has
-/// it, the tighter of the two bounds stays: a value must meet both. Lean:
-/// `merge`.
+/// it, the tighter of the two bounds stays: a value must meet both. A
+/// keyword JSON cannot write is left out. Lean: `merge`.
 fn publish(object: &mut Map<String, Value>, keyword: Keyword) {
+    let Some(value) = keyword.to_json() else {
+        return;
+    };
     match object.get_mut(keyword.name()) {
         Some(existing) => {
             if keyword.tighter_than(existing) {
-                *existing = keyword.to_json();
+                *existing = value;
             }
         }
         None => {
-            object.insert(keyword.name().to_owned(), keyword.to_json());
+            object.insert(keyword.name().to_owned(), value);
         }
     }
 }
@@ -1062,13 +1409,48 @@ fn schema_kind(schema: &JsonSchema) -> &'static str {
     }
 }
 
-/// The first problem of the constraints anywhere in `schema`, if any.
+/// Every constraint layer of `schema` (a [`JsonSchema::Constrained`] over
+/// another, through `null`), each converted to the type of the base and
+/// checked alone, then met into one set; with the base. A value of the
+/// schema must meet every layer, so the set is what the schema accepts.
+fn layers(schema: &JsonSchema) -> Result<(Constraints, &JsonSchema), ConstraintError> {
+    let base = base_of(schema);
+    let kind = NumKind::of_schema(base);
+    let mut all = Constraints::new();
+    let mut layer = schema;
+    loop {
+        match layer {
+            JsonSchema::Constrained {
+                schema: inner,
+                constraints,
+            } => {
+                let constraints = constraints.in_kind(kind);
+                if let Some(problem) = constraints.layer_problem(base) {
+                    return Err(problem);
+                }
+                all = all.meet(&constraints);
+                layer = inner;
+            }
+            JsonSchema::Nullable(inner) => layer = inner,
+            _ => return Ok((all, base)),
+        }
+    }
+}
+
+/// The first problem of the constraints anywhere in `schema`, if any: a
+/// layer that cannot apply to its value, or layers no value of the type
+/// meets together. Run on every schema an operation publishes when the
+/// app is built.
 pub(crate) fn schema_problem(schema: &JsonSchema) -> Option<ConstraintError> {
     match schema {
-        JsonSchema::Constrained {
-            schema: inner,
-            constraints,
-        } => constraints.problem(inner).or_else(|| schema_problem(inner)),
+        JsonSchema::Constrained { .. } => match layers(schema) {
+            Err(problem) => Some(problem),
+            Ok((all, base)) => (!all.satisfiable(base))
+                .then(|| ConstraintError::Unsatisfiable {
+                    constraints: all.describe(),
+                })
+                .or_else(|| schema_problem(base)),
+        },
         JsonSchema::Nullable(inner) => schema_problem(inner),
         JsonSchema::Array { items } => schema_problem(items),
         JsonSchema::Object(object) => object.schemas().find_map(schema_problem),
@@ -1077,29 +1459,14 @@ pub(crate) fn schema_problem(schema: &JsonSchema) -> Option<ConstraintError> {
 }
 
 /// The first problem of the constraints of a parameter: in its schema, or a
-/// `default` they reject.
+/// `default` they reject, checked in the type of the parameter.
 pub(crate) fn parameter_problem(
     schema: &JsonSchema,
     default: Option<&Value>,
 ) -> Option<ConstraintError> {
     schema_problem(schema).or_else(|| {
-        let default = default?;
-        let mut layer = schema;
-        loop {
-            match layer {
-                JsonSchema::Nullable(inner) => layer = inner,
-                JsonSchema::Constrained {
-                    schema: inner,
-                    constraints,
-                } => {
-                    if let Some(problem) = constraints.default_problem(default) {
-                        return Some(problem);
-                    }
-                    layer = inner;
-                }
-                _ => return None,
-            }
-        }
+        let (all, _) = layers(schema).ok()?;
+        all.default_problem(default?)
     })
 }
 
@@ -1116,13 +1483,15 @@ pub(crate) fn parameter_problem(
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConstraintError {
-    /// A float bound is NaN or infinite: JSON cannot publish it.
+    /// A float bound is NaN or infinite, or becomes infinite as a value of
+    /// the field's type (`lt(1e39)` on an `f32`): JSON cannot publish it.
     NotFinite {
         /// The constraint: `gt`, `ge`, `lt` or `le`.
         constraint: &'static str,
     },
-    /// A float bound on an integer value, such as `gt(0.5)` on a `u32`.
-    /// Pydantic refuses it too ("must be coercible to an integer").
+    /// A fractional bound on an integer value, such as `gt(0.5)` on a
+    /// `u32`. Pydantic refuses it too ("must be coercible to an integer").
+    /// A whole float bound (`gt(1.0)`) is taken as the integer it is.
     NotInteger {
         /// The constraint: `gt`, `ge`, `lt` or `le`.
         constraint: &'static str,
@@ -1378,22 +1747,67 @@ mod tests {
         ]
     }
 
-    /// The bound of `kind`, as an `f64`: exact for the values generated.
-    #[allow(clippy::cast_precision_loss)]
-    fn as_f64(bound: Bound) -> f64 {
-        match bound.0 {
-            Num::Int(value) => value as f64,
-            Num::Float(value) => value,
+    /// The exact decimal value of a number, as (negative, digits before the
+    /// point, digits after it), with no leading or trailing zeros; zero
+    /// (and `-0.0`) is `(false, "", "")`. Written from the decimal text,
+    /// not from the comparisons under test, so that the oracles below
+    /// compare numbers of any size and any float exactly.
+    fn decimal(text: &str) -> (bool, String, String) {
+        let (negative, digits) = match text.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, text),
+        };
+        let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+        let whole = whole.trim_start_matches('0').to_owned();
+        let fraction = fraction.trim_end_matches('0').to_owned();
+        let zero = whole.is_empty() && fraction.is_empty();
+        (negative && !zero, whole, fraction)
+    }
+
+    /// The exact decimal text of an `f64`: Rust writes a float with a fixed
+    /// precision exactly, and 1100 digits hold every `f64`'s expansion.
+    fn float_text(value: f64) -> String {
+        format!("{value:.1100}")
+    }
+
+    /// The exact decimal text of a JSON number.
+    fn json_text(number: &Number) -> String {
+        match (number.as_i64(), number.as_u64(), number.as_f64()) {
+            (Some(value), _, _) => value.to_string(),
+            (None, Some(value), _) => value.to_string(),
+            (None, None, Some(value)) => float_text(value),
+            (None, None, None) => String::new(),
         }
     }
 
-    /// The value as an `f64`, if it is a number: exact for the values
-    /// generated.
-    #[allow(clippy::cast_precision_loss)]
-    fn number(sample: &Sample) -> Option<f64> {
+    /// Compares two decimal texts exactly.
+    fn compare_text(a: &str, b: &str) -> Ordering {
+        let (a, b) = (decimal(a), decimal(b));
+        let magnitude = |(_, whole, fraction): &(bool, String, String)| {
+            (whole.len(), whole.clone(), fraction.clone())
+        };
+        match (a.0, b.0) {
+            (false, true) => Ordering::Greater,
+            (true, false) => Ordering::Less,
+            (false, false) => magnitude(&a).cmp(&magnitude(&b)),
+            (true, true) => magnitude(&b).cmp(&magnitude(&a)),
+        }
+    }
+
+    /// The exact decimal text of a bound.
+    fn bound_text(bound: Bound) -> String {
+        match bound.0 {
+            Num::Signed(value) => value.to_string(),
+            Num::Unsigned(value) => value.to_string(),
+            Num::Float(value) => float_text(value),
+        }
+    }
+
+    /// The exact decimal text of a sample, if it is a number.
+    fn number(sample: &Sample) -> Option<String> {
         match sample {
-            Sample::Integer(value) => Some(*value as f64),
-            Sample::Float(value) => Some(*value),
+            Sample::Integer(value) => Some(value.to_string()),
+            Sample::Float(value) => Some(float_text(*value)),
             Sample::Text(_) | Sample::Absent => None,
         }
     }
@@ -1403,8 +1817,8 @@ mod tests {
     /// numbers, a length one only text, in code points. Lean: `meets`.
     fn meets(c: &Constraints, kind: Kind, sample: &Sample) -> bool {
         let numeric =
-            |bound: Option<Bound>, holds: fn(f64, f64) -> bool| match (bound, number(sample)) {
-                (Some(bound), Some(value)) => holds(value, as_f64(bound)),
+            |bound: Option<Bound>, holds: fn(Ordering) -> bool| match (bound, number(sample)) {
+                (Some(bound), Some(value)) => holds(compare_text(&value, &bound_text(bound))),
                 _ => true,
             };
         let length = match sample {
@@ -1412,10 +1826,10 @@ mod tests {
             _ => None,
         };
         match kind {
-            Kind::Gt => numeric(c.gt, |v, b| v > b),
-            Kind::Ge => numeric(c.ge, |v, b| v >= b),
-            Kind::Lt => numeric(c.lt, |v, b| v < b),
-            Kind::Le => numeric(c.le, |v, b| v <= b),
+            Kind::Gt => numeric(c.gt, Ordering::is_gt),
+            Kind::Ge => numeric(c.ge, Ordering::is_ge),
+            Kind::Lt => numeric(c.lt, Ordering::is_lt),
+            Kind::Le => numeric(c.le, Ordering::is_le),
             Kind::MinLength => c.min_length.zip(length).is_none_or(|(min, l)| l >= min),
             Kind::MaxLength => c.max_length.zip(length).is_none_or(|(max, l)| l <= max),
         }
@@ -1423,9 +1837,9 @@ mod tests {
 
     /// Whether the JSON `instance` is valid against the JSON `schema`,
     /// for the keywords fastapi-rust publishes, as JSON Schema 2020-12
-    /// defines them: `type`, the four bounds (numbers only), the two
-    /// lengths (strings only, in code points) and `anyOf`. Lean:
-    /// `conforms`, over every keyword of the schema.
+    /// defines them: `type`, the four bounds (numbers only, compared
+    /// exactly), the two lengths (strings only, in code points) and
+    /// `anyOf`. Lean: `conforms`, over every keyword of the schema.
     fn conforms(schema: &Value, instance: &Value) -> bool {
         let Value::Object(schema) = schema else {
             return true;
@@ -1435,20 +1849,29 @@ mod tests {
                 return false;
             }
         }
+        let value = match instance {
+            Value::Number(number) => Some(json_text(number)),
+            _ => None,
+        };
         let type_ok = match schema.get("type").and_then(Value::as_str) {
-            Some("integer") => instance.as_f64().is_some_and(|value| value.fract() == 0.0),
+            Some("integer") => value
+                .as_ref()
+                .is_some_and(|value| decimal(value).2.is_empty()),
             Some("number") => instance.is_number(),
             Some("string") => instance.is_string(),
             Some("null") => instance.is_null(),
             _ => true,
         };
-        let bound = |key: &str| schema.get(key).and_then(Value::as_f64);
-        let numeric_ok = instance.as_f64().is_none_or(|value| {
-            bound("minimum").is_none_or(|b| value >= b)
-                && bound("exclusiveMinimum").is_none_or(|b| value > b)
-                && bound("maximum").is_none_or(|b| value <= b)
-                && bound("exclusiveMaximum").is_none_or(|b| value < b)
-        });
+        let holds = |key: &str, holds: fn(Ordering) -> bool| match (schema.get(key), &value) {
+            (Some(Value::Number(bound)), Some(value)) => {
+                holds(compare_text(value, &json_text(bound)))
+            }
+            _ => true,
+        };
+        let numeric_ok = holds("minimum", Ordering::is_ge)
+            && holds("exclusiveMinimum", Ordering::is_gt)
+            && holds("maximum", Ordering::is_le)
+            && holds("exclusiveMaximum", Ordering::is_lt);
         let length = |key: &str| schema.get(key).and_then(Value::as_u64);
         let text_ok = instance.as_str().is_none_or(|text| {
             let count = u64::try_from(text.chars().count()).unwrap_or(u64::MAX);
@@ -1456,6 +1879,27 @@ mod tests {
                 && length("maxLength").is_none_or(|max| count <= max)
         });
         type_ok && numeric_ok && text_ok
+    }
+
+    #[test]
+    fn the_oracle_compares_decimals_exactly() {
+        assert_eq!(
+            compare_text("9007199254740993", &float_text(9_007_199_254_740_992.0)),
+            Ordering::Greater
+        );
+        assert_eq!(compare_text(&float_text(0.1), "0.1"), Ordering::Greater);
+        assert_eq!(
+            compare_text(&float_text(f64::from(0.1_f32)), &float_text(0.1)),
+            Ordering::Greater
+        );
+        assert_eq!(compare_text("-2", &float_text(-2.5)), Ordering::Greater);
+        assert_eq!(compare_text(&float_text(-0.0), "0"), Ordering::Equal);
+        assert_eq!(compare_text(&float_text(5e-324), "0"), Ordering::Greater);
+        assert_eq!(
+            compare_text("18446744073709551615", "-9223372036854775808"),
+            Ordering::Greater
+        );
+        assert_eq!(compare_text("10", "9.5"), Ordering::Greater);
     }
 
     /// The schema of a value like `sample`, before constraints.
@@ -1501,6 +1945,66 @@ mod tests {
             Some(Ordering::Greater)
         );
         assert_eq!(TWO_POW_127, 2_f64.powi(127));
+    }
+
+    #[test]
+    fn the_next_float_is_the_adjacent_one() {
+        assert_eq!(next_f64(1.0, true), 1.0 + f64::EPSILON);
+        assert_eq!(next_f64(1.0, false), 1.0 - f64::EPSILON / 2.0);
+        assert_eq!(next_f64(-1.0, true), -1.0 + f64::EPSILON / 2.0);
+        assert_eq!(next_f64(0.0, true).to_bits(), 5e-324_f64.to_bits());
+        assert_eq!(next_f64(-0.0, false).to_bits(), (-5e-324_f64).to_bits());
+        assert_eq!(next_f64(5e-324, false).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(next_f64(f64::MAX, true), f64::INFINITY);
+        assert_eq!(next_f64(f64::INFINITY, true), f64::INFINITY);
+        assert_eq!(next_f64(f64::NEG_INFINITY, false), f64::NEG_INFINITY);
+        assert!(next_f64(f64::NAN, true).is_nan());
+        assert_eq!(next_f32(1.0, true), 1.0 + f32::EPSILON);
+        assert_eq!(next_f32(1.0, false), 1.0 - f32::EPSILON / 2.0);
+        assert_eq!(next_f32(0.0, true).to_bits(), 1);
+        assert_eq!(next_f32(f32::MAX, true), f32::INFINITY);
+        assert_eq!(next_f32(f32::MIN, false), f32::NEG_INFINITY);
+    }
+
+    /// A bound takes 16 bytes, so that an unconstrained parameter stays
+    /// small: its `Field` is built on every request.
+    #[test]
+    fn a_bound_takes_16_bytes() {
+        assert_eq!(std::mem::size_of::<Bound>(), 16);
+        assert_eq!(std::mem::size_of::<Option<Bound>>(), 16);
+        assert_eq!(std::mem::size_of::<Constraints>(), 96);
+        assert_eq!(std::mem::size_of::<crate::params::Field<u32>>(), 136);
+    }
+
+    #[test]
+    fn a_bound_becomes_the_nearest_value_of_the_field_type() {
+        let single = |bound: Bound| bound.0.in_kind(NumKind::Single);
+        let double = |bound: Bound| bound.0.in_kind(NumKind::Double);
+        let integer = |bound: Bound| bound.0.in_kind(NumKind::Integer);
+
+        assert_eq!(single(Bound::from(0.1)), Num::Float(f64::from(0.1_f32)));
+        assert_eq!(single(Bound::from(16_777_217)), Num::Float(16_777_216.0));
+        assert_eq!(single(Bound::from(16_777_216)), Num::Signed(16_777_216));
+        assert_eq!(single(Bound::from(1e39)), Num::Float(f64::INFINITY));
+        assert_eq!(double(Bound::from(0.1)), Num::Float(0.1));
+        assert_eq!(
+            double(Bound::from(9_007_199_254_740_993_i64)),
+            Num::Float(9_007_199_254_740_992.0)
+        );
+        assert_eq!(
+            double(Bound::from(u64::MAX)),
+            Num::Float(18_446_744_073_709_551_616.0)
+        );
+        assert_eq!(double(Bound::from(i64::MIN)), Num::Signed(i64::MIN));
+        assert_eq!(integer(Bound::from(1.0)), Num::Signed(1));
+        assert_eq!(integer(Bound::from(-0.0)), Num::Signed(0));
+        assert_eq!(
+            integer(Bound::from(1e19)),
+            Num::Unsigned(10_000_000_000_000_000_000)
+        );
+        assert_eq!(integer(Bound::from(1e30)), Num::Float(1e30));
+        assert_eq!(integer(Bound::from(0.5)), Num::Float(0.5));
+        assert_eq!(integer(Bound::from(f64::NAN)).to_json(), None);
     }
 
     #[test]
@@ -1571,6 +2075,237 @@ mod tests {
         );
     }
 
+    /// Numbers where rounding shows: around 2^24 (the last integer every
+    /// `f32` holds), 2^53 (the same for `f64`), the ends of `i64` and
+    /// `u64`, decimals no float holds exactly, and their neighbours.
+    const POOL: [&str; 30] = [
+        "0",
+        "-1",
+        "1",
+        "0.1",
+        "0.10000000149011612",
+        "0.2",
+        "-0.1",
+        "1.5",
+        "300",
+        "16777215",
+        "16777216",
+        "16777217",
+        "16777218",
+        "16777219",
+        "9007199254740991",
+        "9007199254740992",
+        "9007199254740993",
+        "9007199254740995",
+        "9007199254740996",
+        "-9007199254740993",
+        "9223372036854775807",
+        "-9223372036854775808",
+        "9223372036854775808",
+        "18446744073709551615",
+        "18446744073709551616",
+        "5e-324",
+        "-1e-324",
+        "1e-45",
+        "3.4028234663852886e38",
+        "1e39",
+    ];
+
+    /// A bound written from a pool number, as an author would: an integer
+    /// literal of the narrowest of `i64`/`u64` that holds it, else an
+    /// `f64`, or an `f32`.
+    fn pool_bound() -> impl Strategy<Value = Option<Bound>> + Clone {
+        let written = |text: &str, single: bool| -> Option<Bound> {
+            if let Ok(value) = text.parse::<i64>() {
+                Some(Bound::from(value))
+            } else if let Ok(value) = text.parse::<u64>() {
+                Some(Bound::from(value))
+            } else if single {
+                text.parse::<f32>().ok().map(Bound::from)
+            } else {
+                text.parse::<f64>().ok().map(Bound::from)
+            }
+        };
+        prop::option::of(
+            (prop::sample::select(POOL.to_vec()), any::<bool>())
+                .prop_filter_map("a number", move |(text, single)| written(text, single)),
+        )
+    }
+
+    fn pool_bounds() -> impl Strategy<Value = [Option<Bound>; 4]> {
+        [pool_bound(), pool_bound(), pool_bound(), pool_bound()]
+    }
+
+    fn pool_text() -> impl Strategy<Value = String> {
+        prop::sample::select(POOL.to_vec()).prop_map(str::to_owned)
+    }
+
+    /// A parameter type, for the exact C5 tests.
+    trait Exact: crate::param::FromParam + Constrainable + Copy + 'static {
+        /// The value's exact decimal text.
+        fn exact(self) -> String;
+        /// Whether a JSON number is a bound the type's values compare with
+        /// as JSON Schema does: any whole number for an integer type (no
+        /// integer is rounded), exactly a value of the type for a float.
+        fn holds(number: &Number) -> bool;
+    }
+
+    impl Exact for i64 {
+        fn exact(self) -> String {
+            self.to_string()
+        }
+        fn holds(number: &Number) -> bool {
+            decimal(&json_text(number)).2.is_empty()
+        }
+    }
+
+    impl Exact for u64 {
+        fn exact(self) -> String {
+            self.to_string()
+        }
+        fn holds(number: &Number) -> bool {
+            decimal(&json_text(number)).2.is_empty()
+        }
+    }
+
+    impl Exact for f32 {
+        fn exact(self) -> String {
+            float_text(f64::from(self))
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        fn holds(number: &Number) -> bool {
+            let text = json_text(number);
+            text.parse::<f32>()
+                .is_ok_and(|value| compare_text(&float_text(f64::from(value)), &text).is_eq())
+        }
+    }
+
+    impl Exact for f64 {
+        fn exact(self) -> String {
+            float_text(self)
+        }
+        fn holds(number: &Number) -> bool {
+            let text = json_text(number);
+            text.parse::<f64>()
+                .is_ok_and(|value| compare_text(&float_text(value), &text).is_eq())
+        }
+    }
+
+    /// C5 for a parameter of type `T` with the constraints `bounds`
+    /// (`gt`, `ge`, `lt`, `le`) read from `text`, when the app would
+    /// build (its constraints pass the check made then):
+    ///
+    /// - the text is accepted exactly when the value it parses to conforms
+    ///   to the published schema, compared exactly;
+    /// - every bound the schema publishes is a value of `T`;
+    /// - every bound an error reports equals the one the schema publishes
+    ///   for that keyword.
+    fn published_iff_accepts_exactly<T: Exact>(
+        bounds: &[Option<Bound>; 4],
+        text: &str,
+    ) -> Result<(), TestCaseError> {
+        use crate::operation::ParameterLocation;
+        use crate::params::{Field, ParamValue, RawParam};
+
+        let [gt, ge, lt, le] = *bounds;
+        let mut field = Field::<T>::new("n");
+        if let Some(bound) = gt {
+            field = field.gt(bound);
+        }
+        if let Some(bound) = ge {
+            field = field.ge(bound);
+        }
+        if let Some(bound) = lt {
+            field = field.lt(bound);
+        }
+        if let Some(bound) = le {
+            field = field.le(bound);
+        }
+        let schema = field.constraints().apply(T::schema());
+        if schema_problem(&schema).is_some() {
+            return Ok(());
+        }
+        let published = schema.to_value();
+        for key in ["minimum", "exclusiveMinimum", "maximum", "exclusiveMaximum"] {
+            if let Some(bound) = published.get(key) {
+                let held = bound.as_number().is_some_and(T::holds);
+                prop_assert!(held, "{} is not a value of the type in {}", key, published);
+            }
+        }
+        let mut errors = Vec::new();
+        let raw = [RawParam::Text(text.into())];
+        let accepted = T::read(
+            field,
+            ParameterLocation::Query,
+            raw.into_iter(),
+            &mut errors,
+        )
+        .is_some();
+        prop_assert_eq!(accepted, errors.is_empty());
+        if let Ok(value) = T::from_param(text) {
+            let instance = value.exact();
+            let conforming = conforms(
+                &published,
+                &serde_json::from_str::<Value>(&instance).unwrap_or(Value::Null),
+            ) && conforms_exactly(&published, &instance);
+            prop_assert_eq!(
+                accepted,
+                conforming,
+                "{} as {} in {}",
+                text,
+                instance,
+                published
+            );
+        } else {
+            prop_assert!(!accepted);
+        }
+        for error in &errors {
+            let Some(ctx) = error.ctx() else { continue };
+            for (name, keyword) in [
+                ("gt", "exclusiveMinimum"),
+                ("ge", "minimum"),
+                ("lt", "exclusiveMaximum"),
+                ("le", "maximum"),
+            ] {
+                if let (Some(Value::Number(reported)), Some(Value::Number(shown))) =
+                    (ctx.get(name), published.get(keyword))
+                {
+                    prop_assert!(
+                        compare_text(&json_text(reported), &json_text(shown)).is_eq(),
+                        "{} reported {} but published {} in {}",
+                        name,
+                        reported,
+                        shown,
+                        published
+                    );
+                    // The message writes a float as Rust does: the shortest
+                    // text that reads back as the same float.
+                    let message_bound = error.msg().rsplit(' ').next().unwrap_or_default();
+                    let same = if reported.is_f64() {
+                        message_bound.parse::<f64>().ok() == reported.as_f64()
+                    } else {
+                        compare_text(message_bound, &json_text(reported)).is_eq()
+                    };
+                    prop_assert!(same, "message {} but ctx {}", error.msg(), reported);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The numeric keywords of `schema` against the exact decimal text of
+    /// a value: JSON cannot carry every decimal exactly through `Value`.
+    fn conforms_exactly(schema: &Value, value: &str) -> bool {
+        let holds = |key: &str, holds: fn(Ordering) -> bool| match schema.get(key) {
+            Some(Value::Number(bound)) => holds(compare_text(value, &json_text(bound))),
+            _ => true,
+        };
+        holds("minimum", Ordering::is_ge)
+            && holds("exclusiveMinimum", Ordering::is_gt)
+            && holds("maximum", Ordering::is_le)
+            && holds("exclusiveMaximum", Ordering::is_lt)
+    }
+
     proptest! {
         /// Lean: `violations_sound`.
         #[test]
@@ -1614,7 +2349,8 @@ mod tests {
         fn check_iff_conforms(c in constraints(any_bound()), sample in sample()) {
             let schema = c.apply(base_schema(&sample)).to_value();
             let instance = sample.measure().to_input();
-            let accepted = c.violations(sample.measure()).next().is_none();
+            let measure = sample.measure();
+            let accepted = c.for_measure(measure).violations(measure).next().is_none();
             prop_assert_eq!(accepted, conforms(&schema, &instance), "schema {}", schema);
         }
 
@@ -1637,7 +2373,9 @@ mod tests {
             }
             let each = c.keywords().all(|keyword| {
                 let mut alone = Map::new();
-                alone.insert(keyword.name().to_owned(), keyword.to_json());
+                if let Some(value) = keyword.to_json() {
+                    alone.insert(keyword.name().to_owned(), value);
+                }
                 conforms(&Value::Object(alone), &instance)
             });
             prop_assert_eq!(conforms(&merged, &instance), conforms(&base, &instance) && each);
@@ -1692,6 +2430,43 @@ mod tests {
             let accepted = u8::read(field, ParameterLocation::Query, raw.into_iter(), &mut errors).is_some();
             prop_assert_eq!(accepted, errors.is_empty());
             prop_assert_eq!(accepted, conforms(&published, &json!(value)), "schema {}", published);
+        }
+
+        /// Lean: `meet_accepts`: the constraints of two layers met into
+        /// one set accept exactly what both layers accept.
+        #[test]
+        fn meet_accepts(
+            c in constraints(any_bound()),
+            d in constraints(any_bound()),
+            sample in sample(),
+        ) {
+            let m = sample.measure();
+            let both = c.violations(m).next().is_none() && d.violations(m).next().is_none();
+            prop_assert_eq!(c.meet(&d).violations(m).next().is_none(), both);
+        }
+
+        /// C5 on `i64` parameters, exactly, over the whole range.
+        #[test]
+        fn published_iff_accepts_i64(bounds in pool_bounds(), text in pool_text()) {
+            published_iff_accepts_exactly::<i64>(&bounds, &text)?;
+        }
+
+        /// C5 on `u64` parameters, exactly, over the whole range.
+        #[test]
+        fn published_iff_accepts_u64(bounds in pool_bounds(), text in pool_text()) {
+            published_iff_accepts_exactly::<u64>(&bounds, &text)?;
+        }
+
+        /// C5 on `f32` parameters, exactly, with bounds `f32` cannot hold.
+        #[test]
+        fn published_iff_accepts_f32(bounds in pool_bounds(), text in pool_text()) {
+            published_iff_accepts_exactly::<f32>(&bounds, &text)?;
+        }
+
+        /// C5 on `f64` parameters, exactly, with integer bounds beyond 2^53.
+        #[test]
+        fn published_iff_accepts_f64(bounds in pool_bounds(), text in pool_text()) {
+            published_iff_accepts_exactly::<f64>(&bounds, &text)?;
         }
 
         /// Lean: `satisfiable_iff`: the check made when the app is built

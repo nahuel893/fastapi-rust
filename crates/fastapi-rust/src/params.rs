@@ -50,7 +50,7 @@ use std::fmt::Write as _;
 
 use serde_json::Value;
 
-use crate::constraints::{Bound, Constrainable, Constraints, Measure};
+use crate::constraints::{At, Bound, Constrainable, Constraints, Measure};
 use crate::operation::{Operation, OperationError, Parameter, ParameterLocation};
 use crate::param::FromParam;
 use crate::path::not_unicode;
@@ -933,7 +933,13 @@ fn missing(loc: Loc) -> ErrorDetail {
 }
 
 /// Converts one raw value into the parameter's value with `wrap`, and
-/// checks it against `rules`, or pushes its errors, located at `loc()`.
+/// checks it against the constraints of its type (its
+/// [`validate`](crate::Schema::validate)) and then against `rules`, or
+/// pushes its errors, located at `loc()` with the text as `input`.
+///
+/// When the type refuses the text as out of its range, the constraints of
+/// `rules` on that side replace the type's bound in the schema, so they
+/// are the ones reported: see [`Constraints::check_out_of_range`].
 fn parse<T: FromParam, V>(
     raw: RawParam<'_>,
     loc: impl Fn() -> Loc,
@@ -944,14 +950,30 @@ fn parse<T: FromParam, V>(
     match raw {
         RawParam::Text(text) => match T::from_param(&text) {
             Ok(value) => {
-                let value = wrap(value);
-                match rules {
-                    Some(rules) if !rules.check(&value, &text, &loc, errors) => None,
-                    _ => Some(value),
+                let mut found = Vec::new();
+                value.validate(At::root(), &mut found);
+                let valid = found.is_empty();
+                for mut detail in found {
+                    let mut at = loc();
+                    at.extend(detail.loc().segments().iter().cloned());
+                    detail.relocate(at, Value::from(text.as_ref()));
+                    errors.push(detail);
                 }
+                let value = wrap(value);
+                let checked = rules.is_none_or(|rules| rules.check(&value, &text, &loc, errors));
+                (valid && checked).then_some(value)
             }
             Err(error) => {
-                errors.push(ErrorDetail::from_param(loc(), &text, &error));
+                let mut found = Vec::new();
+                let replaced = rules.is_some_and(|rules| {
+                    rules
+                        .constraints
+                        .check_out_of_range(&error, &text, &loc, &mut found)
+                });
+                if !replaced {
+                    errors.push(ErrorDetail::from_param(loc(), &text, &error));
+                }
+                errors.append(&mut found);
                 None
             }
         },
