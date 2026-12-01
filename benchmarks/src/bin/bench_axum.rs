@@ -47,6 +47,26 @@ async fn query_params(
     Ok(Json(json!({"q": q, "skip": skip, "limit": limit})))
 }
 
+/// Scenario `validation`. The query is read as a map and each constraint
+/// checked by hand: `q` required, 1 to 50 characters; `limit` unsigned, 1 to
+/// 100, default 10.
+async fn validation(
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, StatusCode> {
+    let q = query.get("q").ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+    if !(1..=50).contains(&q.chars().count()) {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let limit = query.get("limit").map_or(Ok(10), |text| {
+        text.parse::<u32>()
+            .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)
+    })?;
+    if !(1..=100).contains(&limit) {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    Ok(Json(json!({"q": q, "limit": limit})))
+}
+
 /// The body of scenario `json-body`.
 #[derive(Serialize, Deserialize)]
 struct Item {
@@ -151,7 +171,8 @@ async fn serve(addr: SocketAddr) -> std::io::Result<()> {
         .route("/search", get(query_params))
         .route("/items", post(json_body))
         .route("/users/{user_id}", get(response_model))
-        .route("/me", get(headers_cookies));
+        .route("/me", get(headers_cookies))
+        .route("/catalog", get(validation));
     let listener = TcpListener::bind(addr).await?;
     axum::serve(listener, router).await
 }

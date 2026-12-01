@@ -51,6 +51,32 @@ async fn query_params(Query(search): Query<Search>) -> Json<Value> {
     Json(json!({"q": search.q, "skip": search.skip, "limit": search.limit}))
 }
 
+/// The parameters of scenario `validation`.
+struct Catalog {
+    q: String,
+    limit: u32,
+}
+
+impl Params for Catalog {
+    type Values = (String, u32);
+
+    fn fields() -> <Self::Values as ParamValues>::Fields {
+        (
+            Field::new("q").min_length(1).max_length(50),
+            Field::new("limit").default(10).ge(1).le(100),
+        )
+    }
+
+    fn from_values((q, limit): Self::Values) -> Self {
+        Self { q, limit }
+    }
+}
+
+/// Scenario `validation`.
+async fn validation(Query(catalog): Query<Catalog>) -> Json<Value> {
+    Json(json!({"q": catalog.q, "limit": catalog.limit}))
+}
+
 /// The body of scenario `json-body`.
 #[derive(Serialize, Deserialize)]
 struct Item {
@@ -211,7 +237,8 @@ fn main() -> ExitCode {
         .get("/search", query_params)
         .post("/items", json_body)
         .get("/users/{user_id}", response_model)
-        .get("/me", headers_cookies);
+        .get("/me", headers_cookies)
+        .get("/catalog", validation);
     let addr = SocketAddr::from(([127, 0, 0, 1], config.port));
     match run_on_runtime(config.threads, app.serve(addr)) {
         Ok(Ok(())) => ExitCode::SUCCESS,

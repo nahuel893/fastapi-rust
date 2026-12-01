@@ -8,7 +8,7 @@ like the Rust handlers, instead of in a thread pool.
 
 from typing import Annotated
 
-from fastapi import Cookie, FastAPI, Header
+from fastapi import Cookie, FastAPI, Header, Query
 from pydantic import BaseModel
 
 app = FastAPI()
@@ -76,3 +76,12 @@ async def headers_cookies(
 ):
     """Scenario ``headers-cookies``."""
     return {"token": x_token, "session": session, "theme": theme}
+
+
+@app.get("/catalog")
+async def validation(
+    q: Annotated[str, Query(min_length=1, max_length=50)],
+    limit: Annotated[int, Query(ge=1, le=100)] = 10,
+):
+    """Scenario ``validation``."""
+    return {"q": q, "limit": limit}

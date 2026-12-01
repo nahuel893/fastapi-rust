@@ -139,6 +139,7 @@ class ScenarioListTests(unittest.TestCase):
         self.assertEqual(paths["json-body"], ("POST", "/items"))
         self.assertEqual(paths["response-model"], ("GET", "/users/7"))
         self.assertEqual(paths["headers-cookies"], ("GET", "/me"))
+        self.assertEqual(paths["validation"], ("GET", "/catalog?q=rust&limit=25"))
 
     def test_headers_cookies_sends_a_header_and_two_cookies(self) -> None:
         scenario = next(s for s in run.SCENARIOS if s.name == "headers-cookies")

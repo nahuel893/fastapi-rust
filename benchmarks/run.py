@@ -176,6 +176,18 @@ SCENARIOS = [
             "`Header()` and `Cookie()` parameters in FastAPI)."
         ),
     ),
+    Scenario(
+        name="validation",
+        method="GET",
+        path="/catalog?q=rust&limit=25",
+        description=(
+            "`GET /catalog?q=rust&limit=25` returning `{\"q\":\"rust\",\"limit\":25}`: "
+            "two constrained query parameters, `q` required with 1 to 50 characters, "
+            "`limit` from 1 to 100 with default 10 (`Field` constraints in fastapi-rust, "
+            "the same checks written by hand in `axum`, "
+            "`Query(min_length=1, max_length=50)` and `Query(ge=1, le=100)` in FastAPI)."
+        ),
+    ),
 ]
 
 
