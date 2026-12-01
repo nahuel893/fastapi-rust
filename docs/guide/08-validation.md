@@ -362,9 +362,11 @@ check.
   stack. Only when an error is found does anything allocate: the error
   itself, and the second parse of the body to report each `input` as sent.
 
-The benchmark scenarios of `docs/benchmarks.md` declare no constraints, so
-they measure the unconstrained path; no new scenario was added for this
-step.
+The `validation` scenario of `docs/benchmarks.md` measures the constrained
+path: two query parameters, one with length bounds and one with numeric
+bounds, against the same checks written by hand in `axum` and against
+FastAPI. The other scenarios declare no constraints and measure the
+unconstrained path.
 
 ## The proofs (critical algorithms C4, C5 and C6)
 
