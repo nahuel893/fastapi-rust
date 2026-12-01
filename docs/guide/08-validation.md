@@ -137,6 +137,25 @@ The builders exist only for types a constraint can read: integers, floats,
 `String` and `Option` of those (the trait `Constrainable`). `Vec` parameters
 cannot take constraints: `Field::<Vec<u8>>::new("n").ge(1)` does not compile.
 
+A parameter type can also carry constraints of its own: a newtype whose
+`schema()` passes through `Constraints::apply` and whose `validate` checks
+the same `Constraints`. A parameter of that type is checked against both:
+first its type's `validate`, then its `Field`'s constraints. The schema
+publishes both layers merged into one set, and that merged set is what is
+judged when the app is built: a `Tiny` (at most 10) under `Field::new("n").ge(20)`
+is refused (`Unsatisfiable: ge(20), le(10)`). The rule a type must follow
+is that a type whose `schema()` carries constraints enforces them in its
+`validate`; the crate then enforces them wherever it publishes them, in
+`Query`, `Header`, `Cookie`, `Path` and `Json`.
+
+A value outside the range of its type (`300` for a `u8`) is refused by the
+type before any constraint is read. When a `le` or `ge` constraint replaced
+the type's bound in the schema, the error names that constraint instead of
+the type's bound, so it matches what the schema publishes: `u8` with
+`ge(1).le(10)` and `300` answers `le 10`, and with `-1` answers `ge 1`.
+With only `lt(5)` the schema still publishes the type's `maximum: 255`, so
+`300` answers both `le 255` and `lt 5`.
+
 ### JSON bodies
 
 A body type says how to check itself with a new method of `Schema`,
@@ -181,17 +200,48 @@ request above gets FastAPI's body, byte for byte: five errors, from
 `["body","items",2,"name"]` to `["body","code"]`, each with the value as
 sent as `input`.
 
-A type that does not write `validate` behaves as before step 8: every type
-that worked with `Json<T>` still works, with the same answers.
+A type that does not write `validate` gives the same answers as before
+step 8. Inside `FastApi` every body type already implemented `Schema`, so
+every handler that compiled still compiles. Outside it, the bound changed:
+`fastapi_rust::Json<T>` as a plain `axum` extractor now needs `T: Schema`
+(see "Known changes"); `axum::Json` remains for a type without a schema.
 `Json::from_bytes`, which does not know about `validate`, is unchanged;
 `Json::from_body` is `from_bytes` followed by `validate`, and is what the
 extractor calls.
 
+`#[derive(Schema)]` (step 7) generates `validate` too: it calls `validate`
+on every field it publishes, at the field's JSON name after the `rename`
+and `rename_all` rules, so the constraints of the fields' types (a
+constrained newtype, the items of a `Vec`, the value of an `Option` or a
+`Box`) are checked. Skipped fields are not read from the request, so they
+are not checked. The derive does not read constraint attributes yet
+(`#[schema(gt = 0)]`): a constraint on a field of a derived struct needs a
+type that carries it, or a hand-written impl.
+
 When the checks fail, the body is parsed a second time into a
-`serde_json::Value` to take each `input` as it was sent, and each location is
-cut to its longest prefix that exists in the body (`Loc::real_prefix`), so a
-`validate` that names a wrong key still produces a location that points at
-a real value (C6).
+`serde_json::Value` to take each `input` as it was sent, and each error is
+located in it (`Loc::locate`, C6):
+
+- a location the body has is kept, with the value there as `input`;
+- a field the body does not have under that name, inside an object the body
+  has, keeps its location, with that object as `input`, as Pydantic reports
+  a field it did not find. That is a `#[serde(default)]` field left out
+  (`{}` for a struct of two such strings reports `["body","first"]` and
+  `["body","second"]`, each with `{}`), or a field sent under a serde
+  alias (`{"old_name": "x"}` reports `["body","name"]`);
+- any other location is cut to its longest prefix that exists in the body
+  (`Loc::real_prefix`), so a `validate` that names a wrong key still points
+  at a real value.
+
+Details that are identical once located are reported once: serde also reads
+a struct from an array of its fields, and `["", ""]` for that struct gives
+one error at `["body"]`, not two.
+
+The second parse can fail where the first did not: `serde_json` reads a
+number beyond `f64` (`1e500`) into a field `T` ignores, but cannot hold it
+in a `Value`. Then, and only when validation found errors, the answer is the
+`json_invalid` error of that second read, as for a body that is not JSON. A
+body that passes validation is never parsed twice, so it is accepted.
 
 ## One source of truth
 
@@ -218,6 +268,40 @@ When the type's schema already has the keyword (the `minimum: 0` and
 `maximum: 255` of a `u8`), the tighter bound is published, once. For an
 `Option<T>` the keywords go on `T`'s side of the `anyOf`, as in FastAPI.
 
+### A bound is a value of the field's type
+
+A bound is converted once to the type of the value it constrains, and that
+converted value is the only one used afterwards: it is published, checked,
+reported in the error's `msg` and `ctx`, and judged when the app is built.
+
+- On an `f32` field, a bound is the nearest `f32`: `gt(0.1)` is
+  `gt(0.10000000149011612)`, published as `"exclusiveMinimum":
+  0.10000000149011612`, and `?x=0.1` answers `Input should be greater than
+  0.10000000149011612`. An integer `f32` cannot hold is rounded the same
+  way: `gt(16_777_217)` is `gt(16777216.0)`.
+- On an `f64` field, an integer `f64` cannot hold is the float it rounds
+  to: `ge(2^53 + 1)` is `ge(9007199254740992.0)`. An integer the type holds
+  exactly is published as written (`"minimum": 1`).
+- On an integer field, a whole float is that integer (`gt(1.0)` on a `u32`
+  is `gt(1)`), as Pydantic coerces it; a fractional one (`gt(0.5)`) is
+  refused when the app is built (`NotInteger`).
+- A float bound that becomes infinite in the field's type (`lt(1e39)` on an
+  `f32`) is refused, as NaN and infinite bounds are (`NotFinite`).
+
+The check made when the app is built works on these values: `ge(0.1).le(0.1)`
+on an `f32` is one value and builds, a default of `0.1_f32` meets `le(0.1)`,
+and two adjacent floats with exclusive bounds (`gt(1.0).lt(1.0000001)` on
+an `f32`) leave no value and are refused.
+
+What C5 claims is about the parsed value: a value of the field's type is
+accepted exactly when it conforms to the published schema. The decimal text
+of a request is rounded to the type before that (`1e-324` is `0` for an
+`f64`, `16777217` is `16777216` for an `f32`), and that rounding is outside
+the claim: a text between a bound and the next value of the type is judged
+as the value it rounds to, while a JSON Schema validator judges the decimal
+as written. A schema with a bound JSON cannot write is never served: such a
+bound is refused when the app is built, and `apply` leaves it out.
+
 ## Decisions
 
 | Case | Behavior | Why |
@@ -230,7 +314,11 @@ When the type's schema already has the keyword (the `minimum: 0` and
 | A bound outside the type (`u8` with `ge(300)`) | refused at build (`Unsatisfiable`) | no `u8` meets it |
 | `gt(5).lt(3)`, `gt(1).lt(2)` on an integer, `min_length(5).max_length(3)` | refused at build (`Unsatisfiable`) | Pydantic accepts them and refuses every value; an endpoint nobody can call is a mistake |
 | A NaN or infinite bound | refused at build (`NotFinite`) | it has no JSON form, and a NaN bound refuses every value |
-| A fractional bound on an integer (`gt(0.5)` on `u32`) | refused at build (`NotInteger`) | Pydantic refuses to build it too |
+| A fractional bound on an integer (`gt(0.5)` on `u32`) | refused at build (`NotInteger`) | Pydantic refuses to build it too ("must be coercible to an integer") |
+| A whole float bound on an integer (`gt(1.0)` on `u32`) | taken as the integer (`exclusiveMinimum: 1`) | Pydantic coerces it the same way |
+| A bound on a float field | converted to that float type, then used everywhere | see "A bound is a value of the field's type" |
+| A `ge` or `le` that replaced the type's bound, and a value outside the type | the error names the constraint (`u8`, `ge(1).le(10)`, `300`: `le 10`) | the error matches the published schema |
+| Constraint layers (a constrained type under a constrained `Field`, or two `apply` calls) | judged and published as one set, each layer checked | a value must meet both, so no value may be promised that one layer refuses |
 | A length on a number, a bound on a string | refused at build (`NotApplicable`) | Pydantic fails at request time; a schema with such a keyword would mean nothing |
 | A NaN value | violates every numeric bound | NaN compares false with everything. It cannot arrive from a request (a parameter refuses `nan`, JSON has no NaN); only a direct call to `Constraints::check` can pass one |
 | An integer bound on a float value | `ctx` has the bound as a float (`{"gt":5.0}`), `msg` without fraction | Pydantic's output |
@@ -238,7 +326,7 @@ When the type's schema already has the keyword (the `minimum: 0` and
 | Order within one value | `le`, `lt`, `ge`, `gt`, `min_length`, `max_length` | Pydantic's order |
 | Two violated constraints of one value | both reported | C4 asks for every violated constraint; Pydantic stops at the first |
 | Order across values | parameters in declaration order; in a body, depth first in field order, list items by index | Pydantic's order; arguments are joined as in step 14 |
-| `Path<T>` | no constraints | see the known differences |
+| `Path<T>` | the constraints of `T`'s schema are checked and published; no `Field` | see the known differences |
 
 Errors found when the app is built are reported like every other
 registration error, never as a panic:
@@ -249,16 +337,21 @@ the handler declares a request body with invalid constraints: `min_length` does 
 the schema `Impossible` has invalid constraints: no value of its type satisfies gt(5), lt(3)
 ```
 
-They are `OperationError::InvalidConstraint` (a parameter),
-`OperationError::InvalidBodyConstraint` (an inline body schema) and
+They are `OperationError::InvalidConstraint` (a parameter, path parameters
+included), `OperationError::InvalidBodyConstraint` (an inline body schema),
+`OperationError::InvalidResponseConstraint` (an inline response schema) and
 `SchemaError::InvalidConstraint` (a named schema), each carrying a
-`ConstraintError`.
+`ConstraintError`. Every schema an operation publishes goes through this
+check.
 
 ## The cost
 
 - **A field without constraints:** its `Field` holds `None` where the rules
-  would be, and reading it costs one branch on that `None`. No allocation,
-  no dynamic dispatch. A body type without `validate` calls the default,
+  would be, and reading it costs one branch on that `None`, plus the call
+  to its type's `validate`, empty for the built-in types. No allocation, no
+  dynamic dispatch. A `Bound` takes 16 bytes, so a `Field<u32>` is 136
+  bytes (a test pins it); `P::fields()` builds one per parameter on each
+  request. A body type without `validate` calls the default,
   an empty function the compiler can inline; a `Vec` of such items loops
   over empty calls. Nothing is allocated.
 - **A field with constraints:** one call through a function pointer (not a
@@ -295,33 +388,70 @@ from the code.
 | `validate_eq_leaves` | (C4) a body's report is every violation of every constrained value, in walk order, and nothing else |
 | `validate_nodup` | (C4) no error of a body is reported twice |
 | `leaves_resolve` | (C6) every constrained value is found in the JSON at the location its errors carry |
-| `realPrefix_resolves`, `realPrefix_of_resolves` (in `ErrorLoc.lean`) | (C6) the location `Json::from_body` reports always resolves to the reported `input`, and a location that resolves is kept whole |
+| `meet_accepts` | (C5) two constraint layers met into one set accept exactly what both accept |
+| `realPrefix_resolves`, `realPrefix_of_resolves`, `realPrefix_stuck` (in `ErrorLoc.lean`) | the longest real prefix resolves to the value it returns, is the whole location when that resolves, and stops where the next step is missing |
+| `locate_of_resolves`, `locate_spec` (in `ErrorLoc.lean`) | (C6) the location `Json::from_body` reports either resolves to the reported `input`, or is a key missing from the object that is the `input`; a location that resolves is kept whole |
+| `fromBody_nodup`, `fromBody_complete`, `fromBody_sound` | (C4, C6) once located, every error `validate` found is reported, once, and nothing else |
+| `fromBody_validate` | (C6) for a body that matches its type, locating changes nothing |
+| `locate_input` | the `input` is decided by the location, so reporting identical details once is reporting each location and constraint once |
 
-Each has a property test of the same name (`real_prefix_resolves` and
-`real_prefix_of_resolves` for the last two), run against the real functions:
-in `crates/fastapi-rust/src/constraints.rs` for the flat theorems,
-`crates/fastapi-rust/src/validation.rs` for `real_prefix`, and
-`crates/fastapi-rust/tests/constraints.rs` for the body, through
-`Json::from_body` on generated orders.
+Each has a property test of the same name in snake case (`locate_input`
+excepted: Rust compares whole details, which it justifies), run against the
+real functions: in `crates/fastapi-rust/src/constraints.rs` for the flat
+theorems, `crates/fastapi-rust/src/validation.rs` for `real_prefix` and
+`locate`, and `crates/fastapi-rust/tests/constraints.rs` for the body:
+`leaves_resolve` on the raw output of `Order::validate`, the others through
+`Json::from_body` on generated orders and, for `from_body_nodup`,
+`from_body_complete` and `from_body_sound`, on bodies with fields left out,
+aliases and arrays.
+
+C5 is stated for the parsed value (see above). Beyond the model, it is
+tested on real parameters of `i64`, `u64`, `f32` and `f64`
+(`published_iff_accepts_i64` and its siblings), with bounds and texts around
+2^24, 2^53 and the ends of 64-bit integers, against an oracle that compares
+exact decimal expansions: the parsed value is accepted exactly when it
+conforms to the published schema, every published bound is a value of the
+type, and every bound an error reports is the published one. Reverting the
+conversion of bounds makes these tests fail.
 
 What the proofs do not cover:
 
 - **Floats.** The model's numbers are integers: Lean 4 without Mathlib has
-  no real numbers. Float bounds and values, the exact comparison of
-  integers with floats, and NaN are covered by property and unit tests.
-  The emptiness check for floats compares the bounds as an interval and
-  does not notice two adjacent floats with no float between them
-  (`gt(1.0).lt(1.0000000000000002)` is accepted and refuses every value).
+  no real numbers. The conversion of bounds to the field's type, float
+  bounds and values, the exact comparison of integers with floats, the
+  emptiness check on adjacent floats and NaN are covered by property and
+  unit tests.
+- **The rounding of request text** to the field's type, which C5 leaves
+  out (see above).
 - **Code points.** A text is its length in the model; that Rust counts code
   points is tested.
 - **The JSON form of the errors** (`msg`, `ctx`, `input`), which is compared
   with FastAPI's output in the integration tests.
 
+## Known changes
+
+Changes code written against step 7 may notice:
+
+- **`Json<T>` as an extractor needs `T: Schema`.** `impl FromRequest for
+  fastapi_rust::Json<T>` now has the bound `T: DeserializeOwned + Schema`,
+  since `Schema` is where `validate` comes from. Inside `FastApi` nothing
+  changes: a handler argument already had to implement `Schema` to be
+  documented. Outside it, using `fastapi_rust::Json<T>` as a plain `axum`
+  extractor for a type without a schema no longer compiles; `axum::Json`
+  is the extractor for that.
+- **`Schema` has a new provided method, `validate`.** It does nothing by
+  default, so existing impls compile unchanged. A type that writes it is
+  checked wherever it is read: `Json`, `Query`, `Header`, `Cookie` and
+  `Path`. `#[derive(Schema)]` writes it from the fields' types.
+
 ## Known differences from FastAPI
 
 | Case | FastAPI | fastapi-rust |
 |------|---------|---------|
-| Constraints on a path parameter (`Path(gt=0)`) | supported | not available: `Path<T>` reads positional values and has no `Field` to declare them on |
+| Constraints on a path parameter (`Path(gt=0)`) | supported | only through the type: `Path<T>` reads positional values and has no `Field`, but a `T` whose schema carries constraints is checked against them |
+| A bound on a float field that the type cannot hold (`gt=0.1` on a 32-bit float, an integer beyond 2^53 on a float) | Python floats are 64-bit; an integer bound is published as written | the bound is the nearest value of the field's type, published and reported as such |
+| A body with a number beyond `f64` (`1e500`) in an ignored field, and a constraint error | the constraint error | `json_invalid`, from reading the body to locate the error |
+| `fastapi_rust::Json<T>` as an `axum` extractor outside `FastApi` | n/a | needs `T: Schema` since this step (it needed only `DeserializeOwned` before); use `axum::Json` for a type without a schema |
 | Two violated constraints of one value (`le=10, lt=5`, value 20) | the first one, `less_than_equal` | both, `less_than_equal` then `less_than` |
 | A body with a type error and constraint errors | all reported | only the type error: serde stops at the first problem, and `validate` runs only on a value serde built |
 | A default that breaks the constraints | served | the route is refused at build |

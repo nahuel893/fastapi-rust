@@ -50,6 +50,12 @@ const UNSUPPORTED_MEDIA_TYPE: &str = "Expected request with `Content-Type: appli
 /// - documents the route's request body as `application/json`, required,
 ///   with the schema of `T`, and the `422` answer.
 ///
+/// As an argument, `T` must implement [`Schema`] even where `Json<T>` is
+/// used as a plain `axum` extractor outside [`FastApi`](crate::FastApi):
+/// that is where its constraints come from. Before step 8 only
+/// `DeserializeOwned` was needed there; for a type without a schema, use
+/// `axum::Json`, which this type answers like except for the errors above.
+///
 /// As a return value, `T` is serialized with `serde_json` and sent with
 /// `content-type: application/json`, exactly as `axum::Json` does.
 ///

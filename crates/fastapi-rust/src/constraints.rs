@@ -14,11 +14,15 @@
 //! Checking is critical algorithm C4 of the design (every violated
 //! constraint is reported, exactly once, and an accepted value satisfies
 //! them all) and the agreement of the check with the published keywords is
-//! C5. Their Lean model is `proofs/FastapiRustProofs/Constraints.lean`:
-//! [`Constraints::violations`] follows `violations` there,
-//! [`Constraints::keywords`] follows `keywords`, `publish` follows `merge`,
-//! and the check made when the app is built ([`Constraints::problem`])
-//! follows `satisfiable`.
+//! C5: a value of the field's type, as parsed, is accepted exactly when it
+//! conforms to the published schema. Every bound is first converted to the
+//! field's type (see [`Bound`]); the rounding of a request's decimal text to
+//! that type happens before, and is outside the claim. Their Lean model is
+//! `proofs/FastapiRustProofs/Constraints.lean`: `Constraints::violations`
+//! follows `violations` there, `Constraints::keywords` follows `keywords`,
+//! `publish` follows `merge`, `Constraints::meet` follows `meet`, and the
+//! check made when the app is built (`schema_problem`) follows
+//! `satisfiable`.
 //!
 //! # Examples
 //!
@@ -571,9 +575,12 @@ impl Kind {
 /// it, so the documentation and the behavior cannot disagree (critical
 /// algorithm C5). Setting the same constraint twice keeps the last bound.
 ///
-/// - Numeric constraints apply to integers and floats. An integer value
-///   takes only integer bounds, as in Pydantic. A float bound must be
-///   finite.
+/// - Numeric constraints apply to integers and floats. Each bound is used
+///   as a value of the field's type (see [`Bound`]): on an `f32`, `gt(0.1)`
+///   is `gt(0.10000000149011612)` everywhere, in the schema, the check and
+///   the error. An integer value takes integer bounds, and whole float
+///   bounds as those integers, as in Pydantic. A float bound must be
+///   finite in the field's type.
 /// - Length constraints apply to text, counted in Unicode code points as
 ///   JSON Schema and Python count them, not in bytes.
 ///
@@ -761,7 +768,15 @@ impl Constraints {
     /// `schema` is returned as it is. Rendered, each constraint becomes its
     /// JSON Schema keyword next to the type's own; where the type already
     /// has the keyword (the `minimum` and `maximum` of an integer type), the
-    /// tighter bound is published, since a value must meet both.
+    /// tighter bound is published, since a value must meet both. Each bound
+    /// is published as a value of the type of `schema` (see [`Bound`]).
+    ///
+    /// Applied over a schema that already has constraints (a type whose
+    /// own `schema()` is constrained), the layers are met into one set: the
+    /// app refuses them when no value meets them together. A type whose
+    /// schema carries constraints must check them in its
+    /// [`validate`](crate::Schema::validate); the crate checks a value
+    /// against its type's `validate` wherever it reads one.
     ///
     /// # Examples
     ///
@@ -796,7 +811,8 @@ impl Constraints {
     /// Checks `value`, located at `at`, and pushes one error per violated
     /// constraint to `errors`, in the order `le`, `lt`, `ge`, `gt`,
     /// `min_length`, `max_length`. Nothing is pushed, and nothing is
-    /// allocated, when every constraint holds.
+    /// allocated, when every constraint holds. Bounds are compared, and
+    /// reported, as values of `value`'s type (see [`Bound`]).
     ///
     /// The `input` of an error is `value` as JSON; [`Json`](crate::Json)
     /// replaces it with the value exactly as the request sent it.
