@@ -1804,6 +1804,25 @@ mod review {
         );
     }
 
+    #[tokio::test]
+    async fn a_path_parameter_is_checked_against_the_constraints_of_its_type() {
+        let app = || FastApi::new().get("/items/{id}", |Path(_): Path<Tiny>| async { "ok" });
+
+        assert!(
+            parameters(app(), "/items/{id}")
+                .await
+                .contains(r#""maximum":10"#)
+        );
+        assert_eq!(
+            get(app(), "/items/11", &[]).await.1,
+            r#"{"detail":[{"type":"less_than_equal","loc":["path","id"],"msg":"Input should be less than or equal to 10","input":"11","ctx":{"le":10}}]}"#
+        );
+        assert_eq!(
+            get(app(), "/items/7", &[]).await,
+            (StatusCode::OK, "ok".to_owned())
+        );
+    }
+
     #[test]
     fn layers_no_value_satisfies_together_are_refused_when_the_app_is_built() {
         assert_eq!(

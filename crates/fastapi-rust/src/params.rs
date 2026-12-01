@@ -950,15 +950,7 @@ fn parse<T: FromParam, V>(
     match raw {
         RawParam::Text(text) => match T::from_param(&text) {
             Ok(value) => {
-                let mut found = Vec::new();
-                value.validate(At::root(), &mut found);
-                let valid = found.is_empty();
-                for mut detail in found {
-                    let mut at = loc();
-                    at.extend(detail.loc().segments().iter().cloned());
-                    detail.relocate(at, Value::from(text.as_ref()));
-                    errors.push(detail);
-                }
+                let valid = validate_param(&value, &text, &loc, errors);
                 let value = wrap(value);
                 let checked = rules.is_none_or(|rules| rules.check(&value, &text, &loc, errors));
                 (valid && checked).then_some(value)
@@ -982,6 +974,29 @@ fn parse<T: FromParam, V>(
             None
         }
     }
+}
+
+/// Checks a parameter's value, read from `text`, against the constraints
+/// of its type (its [`validate`](crate::Schema::validate)), pushing each
+/// error at `loc()` (and below, if the type reports deeper) with the text
+/// as `input`. True when nothing was pushed. Shared with `Path`, whose
+/// schema publishes the same constraints.
+pub(crate) fn validate_param<T: Schema>(
+    value: &T,
+    text: &str,
+    loc: &impl Fn() -> Loc,
+    errors: &mut Vec<ErrorDetail>,
+) -> bool {
+    let mut found = Vec::new();
+    value.validate(At::root(), &mut found);
+    let valid = found.is_empty();
+    for mut detail in found {
+        let mut at = loc();
+        at.extend(detail.loc().segments().iter().cloned());
+        detail.relocate(at, Value::from(text));
+        errors.push(detail);
+    }
+    valid
 }
 
 // One value; the last one wins when the request sends several, as in

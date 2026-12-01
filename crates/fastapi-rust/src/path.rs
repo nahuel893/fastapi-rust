@@ -228,9 +228,11 @@ fn path_loc(name: &str) -> Loc {
     Loc::new().key("path").key(name)
 }
 
-/// Reads the next pair as a `T`, counting it in `found`. A pair that does
-/// not convert adds its error to `errors` and gives `None`, so the next
-/// positions are still read and every bad parameter is reported.
+/// Reads the next pair as a `T`, counting it in `found`, and checks it
+/// against the constraints of `T`'s schema (its `validate`). A pair that
+/// does not convert or breaks them adds its errors to `errors` and gives
+/// `None`, so the next positions are still read and every bad parameter is
+/// reported.
 fn next_param<'a, T: FromParam, V: Into<PathSegment<'a>>>(
     params: &mut impl Iterator<Item = (&'a str, V)>,
     found: &mut usize,
@@ -240,7 +242,8 @@ fn next_param<'a, T: FromParam, V: Into<PathSegment<'a>>>(
     *found += 1;
     match value.into() {
         PathSegment::Text(text) => match T::from_param(text) {
-            Ok(value) => Some(value),
+            Ok(value) => crate::params::validate_param(&value, text, &|| path_loc(name), errors)
+                .then_some(value),
             Err(error) => {
                 errors.push(ErrorDetail::from_param(path_loc(name), text, &error));
                 None
