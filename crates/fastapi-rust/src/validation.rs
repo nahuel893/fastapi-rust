@@ -146,6 +146,30 @@ impl Loc {
         (self.segments[..length].iter().cloned().collect(), current)
     }
 
+    /// Where an error about the value at this location is reported inside
+    /// `value`, and the input reported with it. Lean: `locate`.
+    ///
+    /// - When the location resolves, the location itself and the value
+    ///   there.
+    /// - When only its last step does not, and that step is a key of an
+    ///   object (a field the body did not send under that name: a serde
+    ///   default, or an alias), the location itself, with that object as
+    ///   input, as Pydantic reports a field it did not find.
+    /// - Otherwise its longest prefix that resolves, and the value there.
+    pub(crate) fn locate<'v>(&self, value: &'v Value) -> (Loc, &'v Value) {
+        let (prefix, found) = self.real_prefix(value);
+        let parent_of_last = prefix.segments.len() + 1 == self.segments.len();
+        let missing_key = matches!(
+            (self.segments.last(), found),
+            (Some(LocSegment::Key(_)), Value::Object(_))
+        );
+        if parent_of_last && missing_key {
+            (self.clone(), found)
+        } else {
+            (prefix, found)
+        }
+    }
+
     /// Follows the location inside `value` and returns what it points at, or
     /// `None` when a step does not exist: a missing key or index, a key
     /// applied to something that is not an object, or an index applied to
@@ -680,6 +704,45 @@ mod tests {
             if let Some(found) = loc.resolve(&v) {
                 prop_assert_eq!(loc.real_prefix(&v), (loc.clone(), found));
             }
+        }
+
+        /// Lean: `realPrefix_stuck`: where the prefix stops, the next step
+        /// of the location does not exist.
+        #[test]
+        fn real_prefix_stuck(v in value(), loc in loc()) {
+            let (prefix, found) = loc.real_prefix(&v);
+            if let Some(next) = loc.segments().get(prefix.segments().len()) {
+                let step: Loc = std::iter::once(next.clone()).collect();
+                prop_assert_eq!(step.resolve(found), None);
+            }
+        }
+
+        /// Lean: `locate_of_resolves`: a location that resolves is kept
+        /// whole, with the value there.
+        #[test]
+        fn locate_of_resolves(v in value(), loc in loc()) {
+            if let Some(found) = loc.resolve(&v) {
+                prop_assert_eq!(loc.locate(&v), (loc.clone(), found));
+            }
+        }
+
+        /// Lean: `locate_spec`: the location reported is a prefix that
+        /// resolves to the input, or the location itself with only its
+        /// last step, a key, missing from the object that is the input.
+        #[test]
+        fn locate_spec(v in value(), loc in loc()) {
+            let (at, input) = loc.locate(&v);
+            let resolves = loc.segments().starts_with(at.segments()) && at.resolve(&v) == Some(input);
+            let missing = match loc.segments().split_last() {
+                Some((LocSegment::Key(key), parent)) => {
+                    let parent: Loc = parent.iter().cloned().collect();
+                    at == loc
+                        && parent.resolve(&v) == Some(input)
+                        && input.as_object().is_some_and(|object| !object.contains_key(key))
+                }
+                _ => false,
+            };
+            prop_assert!(resolves || missing, "{:?} gave {:?} {}", loc, at, input);
         }
     }
 }

@@ -155,11 +155,25 @@ impl<T: DeserializeOwned + Schema> Json<T> {
     ///
     /// Every violation is reported, in the order `validate` finds them,
     /// located under `["body"]`. On failure only, the body is parsed again
-    /// to report each offending value exactly as it was sent (`0`, not
-    /// `0.0`, for a float field sent as `0`). A location the body does not
-    /// have, which only a `validate` that names a wrong key can produce, is
-    /// cut to its longest prefix the body has, so that every location
-    /// points at a real value.
+    /// as a JSON value to report each offending value exactly as it was
+    /// sent (`0`, not `0.0`, for a float field sent as `0`):
+    ///
+    /// - a location the body has is kept, with the value there as `input`;
+    /// - a field the body does not have under that name, inside an object
+    ///   it has (a `#[serde(default)]` field left out, or one sent under an
+    ///   alias), keeps its location, with that object as `input`, as
+    ///   Pydantic reports it;
+    /// - any other location, which only a `validate` that names a wrong
+    ///   key can produce, is cut to its longest prefix the body has, so
+    ///   that every location points at a real value.
+    ///
+    /// Details that are identical once located are reported once.
+    ///
+    /// When validation finds errors and the body cannot be read as a JSON
+    /// value although `T` read it (a number beyond `f64` in a field `T`
+    /// ignores, such as `1e500`), the answer is the `json_invalid` error
+    /// of that second read, as for a body that is not JSON. A body that
+    /// passes validation is never read twice.
     ///
     /// # Errors
     ///
@@ -182,13 +196,17 @@ impl<T: DeserializeOwned + Schema> Json<T> {
         if errors.is_empty() {
             return Ok(Json(value));
         }
-        if let Ok(body) = serde_json::from_slice::<Value>(bytes) {
-            for detail in &mut errors {
-                locate(detail, &body);
+        let body = serde_json::from_slice::<Value>(bytes)
+            .map_err(|error| ValidationError::new(json_invalid(bytes, &error)))?;
+        let mut located: Vec<ErrorDetail> = Vec::with_capacity(errors.len());
+        for mut detail in errors {
+            locate(&mut detail, &body);
+            if !located.contains(&detail) {
+                located.push(detail);
             }
         }
-        // `errors` is not empty: the fallback is never taken.
-        Err(ValidationError::from_details(errors).unwrap_or_else(|| {
+        // `located` is not empty: the fallback is never taken.
+        Err(ValidationError::from_details(located).unwrap_or_else(|| {
             ValidationError::new(ErrorDetail::new(
                 "value_error",
                 Loc::new().key("body"),
@@ -200,13 +218,12 @@ impl<T: DeserializeOwned + Schema> Json<T> {
 }
 
 /// Points `detail`, located under `["body"]`, at the value `body` has
-/// there, as sent; a location `body` does not have is cut to its longest
-/// prefix that it has.
+/// there, as sent, by [`Loc::locate`].
 fn locate(detail: &mut ErrorDetail, body: &Value) {
     let inside: Loc = detail.loc().segments().iter().skip(1).cloned().collect();
-    let (prefix, input) = inside.real_prefix(body);
+    let (at, input) = inside.locate(body);
     let mut loc = Loc::new().key("body");
-    loc.extend(prefix.segments().iter().cloned());
+    loc.extend(at.segments().iter().cloned());
     detail.relocate(loc, input.clone());
 }
 
