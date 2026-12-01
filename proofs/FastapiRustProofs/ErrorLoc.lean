@@ -14,6 +14,7 @@ the error collection of `crates/fastapi-rust/src/path.rs`:
 | `PathParams::from_params` for tuples, which  | `collect`   |
 | reads every position and keeps the failures  |             |
 | `Loc::real_prefix`                           | `realPrefix` |
+| `Loc::locate`                                | `locate`    |
 
 JSON scalars (strings, numbers, booleans) are all `scalar`: resolution never
 looks inside one. An object is an association list; `serde_json::Map` never
@@ -28,13 +29,16 @@ duplicates (`DuplicateParamName`, proven in `PathTemplate.lean`).
 
 Theorems: `resolve_append`, `collect_sound`, `collect_complete`,
 `collect_loc_resolves`, `collect_path_loc_resolves`, and, from step 8,
-`realPrefix_resolves` and `realPrefix_of_resolves` (Rust: `Loc::real_prefix`).
+`realPrefix_resolves`, `realPrefix_of_resolves` and `realPrefix_stuck` (Rust:
+`Loc::real_prefix`), `locate_of_resolves` and `locate_spec` (Rust:
+`Loc::locate`, the location `Json::from_body` reports an error at).
 `resolve_append` has a property test of the same name in
 `crates/fastapi-rust/tests/validation.rs`; the four `collect_` theorems have
 property tests of the same names in `crates/fastapi-rust/tests/path.rs`, which
-go through HTTP, with segments that are and are not valid UTF-8; the two
-`realPrefix_` theorems have property tests `real_prefix_resolves` and
-`real_prefix_of_resolves` in `crates/fastapi-rust/src/validation.rs`.
+go through HTTP, with segments that are and are not valid UTF-8; the
+`realPrefix_` and `locate_` theorems have property tests `real_prefix_resolves`,
+`real_prefix_of_resolves`, `real_prefix_stuck`, `locate_of_resolves` and
+`locate_spec` in `crates/fastapi-rust/src/validation.rs`.
 -/
 
 namespace FastapiRustProofs.ErrorLoc
@@ -232,6 +236,65 @@ theorem realPrefix_of_resolves (v : Value) (l : Loc) (w : Value)
     | some u =>
       simp only [hs, Option.bind_some] at h
       simp only [realPrefix, hs, ih u h]
+
+/-- Where `realPrefix` stops, the next step of the location does not exist. -/
+theorem realPrefix_stuck (v : Value) (l : Loc) (s : Seg) (t : Loc)
+    (h : l = (realPrefix v l).1 ++ s :: t) : step (realPrefix v l).2 s = none := by
+  induction l generalizing v with
+  | nil => simp at h
+  | cons s0 rest ih =>
+    cases hs : step v s0 with
+    | none =>
+      simp only [realPrefix, hs, List.nil_append, List.cons.injEq] at h ⊢
+      rw [← h.1]
+      exact hs
+    | some w =>
+      simp only [realPrefix, hs, List.cons_append, List.cons.injEq, true_and] at h ⊢
+      exact ih w h
+
+/-- Rust: `Loc::locate`: where an error about the value at `l` is reported
+inside `v`, with its input. When only the last step of `l` is missing and it
+is a key of an object (a field sent under another name, or not sent), the
+location is kept, with that object as input, as Pydantic reports a field it
+did not find. Otherwise it is `realPrefix`. -/
+def locate (v : Value) (l : Loc) : Loc × Value :=
+  match (realPrefix v l).2, l.drop (realPrefix v l).1.length with
+  | .object fields, [.key _] => (l, .object fields)
+  | _, _ => realPrefix v l
+
+/-- A location that resolves is kept whole, with the value it reaches. -/
+theorem locate_of_resolves (v : Value) (l : Loc) (w : Value)
+    (h : resolve v l = some w) : locate v l = (l, w) := by
+  have hr := realPrefix_of_resolves v l w h
+  unfold locate
+  rw [hr]
+  simp only [List.drop_length]
+
+/-- Every location `locate` returns either resolves to the input returned
+with it and is a prefix of the location asked for, or is that location with
+only its last step missing: a key absent from an object the body has there,
+which is the input. -/
+theorem locate_spec (v : Value) (l : Loc) :
+    ((locate v l).1 <+: l ∧ resolve v (locate v l).1 = some (locate v l).2) ∨
+      (∃ p k fields, l = p ++ [.key k] ∧ locate v l = (l, .object fields) ∧
+        resolve v p = some (.object fields) ∧ lookup k fields = none) := by
+  obtain ⟨⟨t, ht⟩, hres⟩ := realPrefix_resolves v l
+  unfold locate
+  split
+  · rename_i fields k h2 hd
+    right
+    have hdrop : l.drop (realPrefix v l).1.length = t := by
+      have h' := congrArg (List.drop (realPrefix v l).1.length) ht
+      rw [List.drop_left] at h'
+      exact h'.symm
+    rw [hdrop] at hd
+    subst hd
+    refine ⟨(realPrefix v l).1, k, fields, ht.symm, rfl, h2 ▸ hres, ?_⟩
+    have hstuck := realPrefix_stuck v l (.key k) [] ht.symm
+    rw [h2] at hstuck
+    simpa [step] using hstuck
+  · left
+    exact ⟨⟨t, ht⟩, hres⟩
 
 /-! ## Test vectors, shared with `crates/fastapi-rust/tests/path.rs` -/
 

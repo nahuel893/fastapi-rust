@@ -25,14 +25,28 @@ A model of `crates/fastapi-rust/src/constraints.rs`, and of the walk
 | the range check of `FromParam` for integers           | `inRange`            |
 | `Constraints::integer_satisfiable`                    | `satisfiable`        |
 | `Constraints::length_satisfiable`                     | `lengthSatisfiable`  |
+| `Constraints::meet` (two constraint layers)           | `meet`               |
 | a body value as `Schema::validate` walks it           | `Node`, `Items`, `Fields` |
 | `Schema::validate` (`Option`, `Vec`, a struct)        | `Node.validate`, `Items.validate`, `Fields.validate` |
 | `At` (`key`, `index`), turned into a `Loc`            | `Loc` (`++ [.key _]`, `++ [.index _]`) |
 | the JSON body as sent                                 | `Node.toJson`        |
+| `Json::from_body` once `validate` found errors        | `fromBody`           |
+| keeping a detail unless an identical one was kept     | `dedupFrom`          |
 
 `meets` (what each constraint means) and `conforms` (what each JSON Schema
 keyword means, in JSON Schema 2020-12) are written from their definitions,
 not from the code.
+
+What C5 claims: a value **of the field's type**, as parsed, is accepted
+exactly when it conforms to the schema published for it. In Rust every bound
+is first converted to the field's type (`Num::in_kind`): on an `f32` field
+`gt(0.1)` is `gt(0.10000000149011612)`, on an `f64` field `ge(2^53 + 1)` is
+`ge(2^53)`; that converted value is the one published, checked, reported in
+the error and judged when the app is built. The decimal text of a request is
+rounded to the type before any of this (`1e-324` is `0` for an `f64`,
+`16777217` is `16777216` for an `f32`), and that rounding is outside the
+claim: a text between a bound and the next value of the type may be judged
+as the value it rounds to, while a JSON Schema validator judges the decimal.
 
 Theorems:
 
@@ -44,7 +58,9 @@ Theorems:
   a keyword the schema already has keeps the tighter bound, and accepts
   exactly what both accept), `published_iff_accepts` (an integer parameter:
   its type's range and its constraints, checked, are exactly its published
-  schema).
+  schema), `meet_accepts` (two constraint layers, a type's own and its
+  field's, met into one set accept exactly what both accept: the set Rust
+  judges when the app is built, and what the schema publishes).
 - Build-time check: `satisfiable_iff` and `length_satisfiable_iff` (a set is
   refused exactly when no value of the type meets it).
 - Nested values (C4 and C6): `validate_eq_leaves` (the body's report is every
@@ -52,43 +68,65 @@ Theorems:
   `leaves_resolve` (each of those values is at its location in the JSON) and
   `validate_nodup` (each error is reported once). `leaves` and `report` are
   definitions for the statement, not Rust functions.
+- C6 once located (`Json::from_body`): `fromBody_nodup` (no error twice),
+  `fromBody_complete` and `fromBody_sound` (every error `validate` found is
+  reported at its located place, and nothing else), `fromBody_validate` (for
+  a body that matches its type, locating changes nothing: the report is
+  `validate`'s), `locate_input` (the input is decided by the location, so
+  identical details are identical locations and constraints). `locate_spec`
+  and `locate_of_resolves` in `ErrorLoc.lean` say where each error lands.
 
-Each has a property test of the same name in Rust, against the real
-functions: the flat ones in `crates/fastapi-rust/src/constraints.rs`
+Each has a property test of the same name in Rust (snake case), against the
+real functions: the flat ones in `crates/fastapi-rust/src/constraints.rs`
 (`check_iff_conforms` and `published_conforms` evaluate the JSON schema
 fastapi-rust renders; `published_iff_accepts` reads a `u8` query parameter),
-the nested ones in `crates/fastapi-rust/tests/constraints.rs` (through
-`Json::from_body` on generated orders, against an oracle written from the
-declarations of the order).
+the nested ones in `crates/fastapi-rust/tests/constraints.rs` (`leaves_resolve`
+on the raw output of `Order::validate`, the others through `Json::from_body`
+on generated orders, against an oracle written from the declarations of the
+order; `from_body_nodup`, `from_body_complete` and `from_body_sound` on bodies
+with keys left out, aliases and arrays). `locate_input` is not tested on its
+own: Rust compares whole details, which is what it justifies.
+
+Beyond the model, C5 on floats and 64-bit integers is tested, not proved:
+`published_iff_accepts_i64`, `_u64`, `_f32` and `_f64` in
+`crates/fastapi-rust/src/constraints.rs` read parameters of those types with
+bounds and texts around 2^24, 2^53 and the ends of `i64` and `u64`, and check
+with an exact decimal oracle that the parsed value is accepted exactly when
+it conforms to the published schema, that every published bound is a value
+of the type, and that every bound an error reports is the one published.
 
 Not modelled:
 
-- Floats. Numbers here are integers. In Rust a bound or a value may be an
-  `f64`; integers and floats are compared exactly (`compare`, unit-tested),
-  a float value with an integer bound included, but there is no proof about
-  floats: Lean 4 core has no real numbers. A NaN value violates every numeric
-  bound (unit-tested); NaN and infinite bounds are refused when the app is
-  built. The emptiness check for floats is an interval check and does not
-  see two adjacent floats with no float between them.
+- Floats. Numbers here are integers: Lean 4 core has no real numbers. In
+  Rust a bound or a value may be an `f64` or an `f32`; integers and floats
+  are compared exactly (`compare`, unit-tested), a bound is converted to the
+  field's type by one rule (`in_kind`, unit-tested and property-tested as
+  above), a NaN value violates every numeric bound (unit-tested), and NaN
+  and infinite bounds, including a bound that becomes infinite as an `f32`,
+  are refused when the app is built. The emptiness check for floats works
+  on values of the type: the smallest value above `gt` is the next float up,
+  so two adjacent floats with exclusive bounds are refused (unit-tested).
 - Text as code points: a text is its length. That Rust counts Unicode code
   points (`chars().count()`), as JSON Schema does, is tested, not proved.
 - The JSON form of errors (`type`, `msg`, `ctx`, `input`): tested against
-  outputs captured from FastAPI.
+  outputs captured from FastAPI. `fromBody` keeps the location and the
+  constraint of each error; its input is `locate`'s (`locate_input`).
 - `i128` saturation in `integer_satisfiable` (`gt + 1`): bounds come from
   integers of at most 64 bits, far from `i128`'s limits.
 - A missing optional field: here every field is in the JSON (an absent one
-  as `null`). In Rust a missing field is `None`, which reports nothing, so
-  it never needs a location.
-- How `Json::from_body` replaces a location the body does not have by its
-  longest real prefix: `realPrefix_resolves` and `realPrefix_of_resolves` in
-  `ErrorLoc.lean`. `leaves_resolve` shows the locations `validate` builds are
-  real paths, so that step never shortens them for a body that matches the
-  type.
+  as `null`). In Rust a missing field is `None`, which reports nothing. A
+  field with a serde default that is missing is a `Node` the JSON does not
+  have: `fromBody` reports it at its name, with its object as input
+  (`locate_spec`).
+- The layers of a parameter: `meet_accepts` is about the sets; that Rust
+  checks a parameter against its type's `validate` and then its `Field`'s
+  constraints is tested (`constraints_of_a_type_and_of_its_field_are_enforced_together`).
 -/
 
 namespace FastapiRustProofs.Constraints
 
-open FastapiRustProofs.ErrorLoc (Value Seg Loc resolve step lookup)
+open FastapiRustProofs.ErrorLoc (Value Seg Loc resolve step lookup resolve_append locate
+  locate_of_resolves locate_spec)
 
 /-! ## Constraints and their check -/
 
@@ -464,6 +502,64 @@ theorem length_satisfiable_iff (c : Constraints) :
        exact ⟨a, Nat.le_refl a⟩)
     | exact ⟨0, Nat.zero_le _⟩
 
+/-! ## Layers: constraints of a type and of its field, judged together -/
+
+/-- The larger of two optional lengths. -/
+def nmax : Option Nat → Option Nat → Option Nat
+  | some a, some b => some (max a b)
+  | some a, none => some a
+  | none, b => b
+
+/-- The smaller of two optional lengths. -/
+def nmin : Option Nat → Option Nat → Option Nat
+  | some a, some b => some (min a b)
+  | some a, none => some a
+  | none, b => b
+
+/-- Rust: `Constraints::meet`: the tighter bound of each kind. A schema with
+two constraint layers (a type whose own schema is constrained, under a
+`Field` with constraints) is judged, published and checked as this one set. -/
+def meet (c d : Constraints) : Constraints :=
+  ⟨omax c.gt d.gt, omax c.ge d.ge, omin c.lt d.lt, omin c.le d.le,
+    nmax c.minLength d.minLength, nmin c.maxLength d.maxLength⟩
+
+theorem omax_lt (a b : Option Int) (n : Int) :
+    (∀ l, omax a b = some l → l < n) ↔ (∀ x, a = some x → x < n) ∧ (∀ x, b = some x → x < n) := by
+  cases a <;> cases b <;> simp [omax] <;> omega
+
+theorem lt_omin (a b : Option Int) (n : Int) :
+    (∀ h, omin a b = some h → n < h) ↔ (∀ x, a = some x → n < x) ∧ (∀ x, b = some x → n < x) := by
+  cases a <;> cases b <;> simp [omin] <;> omega
+
+theorem nmax_le (a b : Option Nat) (n : Nat) :
+    (∀ l, nmax a b = some l → l ≤ n) ↔ (∀ x, a = some x → x ≤ n) ∧ (∀ x, b = some x → x ≤ n) := by
+  cases a <;> cases b <;> simp [nmax] <;> omega
+
+theorem le_nmin (a b : Option Nat) (n : Nat) :
+    (∀ h, nmin a b = some h → n ≤ h) ↔ (∀ x, a = some x → n ≤ x) ∧ (∀ x, b = some x → n ≤ x) := by
+  cases a <;> cases b <;> simp [nmin] <;> omega
+
+theorem meet_meets (c d : Constraints) (k : Kind) (m : Measure) :
+    meets (meet c d) k m ↔ meets c k m ∧ meets d k m := by
+  cases k <;> cases m <;> simp [meets, meet]
+  all_goals first
+    | exact le_omin _ _ _
+    | exact lt_omin _ _ _
+    | exact omax_le _ _ _
+    | exact omax_lt _ _ _
+    | exact nmax_le _ _ _
+    | exact le_nmin _ _ _
+
+/-- Two layers met into one set accept exactly the values both accept. -/
+theorem meet_accepts (c d : Constraints) (m : Measure) :
+    violations (meet c d) m = [] ↔ violations c m = [] ∧ violations d m = [] := by
+  simp only [violations_nil_iff, meet_meets]
+  constructor
+  · intro h
+    exact ⟨fun k => (h k).1, fun k => (h k).2⟩
+  · intro h k
+    exact ⟨h.1 k, h.2 k⟩
+
 /-! ## Nested values: C4 and C6 over a whole body -/
 
 mutual
@@ -750,6 +846,129 @@ theorem Fields.validate_nodup : (fields : Fields) → fields.distinct → fields
       List.cons.injEq, Seg.key.injEq] at this
     exact hn.1 (this.1 ▸ hmem)
 end
+
+/-! ## C6 once located: `Json::from_body` -/
+
+/-- The input `locate` reports is decided by the location it reports: two
+errors located at the same place carry the same input. So reporting
+identical details once is reporting each location and constraint once. -/
+theorem locate_input (v : Value) (a b : Loc) (h : (locate v a).1 = (locate v b).1) :
+    (locate v a).2 = (locate v b).2 := by
+  have missing : ∀ p k fields w, resolve v p = some (.object fields) →
+      lookup k fields = none → resolve v (p ++ [.key k]) ≠ some w := by
+    intro p k fields w hp hk hw
+    rw [resolve_append, hp] at hw
+    simp [resolve, step, hk] at hw
+  rcases locate_spec v a with ⟨_, ha⟩ | ⟨pa, ka, fa, hla, hlocA, hpa, hka⟩ <;>
+    rcases locate_spec v b with ⟨_, hb⟩ | ⟨pb, kb, fb, hlb, hlocB, hpb, hkb⟩
+  · rw [h] at ha
+    exact Option.some.inj (ha.symm.trans hb)
+  · rw [h, hlocB] at ha
+    exact absurd (hlb ▸ ha) (missing pb kb fb _ hpb hkb)
+  · rw [← h, hlocA] at hb
+    exact absurd (hla ▸ hb) (missing pa ka fa _ hpa hka)
+  · rw [hlocA, hlocB] at h ⊢
+    simp only at h
+    subst h
+    rw [hlocA] at hlocB
+    simpa using hlocB
+
+/-- The elements of `l` not in `seen`, each once, first occurrence first:
+Rust keeps a detail unless an identical one was kept before. -/
+def dedupFrom {α : Type} [DecidableEq α] (seen : List α) : List α → List α
+  | [] => []
+  | x :: xs => if x ∈ seen then dedupFrom seen xs else x :: dedupFrom (x :: seen) xs
+
+theorem mem_dedupFrom {α : Type} [DecidableEq α] (seen l : List α) (a : α) :
+    a ∈ dedupFrom seen l ↔ a ∈ l ∧ a ∉ seen := by
+  induction l generalizing seen with
+  | nil => simp [dedupFrom]
+  | cons x xs ih =>
+    unfold dedupFrom
+    by_cases hx : x ∈ seen
+    · simp only [hx, ↓reduceIte, ih, List.mem_cons]
+      constructor
+      · rintro ⟨h1, h2⟩
+        exact ⟨Or.inr h1, h2⟩
+      · rintro ⟨h1 | h1, h2⟩
+        · subst h1
+          exact absurd hx h2
+        · exact ⟨h1, h2⟩
+    · simp only [hx, ↓reduceIte, List.mem_cons, ih]
+      constructor
+      · rintro (h | ⟨h1, h2⟩)
+        · subst h
+          exact ⟨Or.inl rfl, hx⟩
+        · exact ⟨Or.inr h1, fun h => h2 (Or.inr h)⟩
+      · rintro ⟨h1 | h1, h2⟩
+        · exact Or.inl h1
+        · by_cases hax : a = x
+          · exact Or.inl hax
+          · exact Or.inr ⟨h1, fun h => h.elim hax h2⟩
+
+theorem dedupFrom_nodup {α : Type} [DecidableEq α] (seen l : List α) :
+    (dedupFrom seen l).Nodup := by
+  induction l generalizing seen with
+  | nil => simp [dedupFrom]
+  | cons x xs ih =>
+    unfold dedupFrom
+    split
+    · exact ih seen
+    · refine List.nodup_cons.mpr ⟨?_, ih _⟩
+      intro h
+      exact ((mem_dedupFrom _ _ _).mp h).2 (by simp)
+
+theorem dedupFrom_of_nodup {α : Type} [DecidableEq α] (seen l : List α) (h : l.Nodup)
+    (hs : ∀ a ∈ l, a ∉ seen) : dedupFrom seen l = l := by
+  induction l generalizing seen with
+  | nil => rfl
+  | cons x xs ih =>
+    obtain ⟨hx, hxs⟩ := List.nodup_cons.mp h
+    unfold dedupFrom
+    have hnot : x ∉ seen := hs x (by simp)
+    simp only [hnot, ↓reduceIte]
+    congr 1
+    refine ih (x :: seen) hxs fun a ha hin => ?_
+    rcases List.mem_cons.mp hin with rfl | hin
+    · exact hx ha
+    · exact hs a (by simp [ha]) hin
+
+/-- Rust: `Json::from_body` once `validate` found errors: each error is
+located in the body as sent (`locate`, the body's own key `"body"` left
+out), then identical errors are reported once. -/
+def fromBody (v : Value) (errors : List (Loc × Kind)) : List (Loc × Kind) :=
+  dedupFrom [] (errors.map fun e => ((locate v e.1).1, e.2))
+
+/-- No error is reported twice once located. -/
+theorem fromBody_nodup (v : Value) (errors : List (Loc × Kind)) :
+    (fromBody v errors).Nodup :=
+  dedupFrom_nodup _ _
+
+/-- Every error `validate` found is reported, at its located place. -/
+theorem fromBody_complete (v : Value) (errors : List (Loc × Kind)) (e : Loc × Kind)
+    (he : e ∈ errors) : ((locate v e.1).1, e.2) ∈ fromBody v errors := by
+  refine (mem_dedupFrom _ _ _).mpr ⟨List.mem_map.mpr ⟨e, he, rfl⟩, by simp⟩
+
+/-- Every error reported is one `validate` found, located. -/
+theorem fromBody_sound (v : Value) (errors : List (Loc × Kind)) (d : Loc × Kind)
+    (hd : d ∈ fromBody v errors) : ∃ e ∈ errors, d = ((locate v e.1).1, e.2) := by
+  obtain ⟨e, he, rfl⟩ := List.mem_map.mp ((mem_dedupFrom _ _ _).mp hd).1
+  exact ⟨e, he, rfl⟩
+
+/-- C6 for a body that matches its type: locating changes nothing, so the
+errors reported are exactly those `validate` found, in its order. -/
+theorem fromBody_validate (n : Node) (hd : n.distinct) :
+    fromBody n.toJson (n.validate []) = n.validate [] := by
+  unfold fromBody
+  have hkeep : ∀ e ∈ n.validate [], ((locate n.toJson e.1).1, e.2) = e := by
+    intro e he
+    rw [validate_eq_leaves] at he
+    obtain ⟨x, hx, he⟩ := List.mem_flatMap.mp he
+    simp only [report, List.mem_map] at he
+    obtain ⟨_, _, rfl⟩ := he
+    rw [locate_of_resolves _ _ _ (leaves_resolve n hd x hx)]
+  rw [List.map_congr_left hkeep, List.map_id']
+  exact dedupFrom_of_nodup _ _ (validate_nodup n hd []) (by simp)
 
 /-! ## Test vectors, shared with `crates/fastapi-rust/tests/constraints.rs` -/
 
