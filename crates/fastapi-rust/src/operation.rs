@@ -435,6 +435,17 @@ pub enum OperationError {
         /// What is wrong with the constraints.
         error: ConstraintError,
     },
+    /// The schema of a documented response holds constraints that do not
+    /// fit their value's type, or that no value satisfies. Constraints
+    /// inside a named schema are reported as
+    /// [`SchemaError::InvalidConstraint`](crate::SchemaError::InvalidConstraint)
+    /// instead.
+    InvalidResponseConstraint {
+        /// The status of the response.
+        status: u16,
+        /// What is wrong with the constraints.
+        error: ConstraintError,
+    },
 }
 
 impl fmt::Display for OperationError {
@@ -506,6 +517,10 @@ impl fmt::Display for OperationError {
                 f,
                 "the handler declares a request body with invalid constraints: {error}"
             ),
+            Self::InvalidResponseConstraint { status, error } => write!(
+                f,
+                "the handler documents a {status} response with invalid constraints: {error}"
+            ),
         }
     }
 }
@@ -561,6 +576,9 @@ impl Operation {
     ///   were already declared for this operation.
     /// - [`OperationError::PathParameterCount`] if `schemas` does not have
     ///   one entry per template parameter.
+    /// - [`OperationError::InvalidConstraint`] for a parameter whose schema
+    ///   holds constraints that do not fit its type or that no value
+    ///   satisfies.
     ///
     /// On error the operation is left unchanged.
     ///
@@ -593,6 +611,15 @@ impl Operation {
                 declared: schemas.len(),
                 template,
             });
+        }
+        for (name, schema) in route.template().param_names().zip(&schemas) {
+            if let Some(error) = constraints::schema_problem(schema) {
+                return Err(OperationError::InvalidConstraint {
+                    location: ParameterLocation::Path,
+                    name: name.to_owned(),
+                    error,
+                });
+            }
         }
         self.path_parameters = Some(
             route
@@ -1088,6 +1115,9 @@ impl Operation {
     ///   content with an empty or blank content type.
     /// - [`OperationError::ResponseContentNotAllowed`] if `response` has
     ///   content and `status` is `1xx`, `204`, `205` or `304`.
+    /// - [`OperationError::InvalidResponseConstraint`] if the schema of
+    ///   `response` holds constraints that do not fit their value's type
+    ///   or that no value satisfies.
     /// - [`OperationError::ConflictingResponse`] if `status` was already
     ///   documented with other content.
     ///
@@ -1191,6 +1221,11 @@ fn insert_response(
         }
         if is_body_less(status) {
             return Err(OperationError::ResponseContentNotAllowed { status });
+        }
+    }
+    if let Some((_, schema)) = &response.content {
+        if let Some(error) = constraints::schema_problem(schema) {
+            return Err(OperationError::InvalidResponseConstraint { status, error });
         }
     }
     match responses.get(&status) {
