@@ -44,7 +44,8 @@ const TEXT_HTML: &str = "text/html; charset=utf-8";
 /// | [`ValidationError`](crate::ValidationError) | `422 Validation Error`, the entry validating extractors add (a documented response: no default `200` beside it) |
 /// | [`PathRejection`](crate::PathRejection) | `422` and `500` (text) |
 /// | [`JsonRejection`](crate::JsonRejection) | `400` and `413` (text), `415` (`{"detail": string}`) and `422` |
-/// | `StatusCode`, `Response`, `(StatusCode, T)`, [`Undocumented<T>`], `Infallible` | nothing |
+/// | [`StatusError<CODE>`](crate::StatusError) | `CODE`, `application/json`, the named schema `HTTPError` (`{"detail": ...}`) |
+/// | `StatusCode`, `Response`, `(StatusCode, T)`, [`HttpError`](crate::HttpError), [`Undocumented<T>`], `Infallible` | nothing |
 ///
 /// A route whose return type documents nothing is documented as
 /// `200 Successful Response` without content.

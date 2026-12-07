@@ -11,7 +11,9 @@
 //! Every handler argument describes itself through [`OperationInput`], the
 //! extension point later extractors plug into; every return type documents
 //! the responses it produces through [`OperationOutput`], and [`Status`]
-//! sets their status code. See the design document in
+//! sets their status code. Errors are answered in FastAPI's
+//! `{"detail": ...}` format with [`HttpError`] or, documented,
+//! [`StatusError`]. See the design document in
 //! `docs/superpowers/specs/` for the roadmap.
 //!
 //! # Examples
@@ -37,6 +39,7 @@ mod docs;
 mod endpoint;
 mod error;
 mod header;
+mod http_error;
 mod json;
 mod openapi;
 mod operation;
@@ -59,6 +62,7 @@ pub use definitions::{Definitions, SchemaError};
 pub use endpoint::Endpoint;
 pub use error::{BuildError, RouteError, ServeError};
 pub use header::{Header, HeaderSource};
+pub use http_error::{HttpError, StatusError};
 pub use json::{Json, JsonRejection};
 pub use operation::ResponseDoc;
 pub use operation::{

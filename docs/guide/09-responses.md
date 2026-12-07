@@ -156,7 +156,8 @@ What each return type documents:
 | `ValidationError` | `422 Validation Error`, the same entry validating extractors add |
 | `PathRejection` | `422`, and `500` with a text message |
 | `JsonRejection` | `400` and `413` with a text message, `415` with `{"detail": string}`, `422` |
-| `StatusCode`, `Response`, `(StatusCode, T)`, `Undocumented<T>`, `Infallible` | nothing |
+| `StatusError<CODE>` ([step 10](10-errors.md)) | `CODE`, `application/json`, the named schema `HTTPError` |
+| `StatusCode`, `Response`, `(StatusCode, T)`, `HttpError` ([step 10](10-errors.md)), `Undocumented<T>`, `Infallible` | nothing |
 | (nothing documented at all) | `200` "Successful Response" without content, as before this step |
 
 The content types are the ones `axum` really sends for those types; a test
