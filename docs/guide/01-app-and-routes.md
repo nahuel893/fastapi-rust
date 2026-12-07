@@ -25,7 +25,7 @@ Two differences are visible already:
 
 - **No decorator yet.** `app.get("/", root)` is a normal method call. The
   decorator form `#[get("/")]` arrives in step 13, as a macro that generates
-  this call.
+  this call; see [Step 13](13-route-macros.md).
 - **The return type is explicit.** Python returns a `dict` and FastAPI turns it
   into JSON at run time. In Rust the function says `Json<Value>`, and the
   conversion is chosen at compile time.
