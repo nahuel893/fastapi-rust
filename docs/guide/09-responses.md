@@ -269,9 +269,13 @@ as a constructor.
 status with `CODE`, so the response carries `CODE` whatever `T` would have
 answered. Two exceptions keep the answer honest:
 
-- a server error (`5xx`) of `T` is sent untouched. `Json<T>` answers `500`
-  when `T` fails to serialize; `Created<Json<T>>` must not turn that into a
-  `201`;
+- a `500` the framework builds for its own failure is sent untouched.
+  `Json<T>` answers `500` when `T` fails to serialize; `Created<Json<T>>`
+  must not turn that into a `201`. Such a response carries a private marker
+  in its extensions, and `Status` keeps the status of a marked response
+  only. A `5xx` answered on purpose (a `StatusError<503>`, an `HttpError`
+  or a `StatusCode` of `500`) is the value's answer like any other status,
+  so it becomes `CODE`, as the document says;
 - when `CODE` is a status whose responses never have a body (`1xx`, `204`,
   `205`, `304`), the body is dropped with its `Content-Type` and
   `Content-Length`, whatever `T` is. `Status<204, Undocumented<Json<u32>>>`
@@ -301,6 +305,14 @@ When `T` documents no response at all (`StatusCode`, `Response`,
 `Undocumented<U>`), `with_status` still documents `CODE`, without content:
 the answer carries `CODE` anyway. So `Status<201, StatusCode>` documents
 `201`, never `200`.
+
+A `ValidationError` documents its `422` as a flag rather than a response (see
+"fastapi-rust's own error answers" below), and that answer moves too:
+`Status<400, ValidationError>` documents `400` with its body, `{"detail":
+[...]}` as `application/json`, and no `422` for it; a `422` that comes from
+validating the handler's arguments stays. Since the body is content,
+`Status<204, ValidationError>` is a `ResponseContentNotAllowed` registration
+error, like `Status<204, Json<T>>`.
 
 **A code that is not a code.** HTTP codes are three digits. `Status<1000, T>`
 does not compile:
@@ -384,7 +396,7 @@ error of a `Result` that cannot fail, documents nothing.
   JSON form; refusing such responses belongs with the error handling of step
   10.
 - **`Status` around a `Result`.** `Status<201, Result<Json<T>, StatusCode>>`
-  answers its error side with `201` too (unless it is a `5xx`), because
+  answers its error side with `201` too, a `5xx` included, because
   `Status` overwrites the status of its value. Put the `Status` on each side
   instead.
 - **`impl IntoResponse` as a return type** does not compile: it names no

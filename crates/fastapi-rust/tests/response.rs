@@ -15,9 +15,9 @@ use axum::extract::Request;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use fastapi_rust::{
-    Accepted, Created, Endpoint, FastApi, Json, JsonSchema, Method, NoContent, Operation,
-    OperationError, OperationOutput, Path, PathTemplate, ResponseDoc, RouteError, RouteInfo,
-    Schema, Status, Undocumented,
+    Accepted, Created, Endpoint, ErrorDetail, FastApi, HttpError, Json, JsonSchema, Loc, Method,
+    NoContent, Operation, OperationError, OperationOutput, Path, PathTemplate, ResponseDoc,
+    RouteError, RouteInfo, Schema, Status, StatusError, Undocumented, ValidationError,
 };
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -909,6 +909,142 @@ async fn status_keeps_a_server_error_of_its_value() {
         )
     );
     assert_eq!(send(app(), "GET", "/teapot").await.0, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn status_keeps_the_server_error_of_a_route_parameter_count_mismatch() {
+    let response =
+        Status::<200, fastapi_rust::PathRejection>(fastapi_rust::PathRejection::WrongCount {
+            expected: 1,
+            found: 2,
+        })
+        .into_response();
+
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn status_answers_its_code_for_a_server_error_answered_on_purpose() {
+    let app = || {
+        FastApi::new()
+            .get("/status-error", || async {
+                let r: Status<400, StatusError<503>> = Status(StatusError::new("service down"));
+                r
+            })
+            .get("/http-error", || async {
+                let r: Status<400, HttpError> =
+                    Status(HttpError::new(StatusCode::SERVICE_UNAVAILABLE, "down"));
+                r
+            })
+            .get("/status-code", || async {
+                let r: Status<201, StatusCode> = Status(StatusCode::INTERNAL_SERVER_ERROR);
+                r
+            })
+            .get("/body-less", || async {
+                let r: Status<204, HttpError> =
+                    Status(HttpError::new(StatusCode::INTERNAL_SERVER_ERROR, "boom"));
+                r
+            })
+    };
+
+    assert_eq!(
+        operation(app(), "get", "/status-error").await,
+        r##"{"responses":{"400":{"description":"Bad Request","content":{"application/json":{"schema":{"$ref":"#/components/schemas/HTTPError"}}}}}}"##
+    );
+    let (status, headers, body) = send(app(), "GET", "/status-error").await;
+    assert_eq!(
+        (status, content_type(&headers), body.as_str()),
+        (
+            StatusCode::BAD_REQUEST,
+            "application/json",
+            r#"{"detail":"service down"}"#
+        )
+    );
+    let (status, _, body) = send(app(), "GET", "/http-error").await;
+    assert_eq!(
+        (status, body.as_str()),
+        (StatusCode::BAD_REQUEST, r#"{"detail":"down"}"#)
+    );
+    assert_eq!(
+        send(app(), "GET", "/status-code").await.0,
+        StatusCode::CREATED
+    );
+    let (status, headers, body) = send(app(), "GET", "/body-less").await;
+    assert_eq!((status, body.as_str()), (StatusCode::NO_CONTENT, ""));
+    assert_eq!(headers.get(header::CONTENT_TYPE), None);
+}
+
+/// A validation error with one detail, as a handler builds it.
+fn bad_body() -> ValidationError {
+    ValidationError::new(ErrorDetail::new(
+        "custom",
+        Loc::new().key("body"),
+        "bad",
+        Value::Null,
+    ))
+}
+
+/// The content `Status<CODE, ValidationError>` documents under `CODE`.
+const VALIDATION_CONTENT: &str = r#""content":{"application/json":{"schema":{"type":"object","properties":{"detail":{"type":"array","items":{}}},"required":["detail"]}}}"#;
+
+#[tokio::test]
+async fn status_around_a_validation_error_documents_it_under_its_code() {
+    let app = || {
+        FastApi::new()
+            .get("/", || async {
+                let r: Status<400, ValidationError> = Status(bad_body());
+                r
+            })
+            .get("/items/{id}", |Path(_id): Path<u32>| async {
+                let r: Status<400, ValidationError> = Status(bad_body());
+                r
+            })
+    };
+
+    assert_eq!(
+        operation(app(), "get", "/").await,
+        format!(
+            r#"{{"responses":{{"400":{{"description":"Bad Request",{VALIDATION_CONTENT}}}}}}}"#
+        )
+    );
+    // The `422` of a validating argument stays.
+    let responses = operation(app(), "get", "/items/{id}").await;
+    assert!(
+        responses.ends_with(&format!(
+            r#""responses":{{"400":{{"description":"Bad Request",{VALIDATION_CONTENT}}},"422":{{"description":"Validation Error"}}}}}}"#
+        )),
+        "{responses}"
+    );
+    let (status, headers, body) = send(app(), "GET", "/").await;
+    assert_eq!(
+        (status, content_type(&headers), body.as_str()),
+        (
+            StatusCode::BAD_REQUEST,
+            "application/json",
+            r#"{"detail":[{"type":"custom","loc":["body"],"msg":"bad","input":null}]}"#
+        )
+    );
+}
+
+#[test]
+fn status_around_a_validation_error_rejects_a_body_less_code() {
+    let app = FastApi::new().get("/", || async {
+        let r: Status<204, ValidationError> = Status(bad_body());
+        r
+    });
+
+    let errors = build_errors(app);
+
+    assert!(
+        matches!(
+            &errors[..],
+            [RouteError::InvalidHandler {
+                error: OperationError::ResponseContentNotAllowed { status: 204 },
+                ..
+            }]
+        ),
+        "{errors:?}"
+    );
 }
 
 /// Every way of reaching a body-less status with a value that has a body.

@@ -192,7 +192,9 @@ pub fn derive_schema(input: proc_macro::TokenStream) -> proc_macro::TokenStream 
 ///
 /// The type takes the function's visibility and `cfg` attributes, so a
 /// route declared in a module is registered as
-/// `app.add_route::<handlers::read_item>()`.
+/// `app.add_route::<handlers::read_item>()`. It takes the function's
+/// `#[deprecated]` attribute too, so `app.add_route::<old>()` warns as
+/// `app.get(path, old)` does.
 ///
 /// # Compile-time checks
 ///
@@ -200,7 +202,9 @@ pub fn derive_schema(input: proc_macro::TokenStream) -> proc_macro::TokenStream 
 /// path is checked by the grammar the app applies at run time (see
 /// `fastapi_rust::PathTemplate`), so an invalid path is a compile error at
 /// the literal. The function must be a free `async fn`: not `const`,
-/// `unsafe` or `extern`, not a method taking `self`, and not generic. What
+/// `unsafe` or `extern`, not a method taking `self`, and not generic (no
+/// type or lifetime parameter, no `impl Trait` argument; a `where` clause
+/// alone is accepted). What
 /// the app checks when the route is registered (a duplicate route, a
 /// reserved path, a `Path<T>` that does not match the template, ...) is
 /// still reported by `FastApi::into_router`, as for a hand-registered route.
@@ -208,7 +212,9 @@ pub fn derive_schema(input: proc_macro::TokenStream) -> proc_macro::TokenStream 
 /// # Limits
 ///
 /// - A generic handler is rejected: the route needs one concrete function.
-///   Register an instance by hand, `app.get(path, handler::<u32>)`.
+///   Register an instance by hand, `app.get(path, handler::<u32>)`. An
+///   `impl Trait` argument makes the function generic too, and it has no
+///   instance to name: give the argument a concrete type.
 /// - Closures cannot carry attributes; register them by hand.
 /// - The attribute goes on a free function. On an associated function of an
 ///   `impl` block, the generated type and impl cannot be placed, and the
@@ -246,6 +252,35 @@ pub fn derive_schema(input: proc_macro::TokenStream) -> proc_macro::TokenStream 
 ///
 /// #[get("/")]
 /// fn root() -> &'static str {
+///     "Hello World"
+/// }
+/// ```
+///
+/// Registering the route of a deprecated handler warns, as registering the
+/// handler does; denied, it does not compile:
+///
+/// ```compile_fail
+/// #![deny(deprecated)]
+/// use fastapi_rust::{FastApi, get};
+///
+/// #[get("/")]
+/// #[deprecated(note = "use `root_v2`")]
+/// async fn root() -> &'static str {
+///     "Hello World"
+/// }
+///
+/// let app = FastApi::new().add_route::<root>();
+/// ```
+///
+/// Declaring it does not warn:
+///
+/// ```
+/// #![deny(deprecated)]
+/// use fastapi_rust::get;
+///
+/// #[get("/")]
+/// #[deprecated(note = "use `root_v2`")]
+/// async fn root() -> &'static str {
 ///     "Hello World"
 /// }
 /// ```

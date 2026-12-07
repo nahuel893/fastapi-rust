@@ -22,6 +22,7 @@ use axum::response::{IntoResponse, Response};
 
 use crate::operation::{Operation, OperationError, OperationInput, RouteInfo};
 use crate::param::FromParam;
+use crate::response::internal_failure;
 use crate::schema::JsonSchema;
 use crate::validation::{ErrorDetail, Loc, ValidationError};
 
@@ -216,9 +217,9 @@ impl IntoResponse for PathRejection {
     fn into_response(self) -> Response {
         match self {
             Self::Invalid(error) => error.into_response(),
-            Self::WrongCount { .. } => {
-                (StatusCode::INTERNAL_SERVER_ERROR, self.to_string()).into_response()
-            }
+            Self::WrongCount { .. } => internal_failure(
+                (StatusCode::INTERNAL_SERVER_ERROR, self.to_string()).into_response(),
+            ),
         }
     }
 }

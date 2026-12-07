@@ -22,6 +22,7 @@ use serde_json::{Map, Value};
 
 use crate::constraints::At;
 use crate::operation::{Operation, OperationError, OperationInput, RequestBody, RouteInfo};
+use crate::response::internal_failure;
 use crate::schema::Schema;
 use crate::validation::{ErrorDetail, Loc, LocSegment, ValidationError};
 
@@ -307,7 +308,13 @@ impl<S: Send + Sync, T: DeserializeOwned + Schema> FromRequest<S> for Json<T> {
 
 impl<T: Serialize> IntoResponse for Json<T> {
     fn into_response(self) -> Response {
-        axum::Json(self.0).into_response()
+        let response = axum::Json(self.0).into_response();
+        // `axum` answers `500` when the value cannot be serialized.
+        if response.status().is_server_error() {
+            internal_failure(response)
+        } else {
+            response
+        }
     }
 }
 

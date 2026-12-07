@@ -5,12 +5,11 @@ use std::future::Future;
 use std::ops::ControlFlow;
 
 use axum::extract::{FromRequest, FromRequestParts, Request};
-use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
 use crate::collect::Rejections;
 use crate::operation::{Operation, OperationError, OperationInput, RouteInfo};
-use crate::response::OperationOutput;
+use crate::response::{OperationOutput, internal_server_error};
 
 /// A handler fastapi-rust can register and document.
 ///
@@ -203,7 +202,7 @@ macro_rules! impl_endpoint {
                 let ($(Some($ty),)* Some($last),) = ($($ty,)* $last,) else {
                     return rejections
                         .finish()
-                        .unwrap_or_else(|| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+                        .unwrap_or_else(internal_server_error);
                 };
                 // Not held by the future while the handler runs.
                 drop(rejections);

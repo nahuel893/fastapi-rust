@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::definitions::Definitions;
 use crate::operation::{Operation, OperationError, ResponseDoc, RouteInfo, is_body_less};
-use crate::response::OperationOutput;
+use crate::response::{OperationOutput, internal_server_error};
 use crate::schema::{JsonSchema, ObjectSchema, Schema};
 
 /// The content type of an error's body, as `Json` sends it.
@@ -33,8 +33,8 @@ type Headers = Option<Box<HeaderMap>>;
 /// `{"detail": <detail>}`, where the detail is any JSON value (a string in
 /// the common case), plus the headers added with
 /// [`with_header`](HttpError::with_header). A status whose responses have no
-/// body (`1xx`, `204`, `205`, `304`) is sent without a body or
-/// `Content-Type`, with the headers.
+/// body (`1xx`, `204`, `205`, `304`) is sent without a body, `Content-Type`
+/// or `Content-Length`, with the other headers.
 ///
 /// The status is a [`StatusCode`], so it is always a valid one. Since it is
 /// only known when the handler runs, `HttpError` documents nothing in the
@@ -129,7 +129,11 @@ impl HttpError {
     /// Adds a header to the answer, after any value already added for
     /// `name`.
     ///
-    /// A `content-type` header replaces `application/json`, as in FastAPI.
+    /// A `content-type` header replaces `application/json`, as in FastAPI
+    /// (for a status whose responses have no body, it is dropped with the
+    /// body). `content-length` and `transfer-encoding` are never sent as
+    /// given: the framework frames the body itself, with its real length, so
+    /// a value that disagrees with it cannot corrupt the connection.
     ///
     /// # Examples
     ///
@@ -194,7 +198,9 @@ impl std::error::Error for HttpError {}
 
 impl IntoResponse for HttpError {
     /// Answers `status` with `{"detail": <detail>}` as `application/json`,
-    /// then the headers; no body for a status whose responses have none.
+    /// then the headers, except `content-length` and `transfer-encoding`;
+    /// no body, `content-type` or `content-length` for a status whose
+    /// responses have none.
     ///
     /// # Examples
     ///
@@ -209,12 +215,13 @@ impl IntoResponse for HttpError {
     /// assert_eq!(response.headers()["content-type"], "application/json");
     /// ```
     fn into_response(self) -> Response {
-        let mut response = if is_body_less(self.status.as_u16()) {
+        let body_less = is_body_less(self.status.as_u16());
+        let mut response = if body_less {
             Response::new(Body::empty())
         } else {
             let Ok(body) = detail_body(&self.detail) else {
                 // A `Value` always serializes; answer 500 rather than panic.
-                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                return internal_server_error();
             };
             let mut response = Response::new(Body::from(body));
             response.headers_mut().insert(
@@ -224,10 +231,18 @@ impl IntoResponse for HttpError {
             response
         };
         *response.status_mut() = self.status;
-        if let Some(headers) = self.headers {
+        let headers = response.headers_mut();
+        if let Some(added) = self.headers {
             // The first value of each name replaces what is there, so a
             // `content-type` of the error's replaces `application/json`.
-            response.headers_mut().extend(*headers);
+            headers.extend(*added);
+        }
+        // The framing follows the body actually sent: a length or an
+        // encoding that disagrees with it would corrupt the connection.
+        headers.remove(header::CONTENT_LENGTH);
+        headers.remove(header::TRANSFER_ENCODING);
+        if body_less {
+            headers.remove(header::CONTENT_TYPE);
         }
         response
     }
@@ -330,6 +345,8 @@ impl<const CODE: u16> StatusError<CODE> {
 
     /// An error answered with `CODE` and the body `{"detail": <detail>}`.
     ///
+    /// Building one with a `CODE` outside `100..=999` does not compile.
+    ///
     /// # Examples
     ///
     /// ```
@@ -339,8 +356,15 @@ impl<const CODE: u16> StatusError<CODE> {
     ///
     /// assert_eq!(error.detail(), "Item not found");
     /// ```
+    ///
+    /// ```compile_fail
+    /// use fastapi_rust::StatusError;
+    ///
+    /// let error = StatusError::<1000>::new("too high");
+    /// ```
     #[must_use]
     pub fn new(detail: impl Into<Value>) -> Self {
+        let () = Self::VALID;
         Self {
             detail: detail.into(),
             headers: None,

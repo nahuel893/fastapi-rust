@@ -173,6 +173,119 @@ async fn a_body_less_status_sends_no_body_but_keeps_the_headers() {
 }
 
 #[test]
+fn a_body_less_status_drops_the_body_headers_it_was_given() {
+    for status in [
+        StatusCode::SWITCHING_PROTOCOLS,
+        StatusCode::NO_CONTENT,
+        StatusCode::RESET_CONTENT,
+        StatusCode::NOT_MODIFIED,
+    ] {
+        let response = HttpError::new(status, "ignored")
+            .with_header(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            )
+            .with_header(header::CONTENT_LENGTH, HeaderValue::from_static("42"))
+            .with_header(header::ETAG, HeaderValue::from_static("\"v1\""))
+            .into_response();
+
+        assert_eq!(response.status(), status);
+        assert!(
+            response.headers().get(header::CONTENT_TYPE).is_none(),
+            "{status}"
+        );
+        assert!(
+            response.headers().get(header::CONTENT_LENGTH).is_none(),
+            "{status}"
+        );
+        assert_eq!(values(response.headers(), "etag"), ["\"v1\""], "{status}");
+    }
+}
+
+/// Serves `app` on a free local port and sends it `GET /` over TCP; returns
+/// the raw answer, status line, headers and body as they were written.
+async fn get_over_tcp(app: FastApi) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    // Ask the system for a free port, then release it for the app to bind.
+    let address = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let server = tokio::spawn(app.serve(address));
+    let mut stream = loop {
+        if let Ok(stream) = TcpStream::connect(address).await {
+            break stream;
+        }
+        assert!(!server.is_finished(), "server stopped before accepting");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    };
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut answer = Vec::new();
+    let read = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        stream.read_to_end(&mut answer),
+    )
+    .await;
+    server.abort();
+    read.unwrap().unwrap();
+    String::from_utf8(answer).unwrap()
+}
+
+/// An app whose `GET /` answers `error`.
+fn answering<E>(error: E) -> FastApi
+where
+    E: IntoResponse + OperationOutput + Clone + Send + Sync + 'static,
+{
+    FastApi::new().get("/", move || {
+        let error = error.clone();
+        async move { error }
+    })
+}
+
+#[tokio::test]
+async fn the_body_is_framed_by_its_real_length_whatever_headers_say() {
+    // A wrong `content-length` made `hyper` panic in debug builds (the
+    // connection closed with no answer) and corrupted the framing in
+    // release builds.
+    for (name, value) in [
+        (header::CONTENT_LENGTH, "999"),
+        (header::CONTENT_LENGTH, "0"),
+        (header::TRANSFER_ENCODING, "chunked"),
+    ] {
+        let value = HeaderValue::from_static(value);
+        let http_error =
+            HttpError::new(StatusCode::BAD_REQUEST, "hi").with_header(name.clone(), value.clone());
+        let status_error = StatusError::<400>::new("hi").with_header(name.clone(), value.clone());
+
+        for app in [answering(http_error), answering(status_error)] {
+            let answer = get_over_tcp(app).await;
+
+            assert!(
+                answer.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+                "{name}: {value:?}: {answer:?}"
+            );
+            assert!(
+                answer.contains("\r\ncontent-length: 15\r\n"),
+                "{name}: {value:?}: {answer:?}"
+            );
+            assert!(
+                !answer.contains("transfer-encoding"),
+                "{name}: {value:?}: {answer:?}"
+            );
+            assert!(
+                answer.ends_with("\r\n\r\n{\"detail\":\"hi\"}"),
+                "{name}: {value:?}: {answer:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn errors_stay_small_enough_for_the_err_side_of_a_result() {
     // Clippy's `result_large_err` warns from 128 bytes on, in users' handlers.
     assert!(std::mem::size_of::<HttpError>() < 128);

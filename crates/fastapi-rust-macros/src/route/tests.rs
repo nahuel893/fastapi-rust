@@ -125,6 +125,20 @@ fn attributes_documentation_and_visibility_are_kept() {
 }
 
 #[test]
+fn the_route_of_a_deprecated_handler_is_deprecated_too() {
+    let expanded = compact(&expand(
+        Method::Get,
+        tokens(r#""/""#),
+        tokens(&format!("#[deprecated(note = \"use v2\")] {HANDLER}")),
+    ));
+
+    assert!(
+        expanded.contains(r#"#[deprecated(note="usev2")]#[doc="Theroute"#),
+        "{expanded}"
+    );
+}
+
+#[test]
 fn a_deprecated_handler_is_registered_without_a_warning() {
     let expanded = compact(&expand(
         Method::Get,
@@ -141,7 +155,7 @@ fn a_deprecated_handler_is_registered_without_a_warning() {
 }
 
 #[test]
-fn raw_identifiers_are_named_without_their_prefix_in_the_documentation() {
+fn raw_identifiers_keep_their_prefix_in_the_documentation() {
     let expanded = expand(
         Method::Get,
         tokens(r#""/""#),
@@ -149,8 +163,23 @@ fn raw_identifiers_are_named_without_their_prefix_in_the_documentation() {
     );
     let expanded = expanded.to_string();
 
-    assert!(expanded.contains("handled by `type`"), "{expanded}");
+    // `add_route::<type>()` would not compile: `type` is a keyword.
+    assert!(
+        expanded.contains("handled by `r#type`: register it with `FastApi::add_route::<r#type>()`"),
+        "{expanded}"
+    );
     assert!(expanded.contains("struct r#type"), "{expanded}");
+}
+
+#[test]
+fn a_where_clause_without_generic_parameters_is_accepted() {
+    assert_eq!(
+        errors(
+            r#""/""#,
+            "async fn read_item() -> String where String: Clone { String::new() }"
+        ),
+        []
+    );
 }
 
 // Rejected: the argument.
@@ -333,9 +362,32 @@ fn a_generic_handler_is_rejected_at_its_parameters() {
     for (item, text) in [
         ("async fn read_item<T>() {}", "<T>"),
         ("async fn read_item<'a>() {}", "<'a>"),
+        ("async fn read_item<T>() where T: Clone {}", "<T>"),
+    ] {
+        assert_eq!(
+            error(r#""/""#, item),
+            (message.to_owned(), text.to_owned()),
+            "{item}"
+        );
+    }
+}
+
+#[test]
+fn an_impl_trait_argument_is_rejected_at_its_type() {
+    let message = "a route handler cannot be generic: a route needs one concrete function; give this argument a concrete type instead of `impl Trait`";
+    for (item, text) in [
+        ("async fn read_item(_: impl Clone) {}", "impl Clone"),
         (
-            "async fn read_item() where String: Clone {}",
-            "where String: Clone",
+            "async fn read_item(id: u32, Json(items): Json<Vec<impl Clone + Send>>) {}",
+            "impl Clone + Send",
+        ),
+        (
+            "async fn read_item(f: &(impl Fn() -> u8)) {}",
+            "impl Fn() -> u8",
+        ),
+        (
+            "async fn read_item(pair: (u8, [impl Copy; 2])) {}",
+            "impl Copy",
         ),
     ] {
         assert_eq!(
@@ -362,12 +414,26 @@ fn an_item_that_is_not_a_function_is_rejected_at_it() {
 
 #[test]
 fn every_problem_is_reported_in_source_order() {
-    let found: Vec<String> = errors(r#""items""#, "const fn read_item<T>(&self) {}")
-        .into_iter()
-        .map(|(_, text)| text)
-        .collect();
+    let found: Vec<String> = errors(
+        r#""items""#,
+        "const fn read_item<T>(&self, a: impl Clone, b: u8, c: impl Copy) {}",
+    )
+    .into_iter()
+    .map(|(_, text)| text)
+    .collect();
 
-    assert_eq!(found, [r#""items""#, "const", "fn", "<T>", "&self"]);
+    assert_eq!(
+        found,
+        [
+            r#""items""#,
+            "const",
+            "fn",
+            "<T>",
+            "&self",
+            "impl Clone",
+            "impl Copy"
+        ]
+    );
 }
 
 #[test]

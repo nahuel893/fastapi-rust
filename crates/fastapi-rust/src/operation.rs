@@ -17,7 +17,7 @@ use serde_json::{Map, Value};
 use crate::constraints::{self, ConstraintError};
 use crate::path_template::PathTemplate;
 use crate::registry::Method;
-use crate::schema::JsonSchema;
+use crate::schema::{JsonSchema, ObjectSchema};
 
 use crate::definitions::Definitions;
 use crate::schema::Schema;
@@ -1168,8 +1168,13 @@ impl Operation {
     /// response `T` documents (usually one `200`) moves to `CODE`. When
     /// `describe` documents no response (`T` is `StatusCode`, `Response` or
     /// `Undocumented<U>`), `status` is documented without content, since
-    /// the answer carries it anyway. Everything else `describe` does
-    /// (parameters, `may_fail_validation`) applies as usual.
+    /// the answer carries it anyway. When `describe` documents that the
+    /// return type answers a [`ValidationError`](crate::ValidationError),
+    /// that answer moves to `status` too: its body, `{"detail": [...]}` as
+    /// `application/json`, is documented under `status` and no `422` entry
+    /// is added for it (a `422` of validating arguments stays). Everything
+    /// else `describe` does (parameters, `may_fail_validation`) applies as
+    /// usual.
     ///
     /// # Errors
     ///
@@ -1177,8 +1182,9 @@ impl Operation {
     /// checked before `describe` runs; then the error `describe` returns, or
     /// the error of
     /// [`add_response`](Operation::add_response) for a moved response (such
-    /// as [`OperationError::ResponseContentNotAllowed`] when content moves to
-    /// `204`). On error the documented responses are left unchanged.
+    /// as [`OperationError::ResponseContentNotAllowed`] when content, a
+    /// validation error's body included, moves to `204`). On error the
+    /// documented responses are left unchanged.
     ///
     /// # Examples
     ///
@@ -1202,21 +1208,40 @@ impl Operation {
             return Err(OperationError::InvalidStatus { status });
         }
         let outer = std::mem::take(&mut self.responses);
+        let (validation, validation_answer) = (self.validation, self.validation_answer);
+        self.validation_answer = false;
         let described = describe(self);
-        let mut inner = std::mem::replace(&mut self.responses, outer);
+        let inner = std::mem::replace(&mut self.responses, outer);
+        let answers_validation = self.validation_answer;
+        if answers_validation {
+            // The answer carries `status`, not `422`.
+            self.validation = validation;
+        }
+        self.validation_answer = validation_answer;
         described?;
-        if inner.is_empty() {
+        let mut moved: Vec<ResponseDoc> = inner.into_values().collect();
+        if answers_validation {
+            moved.push(validation_body());
+        }
+        if moved.is_empty() {
             // `describe` documented no response, yet the answer carries
             // `status`: document it, without content.
-            inner.insert(status, ResponseDoc::empty());
+            moved.push(ResponseDoc::empty());
         }
         let mut responses = self.responses.clone();
-        for response in inner.into_values() {
+        for response in moved {
             insert_response(&mut responses, status, response)?;
         }
         self.responses = responses;
         Ok(())
     }
+}
+
+/// The body of a [`ValidationError`](crate::ValidationError) answered with
+/// another status than `422`: `{"detail": [...]}` as `application/json`.
+fn validation_body() -> ResponseDoc {
+    let body = ObjectSchema::new().required("detail", <Vec<Value>>::schema());
+    ResponseDoc::content("application/json", JsonSchema::Object(body))
 }
 
 /// Adds `response` under `status` to `responses`, with the checks

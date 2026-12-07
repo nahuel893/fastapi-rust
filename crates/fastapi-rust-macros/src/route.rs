@@ -9,9 +9,11 @@
 
 use proc_macro2::{Span, TokenStream};
 use quote::{ToTokens, quote};
-use syn::ext::IdentExt;
 use syn::parse::{ParseStream, Parser};
-use syn::{FnArg, Ident, Item, ItemFn, LitStr};
+use syn::{
+    FnArg, GenericArgument, Ident, Item, ItemFn, LitStr, PathArguments, ReturnType, Type,
+    TypeImplTrait,
+};
 
 use crate::path_template::PathTemplate;
 
@@ -149,7 +151,8 @@ fn parse_function(method: Method, item: TokenStream) -> syn::Result<ItemFn> {
         }
     };
     let signature = &function.sig;
-    let name = signature.ident.unraw();
+    // With its `r#`, if any: the messages show code to write.
+    let name = &signature.ident;
     let mut errors = Vec::new();
     if let Some(constness) = &signature.constness {
         errors.push(syn::Error::new_spanned(
@@ -175,17 +178,16 @@ fn parse_function(method: Method, item: TokenStream) -> syn::Result<ItemFn> {
             "a route handler cannot have an ABI: remove `extern`",
         ));
     }
+    // A `where` clause alone leaves one concrete function: it is accepted.
     let generics = &signature.generics;
-    if !generics.params.is_empty() || generics.where_clause.is_some() {
-        let message = format!(
-            "a route handler cannot be generic: a route needs one concrete function; register an instance by hand, as in `app.{}(path, {name}::<u32>)`",
-            method.name()
-        );
-        errors.push(if generics.params.is_empty() {
-            syn::Error::new_spanned(&generics.where_clause, message)
-        } else {
-            syn::Error::new_spanned(generics, message)
-        });
+    if !generics.params.is_empty() {
+        errors.push(syn::Error::new_spanned(
+            generics,
+            format!(
+                "a route handler cannot be generic: a route needs one concrete function; register an instance by hand, as in `app.{}(path, {name}::<u32>)`",
+                method.name()
+            ),
+        ));
     }
     if let Some(FnArg::Receiver(receiver)) = signature.inputs.first() {
         errors.push(syn::Error::new_spanned(
@@ -193,12 +195,71 @@ fn parse_function(method: Method, item: TokenStream) -> syn::Result<ItemFn> {
             "a route handler is a free function, not a method: move it out of the `impl` block and take what it needs as arguments",
         ));
     }
+    for argument in &signature.inputs {
+        if let FnArg::Typed(argument) = argument {
+            if let Some(impl_trait) = impl_trait_in(&argument.ty) {
+                // No instance can be named: `impl Trait` takes no turbofish.
+                errors.push(syn::Error::new_spanned(
+                    impl_trait,
+                    "a route handler cannot be generic: a route needs one concrete function; give this argument a concrete type instead of `impl Trait`",
+                ));
+            }
+        }
+    }
     match errors.into_iter().reduce(|mut all, error| {
         all.combine(error);
         all
     }) {
         Some(error) => Err(error),
         None => Ok(function),
+    }
+}
+
+/// The first `impl Trait` in `ty`, which makes a function generic when it
+/// is the type of an argument.
+fn impl_trait_in(ty: &Type) -> Option<&TypeImplTrait> {
+    match ty {
+        Type::ImplTrait(impl_trait) => Some(impl_trait),
+        Type::Array(array) => impl_trait_in(&array.elem),
+        Type::Group(group) => impl_trait_in(&group.elem),
+        Type::Paren(paren) => impl_trait_in(&paren.elem),
+        Type::Ptr(pointer) => impl_trait_in(&pointer.elem),
+        Type::Reference(reference) => impl_trait_in(&reference.elem),
+        Type::Slice(slice) => impl_trait_in(&slice.elem),
+        Type::Tuple(tuple) => tuple.elems.iter().find_map(impl_trait_in),
+        Type::Path(path) => path
+            .qself
+            .as_ref()
+            .and_then(|qself| impl_trait_in(&qself.ty))
+            .or_else(|| {
+                path.path
+                    .segments
+                    .iter()
+                    .find_map(|segment| impl_trait_in_arguments(&segment.arguments))
+            }),
+        _ => None,
+    }
+}
+
+/// The first `impl Trait` in the generic arguments of a path segment.
+fn impl_trait_in_arguments(arguments: &PathArguments) -> Option<&TypeImplTrait> {
+    match arguments {
+        PathArguments::AngleBracketed(arguments) => {
+            arguments.args.iter().find_map(|argument| match argument {
+                GenericArgument::Type(ty) => impl_trait_in(ty),
+                GenericArgument::AssocType(assoc) => impl_trait_in(&assoc.ty),
+                _ => None,
+            })
+        }
+        PathArguments::Parenthesized(arguments) => arguments
+            .inputs
+            .iter()
+            .find_map(impl_trait_in)
+            .or_else(|| match &arguments.output {
+                ReturnType::Type(_, ty) => impl_trait_in(ty),
+                ReturnType::Default => None,
+            }),
+        PathArguments::None => None,
     }
 }
 
@@ -210,7 +271,9 @@ impl Route {
     /// The type is an empty braced struct: it lives in the type namespace
     /// only, so it does not clash with the function, which lives in the value
     /// namespace. It takes the function's visibility and `cfg` attributes, so
-    /// the route exists wherever the function does.
+    /// the route exists wherever the function does, and its `deprecated`
+    /// attribute, so that registering the route warns as registering the
+    /// function does.
     pub(crate) fn to_tokens(&self) -> TokenStream {
         let Self {
             method,
@@ -224,16 +287,19 @@ impl Route {
             .iter()
             .filter(|attribute| attribute.path().is_ident("cfg"))
             .collect();
-        let allow_deprecated = function
+        // The route of a deprecated handler is deprecated too, so that
+        // `add_route::<old>()` warns as `app.get(path, old)` does.
+        let deprecated: Vec<_> = function
             .attrs
             .iter()
-            .any(|attribute| attribute.path().is_ident("deprecated"))
-            .then(|| quote! { #[allow(deprecated)] });
+            .filter(|attribute| attribute.path().is_ident("deprecated"))
+            .collect();
+        let allow_deprecated = (!deprecated.is_empty()).then(|| quote! { #[allow(deprecated)] });
+        // With its `r#`, if any, so that the snippet compiles.
         let doc = format!(
-            "The route `{} {}`, handled by `{name}`: register it with `FastApi::add_route::<{name}>()`.",
+            "The route `{} {}`, handled by `{ident}`: register it with `FastApi::add_route::<{ident}>()`.",
             method.http(),
             path.value(),
-            name = ident.unraw(),
         );
         let engine_method = Ident::new(method.name(), Span::call_site());
         // Hygienic, so that it cannot capture a handler named `app`.
@@ -241,6 +307,7 @@ impl Route {
         let mut tokens = function.to_token_stream();
         tokens.extend(quote! {
             #(#cfgs)*
+            #(#deprecated)*
             #[doc = #doc]
             #[allow(non_camel_case_types)]
             #vis struct #ident {}

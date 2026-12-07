@@ -139,10 +139,14 @@ pub trait OperationOutput {
 
 /// `T` answered with the status `CODE`: `Status<201, Json<Item>>`.
 ///
-/// The response carries `CODE` whatever status `T` would have given, except
-/// a server error (`5xx`, such as `Json` failing to serialize), which is
-/// sent untouched. The documentation lists what `T` documents under `CODE`
-/// instead of its own status. Build it with `Status(value)`; the code comes
+/// The response carries `CODE` whatever status `T` would have given, a
+/// server error answered on purpose (an [`HttpError`](crate::HttpError) or a
+/// [`StatusError`](crate::StatusError) of `5xx`) included. Only a failure of
+/// the framework itself, such as `Json` failing to serialize its value, is
+/// sent untouched, as the `500` it is. The documentation lists what `T`
+/// documents under `CODE` instead of its own status: for a
+/// [`ValidationError`], its body as `application/json` content, in place of
+/// the `422` entry. Build it with `Status(value)`; the code comes
 /// from the return type. [`Created`], [`Accepted`] and [`NoContent`] name the
 /// common codes.
 ///
@@ -242,19 +246,21 @@ impl<const CODE: u16, T> Status<CODE, T> {
 impl<const CODE: u16, T: IntoResponse> IntoResponse for Status<CODE, T> {
     /// Builds `T`'s response and gives it the status `CODE`.
     ///
-    /// A server error (`5xx`) of `T`, such as `Json` failing to serialize,
-    /// is sent untouched: it is a failure, not the answer `CODE` names. For
-    /// a status whose responses have no body (`1xx`, `204`, `205`, `304`),
-    /// the body and its `Content-Type` and `Content-Length` are dropped.
+    /// A `500` the framework built for its own failure, such as `Json`
+    /// failing to serialize, is sent untouched: it is a failure, not the
+    /// answer `CODE` names. Any other status, a `5xx` answered on purpose
+    /// included, becomes `CODE`. For a status whose responses have no body
+    /// (`1xx`, `204`, `205`, `304`), the body and its `Content-Type` and
+    /// `Content-Length` are dropped.
     fn into_response(self) -> Response {
         let () = Self::VALID;
         let mut response = self.0.into_response();
-        if response.status().is_server_error() {
+        if response.extensions().get::<InternalFailure>().is_some() {
             return response;
         }
         let Ok(status) = StatusCode::from_u16(CODE) else {
             // `VALID` makes this unreachable; answer 500 rather than panic.
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            return internal_server_error();
         };
         *response.status_mut() = status;
         if is_body_less(CODE) {
@@ -265,6 +271,23 @@ impl<const CODE: u16, T: IntoResponse> IntoResponse for Status<CODE, T> {
         }
         response
     }
+}
+
+/// Marks a response the framework built for its own failure, such as a
+/// value `Json` could not serialize: [`Status`] keeps its status, where it
+/// replaces any status a value answered on purpose.
+#[derive(Clone, Copy)]
+pub(crate) struct InternalFailure;
+
+/// Marks `response` as the framework's own failure.
+pub(crate) fn internal_failure(mut response: Response) -> Response {
+    response.extensions_mut().insert(InternalFailure);
+    response
+}
+
+/// `500 Internal Server Error`, marked as the framework's own failure.
+pub(crate) fn internal_server_error() -> Response {
+    internal_failure(StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 impl<const CODE: u16, T: OperationOutput> OperationOutput for Status<CODE, T> {

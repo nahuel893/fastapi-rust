@@ -181,8 +181,20 @@ Err(HttpError::new(StatusCode::CONFLICT, json!({"field": "name", "msg": "taken"}
   The same name added twice sends both values. A `content-type` header
   replaces `application/json`, as in FastAPI, where the headers are given to
   `JSONResponse` before it sets its own content type.
+- **The framing belongs to the framework.** A `content-length` or
+  `transfer-encoding` header added with `with_header` is never sent: the
+  body goes out with its real length. A length that disagreed with the body
+  made `hyper` panic in debug builds (the connection closed with no answer)
+  and wrote a corrupt HTTP/1.1 message in release builds, so it is dropped
+  rather than trusted.
 - **A status without a body** (`1xx`, `204`, `205`, `304`) is answered
-  without body or `content-type`, with the headers, as FastAPI's handler does.
+  without body, `content-type` or `content-length`, even if `with_header`
+  added them, with the other headers, as FastAPI's handler does. A `1xx`
+  other than `101 Switching Protocols` cannot be the final answer of an
+  HTTP/1.1 request: `hyper` refuses to send it and answers
+  `500 Internal Server Error` instead, without the error's headers (checked
+  over TCP for `100` and `103`). fastapi-rust does not work around it: an
+  informational status is not an error to answer.
 
 Because the status is a value, it is only known when the handler runs. When
 the route is registered there is no value, only the type, so `HttpError`
@@ -230,8 +242,9 @@ free:
   `OperationError::ResponseContentNotAllowed`: content documented under a
   status that has no body. It never reaches a request;
 - `StatusError<1000>` does not compile, through the same `const VALID`
-  assertion as `Status`. As there, `cargo build` and `cargo test` report it,
-  `cargo check` does not.
+  assertion as `Status`, checked by `new` as well as by `describe`, so even
+  an error that is built and never answered is refused. As there,
+  `cargo build` and `cargo test` report it, `cargo check` does not.
 
 The detail is documented as `{}`, JSON Schema's "anything", because that is
 what it is: any JSON value.
@@ -365,8 +378,12 @@ added under `proofs/`.
   `null`) to this step. It is still the case: refusing such an answer is a
   change to `Json`, not to errors, and it is out of this step's scope.
 - **`Status<CODE, HttpError>`** answers `CODE`, not the `HttpError`'s status,
-  since `Status` overwrites the status of its value (step 9). Use
-  `StatusError<CODE>` instead.
+  since `Status` overwrites the status of its value (step 9), a `5xx` answered
+  on purpose included; with a `CODE` that has no body (`204`), no body is
+  sent. Use `StatusError<CODE>` instead. Only a `500` the framework builds
+  for its own failure, such as a `Json` value that cannot be serialized,
+  keeps its status: such a response carries a private marker, and `Status`
+  leaves a marked response untouched.
 
 ## Known differences from FastAPI
 

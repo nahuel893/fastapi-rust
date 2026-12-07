@@ -127,9 +127,14 @@ What this buys:
 
 The struct takes the function's visibility and its `cfg` attributes, so a
 handler in a module is registered as `add_route::<handlers::read_item>()`, and a
-handler compiled out takes its route with it. The parameter `app` of
-`register` is hygienic (`Span::mixed_site()`), so a handler named `app` is
-still the one registered.
+handler compiled out takes its route with it. It takes the function's
+`#[deprecated]` attribute too, so `add_route::<old>()` warns exactly as
+`app.get(path, old)` does; the generated `impl Route` carries
+`#[allow(deprecated)]`, so declaring a deprecated handler warns about
+nothing. The parameter `app` of `register` is hygienic
+(`Span::mixed_site()`), so a handler named `app` is still the one
+registered. A raw identifier keeps its `r#` in the generated documentation,
+so the snippet it shows, `add_route::<r#type>()`, compiles.
 
 Why not `.add_route(read_item)`, the function itself? Its type is a *fn item
 type*, a type of its own for each function, which the compiler never lets
@@ -152,6 +157,11 @@ points at its cause:
 | `const`, `unsafe`, `extern "C"` | what to remove, the keyword |
 | a method taking `self` | `` a route handler is a free function, not a method: move it out of the `impl` block ... ``, the receiver |
 | `async fn page<T>()` | `` a route handler cannot be generic ... as in `app.get(path, page::<u32>)` ``, the parameters |
+| `async fn page(q: impl Trait)` | `` a route handler cannot be generic ... give this argument a concrete type instead of `impl Trait` ``, the `impl` type |
+
+A `where` clause without generic parameters (`async fn page() -> String
+where String: Clone`) leaves one concrete function, so it is accepted, and
+the route is the one `app.get(path, page)` registers.
 
 For instance:
 
@@ -196,7 +206,10 @@ whole function needs `syn`'s `full` feature, which the derive did not.
 ## Limits
 
 - **Generic handlers** are rejected: a route needs one concrete function.
-  Register an instance by hand, `app.get(path, page::<Item>)`.
+  Register an instance by hand, `app.get(path, page::<Item>)`. An
+  `impl Trait` argument makes the function generic too, and an instance of
+  it cannot be named (`impl Trait` takes no turbofish): give the argument a
+  concrete type.
 - **Closures** cannot carry attributes; register them by hand.
 - **Associated functions** (`impl Items { #[get("/")] async fn list() }`):
   the attribute cannot see that it is inside an `impl` block, and the

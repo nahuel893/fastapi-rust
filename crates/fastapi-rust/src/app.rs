@@ -97,7 +97,7 @@ impl FastApi {
     }
 
     /// Sets the title shown in the OpenAPI document and the `/docs` page. The
-    /// default is `FastApi`.
+    /// default is `fastapi-rust`.
     ///
     /// # Examples
     ///

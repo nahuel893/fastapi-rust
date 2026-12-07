@@ -221,3 +221,35 @@ fn the_engine_still_reports_what_it_checks_at_build_time() {
 async fn reserved() -> &'static str {
     "mine"
 }
+
+/// A `where` clause with no generic parameter: one concrete function.
+#[get("/bounded/{id}")]
+async fn bounded(Path(id): Path<u32>) -> String
+where
+    String: Clone,
+{
+    format!("bounded {id}")
+}
+
+#[tokio::test]
+async fn a_handler_with_a_where_clause_is_the_hand_written_route() {
+    let by_macro = || FastApi::new().add_route::<bounded>().into_router().unwrap();
+    let by_hand = || {
+        FastApi::new()
+            .get("/bounded/{id}", bounded)
+            .into_router()
+            .unwrap()
+    };
+
+    for uri in ["/openapi.json", "/bounded/3", "/bounded/abc"] {
+        assert_eq!(
+            send(by_macro(), request("GET", uri, None)).await,
+            send(by_hand(), request("GET", uri, None)).await,
+            "{uri}"
+        );
+    }
+    assert_eq!(
+        send(by_macro(), request("GET", "/bounded/3", None)).await,
+        (StatusCode::OK, "bounded 3".to_owned())
+    );
+}
