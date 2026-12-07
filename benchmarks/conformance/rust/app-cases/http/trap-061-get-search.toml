@@ -1,0 +1,10 @@
+[request]
+method = "GET"
+path = "/search?q=a%C2%A0b"
+
+[response]
+status = 200
+optional_headers = []
+
+[response.headers]
+content-type = "application/json"

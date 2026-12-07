@@ -1,0 +1,10 @@
+[request]
+method = "GET"
+path = "/search?q=%F0%9F%91%8D%F0%9F%8F%BD%20thumbs&limit=Infinity"
+
+[response]
+status = 422
+optional_headers = []
+
+[response.headers]
+content-type = "application/json"

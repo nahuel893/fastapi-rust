@@ -1,0 +1,1 @@
+{"detail":[{"type":"string_too_long","loc":["query","q"],"msg":"String should have at most 50 characters","input":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","ctx":{"max_length":50}},{"type":"greater_than_equal","loc":["query","limit"],"msg":"Input should be greater than or equal to 1","input":"-7","ctx":{"ge":1}}]}

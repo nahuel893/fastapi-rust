@@ -1,0 +1,17 @@
+[request]
+method = "POST"
+path = "/items"
+body = """
+naïve café 👍🏽
+second line
+"""
+
+[request.headers]
+Content-Type = "application/x-www-form-urlencoded"
+
+[response]
+status = 422
+optional_headers = []
+
+[response.headers]
+content-type = "application/json"

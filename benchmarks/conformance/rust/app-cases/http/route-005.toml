@@ -1,0 +1,11 @@
+[request]
+method = "PATCH"
+path = "/items/1"
+
+[response]
+status = 405
+optional_headers = []
+
+[response.headers]
+allow = "GET"
+content-type = "application/json"

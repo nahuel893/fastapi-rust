@@ -1,0 +1,1 @@
+{"detail":[{"type":"greater_than_equal","loc":["path","item_id"],"msg":"Input should be greater than or equal to 1","input":"-1","ctx":{"ge":1}},{"type":"string_type","loc":["body","name"],"msg":"Input should be a valid string","input":1},{"type":"missing","loc":["body","price"],"msg":"Field required","input":{"name":1}}]}

@@ -1,0 +1,14 @@
+[request]
+method = "POST"
+path = "/items"
+body = '{"name": "ñandú 👍🏽", "price": -0.0, "tags": []}'
+
+[request.headers]
+Content-Type = "application/json"
+
+[response]
+status = 200
+optional_headers = []
+
+[response.headers]
+content-type = "application/json"

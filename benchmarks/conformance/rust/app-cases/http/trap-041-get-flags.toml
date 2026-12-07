@@ -1,0 +1,10 @@
+[request]
+method = "GET"
+path = "/flags/%C4%B0stanbul"
+
+[response]
+status = 422
+optional_headers = []
+
+[response.headers]
+content-type = "application/json"

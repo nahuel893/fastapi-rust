@@ -1,0 +1,1 @@
+{"detail":[{"type":"missing","loc":["body","price"],"msg":"Field required","input":{"name":"W"}}]}

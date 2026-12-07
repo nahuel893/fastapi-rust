@@ -1,0 +1,14 @@
+[request]
+method = "POST"
+path = "/items"
+body = '{"name": "\ud800", "price": 1}'
+
+[request.headers]
+Content-Type = "application/json"
+
+[response]
+status = 500
+optional_headers = []
+
+[response.headers]
+content-type = "text/plain; charset=utf-8"

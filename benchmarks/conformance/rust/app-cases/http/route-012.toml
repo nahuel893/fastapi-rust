@@ -1,0 +1,10 @@
+[request]
+method = "GET"
+path = "/search/?q=a"
+
+[response]
+status = 307
+optional_headers = []
+
+[response.headers]
+location = "http://127.0.0.1:[..]/search?q=a"

@@ -29,6 +29,18 @@ async fn path_param(Path(item_id): Path<u32>) -> Json<Value> {
     Json(json!({"item_id": item_id}))
 }
 
+/// Scenario `http-error`: the status and the `{"detail": ...}` body are
+/// written by hand.
+async fn http_error(Path(order_id): Path<u32>) -> (StatusCode, Json<Value>) {
+    if order_id > 100 {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"detail": "Order not found"})),
+        );
+    }
+    (StatusCode::OK, Json(json!({"order_id": order_id})))
+}
+
 /// Scenario `query-params`. The query is read as a map and each parameter
 /// converted by hand: `q` required, `skip` and `limit` unsigned with
 /// defaults 0 and 10.
@@ -172,7 +184,8 @@ async fn serve(addr: SocketAddr) -> std::io::Result<()> {
         .route("/items", post(json_body))
         .route("/users/{user_id}", get(response_model))
         .route("/me", get(headers_cookies))
-        .route("/catalog", get(validation));
+        .route("/catalog", get(validation))
+        .route("/orders/{order_id}", get(http_error));
     let listener = TcpListener::bind(addr).await?;
     axum::serve(listener, router).await
 }

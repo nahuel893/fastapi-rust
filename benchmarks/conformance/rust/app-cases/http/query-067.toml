@@ -1,0 +1,10 @@
+[request]
+method = "GET"
+path = "/catalog?q=%C3%B1and%C3%BA"
+
+[response]
+status = 200
+optional_headers = []
+
+[response.headers]
+content-type = "application/json"

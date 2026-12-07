@@ -1,0 +1,1 @@
+{"detail":[{"type":"string_too_long","loc":["body","name"],"msg":"String should have at most 20 characters","input":"👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍","ctx":{"max_length":20}}]}

@@ -1,0 +1,1 @@
+{"detail":[{"type":"bool_parsing","loc":["path","flag"],"msg":"Input should be a valid boolean, unable to interpret input","input":"İstanbul"}]}

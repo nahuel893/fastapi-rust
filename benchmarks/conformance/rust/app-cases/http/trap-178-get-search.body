@@ -1,0 +1,1 @@
+{"detail":[{"type":"missing","loc":["query","q"],"msg":"Field required","input":null},{"type":"int_parsing","loc":["query","skip"],"msg":"Input should be a valid integer, unable to parse string as an integer","input":"x"},{"type":"int_parsing","loc":["query","limit"],"msg":"Input should be a valid integer, unable to parse string as an integer","input":"héllo wörld"}]}

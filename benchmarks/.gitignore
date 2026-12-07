@@ -2,3 +2,6 @@
 /results
 /fastapi/.venv
 __pycache__/
+
+# Written by `rust-anything app replay`; holds paths of the machine it ran on.
+/conformance/rust/app-cases/replay-report.md

@@ -188,6 +188,18 @@ SCENARIOS = [
             "`Query(min_length=1, max_length=50)` and `Query(ge=1, le=100)` in FastAPI)."
         ),
     ),
+    Scenario(
+        name="http-error",
+        method="GET",
+        path="/orders/101",
+        expected_status=404,
+        description=(
+            "`GET /orders/101` answered with 404 and `{\"detail\":\"Order not found\"}`: "
+            "the handler refuses the request with an HTTP error (`Err(StatusError::<404>)` "
+            "in fastapi-rust, a status and a JSON body returned by hand in `axum`, "
+            "`raise HTTPException(status_code=404)` in FastAPI)."
+        ),
+    ),
 ]
 
 

@@ -1,0 +1,13 @@
+[request]
+method = "GET"
+path = "/me"
+
+[request.headers]
+X-Token = "secret"
+
+[response]
+status = 422
+optional_headers = []
+
+[response.headers]
+content-type = "application/json"

@@ -1,0 +1,14 @@
+[request]
+method = "POST"
+path = "/items"
+body = '{"name": "W", "price": 1, "extra": {"deep": [1, 2, 3]}}'
+
+[request.headers]
+Content-Type = "application/json"
+
+[response]
+status = 200
+optional_headers = []
+
+[response.headers]
+content-type = "application/json"

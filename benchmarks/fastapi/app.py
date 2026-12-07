@@ -8,7 +8,7 @@ like the Rust handlers, instead of in a thread pool.
 
 from typing import Annotated
 
-from fastapi import Cookie, FastAPI, Header, Query
+from fastapi import Cookie, FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel
 
 app = FastAPI()
@@ -85,3 +85,11 @@ async def validation(
 ):
     """Scenario ``validation``."""
     return {"q": q, "limit": limit}
+
+
+@app.get("/orders/{order_id}")
+async def http_error(order_id: int):
+    """Scenario ``http-error``."""
+    if order_id > 100:
+        raise HTTPException(status_code=404, detail="Order not found")
+    return {"order_id": order_id}

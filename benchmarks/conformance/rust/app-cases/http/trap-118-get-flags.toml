@@ -1,0 +1,10 @@
+[request]
+method = "GET"
+path = "/flags/h%C3%A9llo%20w%C3%B6rld?ratio=5."
+
+[response]
+status = 422
+optional_headers = []
+
+[response.headers]
+content-type = "application/json"

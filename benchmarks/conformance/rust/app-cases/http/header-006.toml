@@ -1,0 +1,14 @@
+[request]
+method = "GET"
+path = "/me"
+
+[request.headers]
+Cookie = "session=abc; theme=dark"
+X_Token = "underscore"
+
+[response]
+status = 422
+optional_headers = []
+
+[response.headers]
+content-type = "application/json"

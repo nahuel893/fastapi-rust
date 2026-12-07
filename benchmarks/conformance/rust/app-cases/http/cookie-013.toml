@@ -1,0 +1,13 @@
+[request]
+method = "GET"
+path = "/optional"
+
+[request.headers]
+Cookie = "other=1"
+
+[response]
+status = 200
+optional_headers = []
+
+[response.headers]
+content-type = "application/json"

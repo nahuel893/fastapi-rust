@@ -1,0 +1,11 @@
+[request]
+method = "DELETE"
+path = "/items/9223372036854775807"
+
+[response]
+status = 404
+optional_headers = []
+
+[response.headers]
+content-type = "application/json"
+x-error = "missing"

@@ -1,0 +1,14 @@
+[request]
+method = "PUT"
+path = "/items/-1"
+body = '{"name": 1}'
+
+[request.headers]
+Content-Type = "application/json"
+
+[response]
+status = 422
+optional_headers = []
+
+[response.headers]
+content-type = "application/json"

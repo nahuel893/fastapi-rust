@@ -1,0 +1,11 @@
+[request]
+method = "GET"
+path = "/items"
+
+[response]
+status = 405
+optional_headers = []
+
+[response.headers]
+allow = "POST"
+content-type = "application/json"

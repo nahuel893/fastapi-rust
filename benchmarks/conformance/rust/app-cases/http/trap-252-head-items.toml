@@ -1,0 +1,11 @@
+[request]
+method = "HEAD"
+path = "/items/%F0%9F%91%8D%F0%9F%8F%BD%20thumbs"
+
+[response]
+status = 405
+optional_headers = []
+
+[response.headers]
+allow = "GET"
+content-type = "application/json"

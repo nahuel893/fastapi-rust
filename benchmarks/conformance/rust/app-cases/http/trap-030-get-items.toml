@@ -1,0 +1,10 @@
+[request]
+method = "GET"
+path = "/items/a%C2%A0b"
+
+[response]
+status = 422
+optional_headers = []
+
+[response.headers]
+content-type = "application/json"

@@ -140,6 +140,11 @@ class ScenarioListTests(unittest.TestCase):
         self.assertEqual(paths["response-model"], ("GET", "/users/7"))
         self.assertEqual(paths["headers-cookies"], ("GET", "/me"))
         self.assertEqual(paths["validation"], ("GET", "/catalog?q=rust&limit=25"))
+        self.assertEqual(paths["http-error"], ("GET", "/orders/101"))
+
+    def test_http_error_expects_the_error_status(self) -> None:
+        scenario = next(s for s in run.SCENARIOS if s.name == "http-error")
+        self.assertEqual(scenario.expected_status, 404)
 
     def test_headers_cookies_sends_a_header_and_two_cookies(self) -> None:
         scenario = next(s for s in run.SCENARIOS if s.name == "headers-cookies")

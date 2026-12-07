@@ -1,0 +1,14 @@
+[request]
+method = "POST"
+path = "/items"
+body = '{"name": "W", "price": 1.7976931348623157e+308}'
+
+[request.headers]
+Content-Type = "application/json"
+
+[response]
+status = 200
+optional_headers = []
+
+[response.headers]
+content-type = "application/json"

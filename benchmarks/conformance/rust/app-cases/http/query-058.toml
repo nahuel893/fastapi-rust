@@ -1,0 +1,10 @@
+[request]
+method = "GET"
+path = "/search?q=a&limit=%EF%BC%91%EF%BC%92%EF%BC%93"
+
+[response]
+status = 422
+optional_headers = []
+
+[response.headers]
+content-type = "application/json"

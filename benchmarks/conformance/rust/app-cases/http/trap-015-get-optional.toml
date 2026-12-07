@@ -1,0 +1,14 @@
+[request]
+method = "GET"
+path = "/optional?q=h%C3%A9llo%20w%C3%B6rld"
+
+[request.headers]
+Cookie = "session=abc"
+X-Trace = "t-1"
+
+[response]
+status = 200
+optional_headers = []
+
+[response.headers]
+content-type = "application/json"

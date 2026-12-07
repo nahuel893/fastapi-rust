@@ -1,0 +1,14 @@
+[request]
+method = "POST"
+path = "/items"
+body = "name=W&price=1"
+
+[request.headers]
+Content-Type = "application/x-www-form-urlencoded"
+
+[response]
+status = 422
+optional_headers = []
+
+[response.headers]
+content-type = "application/json"

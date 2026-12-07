@@ -20,6 +20,12 @@ path = "src/bin/bench_fastapi_rust.rs"
 name = "bench-axum"
 path = "src/bin/bench_axum.rs"
 
+# The app whose answers are compared with FastAPI's, request by request, and
+# that `reliability.py` attacks. See `conformance/app.py`.
+[[bin]]
+name = "conformance"
+path = "src/bin/conformance.rs"
+
 [dependencies]
 fastapi-rust = { path = "../crates/fastapi-rust" }
 axum = "0.8"

@@ -1,0 +1,10 @@
+[request]
+method = "GET"
+path = "/flags/2"
+
+[response]
+status = 422
+optional_headers = []
+
+[response.headers]
+content-type = "application/json"

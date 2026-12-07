@@ -1,0 +1,10 @@
+[request]
+method = "GET"
+path = "/orders/18446744073709551616"
+
+[response]
+status = 404
+optional_headers = []
+
+[response.headers]
+content-type = "application/json"

@@ -1,0 +1,14 @@
+[request]
+method = "PUT"
+path = "/items/-0.0"
+body = '{"name": "Widget", "price": 9.5, "tags": ["a", "b"]}'
+
+[request.headers]
+Content-Type = "application/json"
+
+[response]
+status = 422
+optional_headers = []
+
+[response.headers]
+content-type = "application/json"

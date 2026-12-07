@@ -1,0 +1,1 @@
+{"detail":[{"type":"bool_parsing","loc":["path","flag"],"msg":"Input should be a valid boolean, unable to interpret input","input":"héllo wörld"},{"type":"float_parsing","loc":["query","ratio"],"msg":"Input should be a valid number, unable to parse string as a number","input":"abc"}]}

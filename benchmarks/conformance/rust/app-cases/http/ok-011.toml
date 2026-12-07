@@ -1,0 +1,14 @@
+[request]
+method = "POST"
+path = "/products"
+body = '{"name": "Widget", "price": 9.5, "quantity": 3, "description": "A widget"}'
+
+[request.headers]
+Content-Type = "application/json"
+
+[response]
+status = 201
+optional_headers = []
+
+[response.headers]
+content-type = "application/json"

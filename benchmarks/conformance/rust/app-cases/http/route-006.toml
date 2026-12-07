@@ -1,0 +1,11 @@
+[request]
+method = "DELETE"
+path = "/search"
+
+[response]
+status = 405
+optional_headers = []
+
+[response.headers]
+allow = "GET"
+content-type = "application/json"

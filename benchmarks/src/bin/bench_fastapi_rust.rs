@@ -6,7 +6,9 @@
 use std::net::SocketAddr;
 use std::process::ExitCode;
 
-use fastapi_rust::{Cookie, FastApi, Field, Header, Json, ParamValues, Params, Path, Query};
+use fastapi_rust::{
+    Cookie, FastApi, Field, Header, Json, ParamValues, Params, Path, Query, StatusError,
+};
 use fastapi_rust_bench::{config_from_env_or_exit, run_on_runtime};
 use serde_json::{Value, json};
 
@@ -229,6 +231,14 @@ async fn headers_cookies(
     }))
 }
 
+/// Scenario `http-error`.
+async fn http_error(Path(order_id): Path<u32>) -> Result<Json<Value>, StatusError<404>> {
+    if order_id > 100 {
+        return Err(StatusError::new("Order not found"));
+    }
+    Ok(Json(json!({"order_id": order_id})))
+}
+
 fn main() -> ExitCode {
     let config = config_from_env_or_exit();
     let app = FastApi::new()
@@ -238,7 +248,8 @@ fn main() -> ExitCode {
         .post("/items", json_body)
         .get("/users/{user_id}", response_model)
         .get("/me", headers_cookies)
-        .get("/catalog", validation);
+        .get("/catalog", validation)
+        .get("/orders/{order_id}", http_error);
     let addr = SocketAddr::from(([127, 0, 0, 1], config.port));
     match run_on_runtime(config.threads, app.serve(addr)) {
         Ok(Ok(())) => ExitCode::SUCCESS,
