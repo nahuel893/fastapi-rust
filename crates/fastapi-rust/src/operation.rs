@@ -559,6 +559,9 @@ pub struct Operation {
     parameters: Vec<Parameter>,
     request_body: Option<RequestBody>,
     validation: bool,
+    /// The return type answers the `422` itself, so it documents a response
+    /// and the default `200` is not rendered.
+    validation_answer: bool,
     /// The named schemas the operation's schemas refer to.
     definitions: Definitions,
     /// The responses the handler's return type documents, by status.
@@ -769,6 +772,15 @@ impl Operation {
         self.validation = true;
     }
 
+    /// Documents that the return type answers `422 Validation Error`: the
+    /// same entry as [`may_fail_validation`](Operation::may_fail_validation),
+    /// which also counts as a documented response, so the default `200` is
+    /// no longer rendered.
+    pub(crate) fn answers_validation(&mut self) {
+        self.validation = true;
+        self.validation_answer = true;
+    }
+
     /// Documents the template parameters nobody declared as required
     /// strings: an OpenAPI operation must list every parameter of its path.
     pub(crate) fn complete(&mut self, route: &RouteInfo<'_>) {
@@ -793,7 +805,9 @@ impl Operation {
     /// `responses` lists the documented statuses in ascending order. When
     /// none is documented, it holds `200 Successful Response` without
     /// content. [`may_fail_validation`](Operation::may_fail_validation) adds
-    /// `422 Validation Error`, unless a `422` response was documented.
+    /// `422 Validation Error`, unless a `422` response was documented. A
+    /// return type that answers a [`ValidationError`](crate::ValidationError)
+    /// documents that same `422`, and then no default `200` is added.
     ///
     /// # Examples
     ///
@@ -829,7 +843,7 @@ impl Operation {
             .iter()
             .map(|(status, response)| (*status, response.to_value(*status)))
             .collect();
-        if by_status.is_empty() {
+        if by_status.is_empty() && !self.validation_answer {
             by_status.insert(200, description("Successful Response"));
         }
         if self.validation {

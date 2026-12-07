@@ -1090,6 +1090,64 @@ async fn a_validation_error_without_validated_arguments_documents_422() {
     );
 }
 
+#[tokio::test]
+async fn a_handler_that_only_answers_a_validation_error_documents_only_422() {
+    let app = || {
+        FastApi::new().get("/", || async {
+            fastapi_rust::ValidationError::new(fastapi_rust::ErrorDetail::new(
+                "missing",
+                fastapi_rust::Loc::new().key("query").key("q"),
+                "Field required",
+                Value::Null,
+            ))
+        })
+    };
+
+    assert_eq!(
+        operation(app(), "get", "/").await,
+        r#"{"responses":{"422":{"description":"Validation Error"}}}"#
+    );
+    let (status, headers, body) = send(app(), "GET", "/").await;
+    assert_eq!(
+        (status, content_type(&headers)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "application/json")
+    );
+    assert_eq!(
+        body,
+        r#"{"detail":[{"type":"missing","loc":["query","q"],"msg":"Field required","input":null}]}"#
+    );
+}
+
+#[tokio::test]
+async fn a_validation_error_beside_an_undocumented_success_documents_only_422() {
+    // As for any documented error side: nothing documents a `200`.
+    let app = FastApi::new().get("/", || async {
+        let r: Result<StatusCode, fastapi_rust::ValidationError> = Ok(StatusCode::OK);
+        r
+    });
+
+    assert_eq!(
+        operation(app, "get", "/").await,
+        r#"{"responses":{"422":{"description":"Validation Error"}}}"#
+    );
+}
+
+#[tokio::test]
+async fn validating_arguments_alone_keep_the_default_200() {
+    let app = FastApi::new().get("/items/{id}", |Path(_id): Path<u32>| async {
+        Undocumented(StatusCode::OK)
+    });
+
+    let responses = operation(app, "get", "/items/{id}").await;
+
+    assert!(
+        responses.ends_with(
+            r#""responses":{"200":{"description":"Successful Response"},"422":{"description":"Validation Error"}}}"#
+        ),
+        "{responses}"
+    );
+}
+
 /// The keys of the documented responses of the only route of `app`.
 async fn statuses(app: FastApi, method: &str, path: &str) -> Vec<String> {
     let documented: Value = serde_json::from_str(&operation(app, method, path).await).unwrap();

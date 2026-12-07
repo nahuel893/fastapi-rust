@@ -367,7 +367,10 @@ a handler may return them, as in `Result<Json<Item>, ValidationError>`. Each
 documents the statuses it can answer. `ValidationError` documents `422` by
 calling `may_fail_validation`, the same entry a validating extractor adds, so
 a route that both reads `Path<u32>` and returns a `ValidationError` lists one
-`422`. `PathRejection` adds the `500` it answers when a route's parameter
+`422`. Returned by the handler, that `422` counts as a documented response, as
+any error side does: a handler that answers only a `ValidationError` (or
+`Result<StatusCode, ValidationError>`) lists `422` alone, without the default
+`200`. (Until step 10 it also listed the default `200`.) `PathRejection` adds the `500` it answers when a route's parameter
 count does not match, and `JsonRejection` the `400` and `413` of a body that
 cannot be read and the `415` of a wrong `Content-Type`. `Infallible`, the
 error of a `Result` that cannot fail, documents nothing.
@@ -387,9 +390,6 @@ error of a `Result` that cannot fail, documents nothing.
   type that could document itself. The compiler says so ("is not a fastapi-rust
   handler", with a note naming `OperationOutput` and `Undocumented<T>`).
   Write `Undocumented<impl IntoResponse>` to keep it out of the document.
-- **A handler that returns only a `ValidationError`** still lists the default
-  `200`, next to its `422`: `may_fail_validation` is not a documented
-  response, so nothing replaces the default.
 - **`Content-Length: 0` on body-less statuses.** `Status` removes the length
   of a dropped body; `axum`'s router then writes `Content-Length: 0` for the
   empty body, which matches it. `hyper` leaves the header out on the wire for

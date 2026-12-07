@@ -41,7 +41,7 @@ const TEXT_HTML: &str = "text/html; charset=utf-8";
 /// | `()` | `200`, no content |
 /// | [`Status<CODE, T>`] | what `T` documents, under `CODE`; `CODE` without content when `T` documents no response |
 /// | `Result<T, E>` | what `T` documents and what `E` documents |
-/// | [`ValidationError`](crate::ValidationError) | `422 Validation Error`, the entry validating extractors add |
+/// | [`ValidationError`](crate::ValidationError) | `422 Validation Error`, the entry validating extractors add (a documented response: no default `200` beside it) |
 /// | [`PathRejection`](crate::PathRejection) | `422` and `500` (text) |
 /// | [`JsonRejection`](crate::JsonRejection) | `400` and `413` (text), `415` (`{"detail": string}`) and `422` |
 /// | `StatusCode`, `Response`, `(StatusCode, T)`, [`Undocumented<T>`], `Infallible` | nothing |
@@ -376,10 +376,11 @@ impl<T> OperationOutput for (StatusCode, T) {
 // fastapi-rust's own answers document what they send.
 
 // The `422` of a [`ValidationError`] is the entry the extractors that
-// validate add, so a route documents it once whoever adds it.
+// validate add, so a route documents it once whoever adds it. Answered by
+// the handler, it is a documented response: no default `200` beside it.
 impl OperationOutput for ValidationError {
     fn describe(_: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
-        operation.may_fail_validation();
+        operation.answers_validation();
         Ok(())
     }
 }
