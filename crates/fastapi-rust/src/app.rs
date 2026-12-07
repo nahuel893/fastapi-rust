@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::Request;
-use axum::http::{HeaderValue, header};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::IntoResponse;
 use axum::routing::{self, MethodRouter};
 use tokio::net::{TcpListener, ToSocketAddrs};
 
@@ -353,7 +354,11 @@ impl FastApi {
         Ok(self
             .router
             .route(OPENAPI_PATH, routing::get(serve_document))
-            .route(DOCS_PATH, routing::get(serve_page)))
+            .route(DOCS_PATH, routing::get(serve_page))
+            .fallback(|| async { detail_only(StatusCode::NOT_FOUND, NOT_FOUND_BODY) })
+            .method_not_allowed_fallback(|| async {
+                detail_only(StatusCode::METHOD_NOT_ALLOWED, METHOD_NOT_ALLOWED_BODY)
+            }))
     }
 
     /// Listens on `addr` and serves requests until the process stops.
@@ -487,4 +492,23 @@ impl FastApi {
         self.operations.insert((text, method), operation);
         Ok(Ok(()))
     }
+}
+
+/// The body FastAPI answers an unknown path with.
+const NOT_FOUND_BODY: &str = r#"{"detail":"Not Found"}"#;
+/// The body FastAPI answers a method the path does not have with.
+const METHOD_NOT_ALLOWED_BODY: &str = r#"{"detail":"Method Not Allowed"}"#;
+
+/// An error answer the router gives by itself, in the `{"detail": ...}` form
+/// of every other error, so a client parses one format. `axum` adds the
+/// `Allow` header of a `405` afterwards.
+fn detail_only(status: StatusCode, body: &'static str) -> impl IntoResponse {
+    (
+        status,
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        )],
+        body,
+    )
 }

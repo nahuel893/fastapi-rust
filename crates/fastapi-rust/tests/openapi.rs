@@ -181,7 +181,7 @@ async fn the_document_only_answers_get_and_head() {
 
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(headers[header::ALLOW], "GET,HEAD");
-    assert_eq!(body, "");
+    assert_eq!(body, r#"{"detail":"Method Not Allowed"}"#);
 }
 
 #[tokio::test]
@@ -220,7 +220,7 @@ async fn the_document_path_is_reserved_for_every_method_of_a_parameter_route() {
     );
     assert_eq!(reserved_status, StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(reserved_headers[header::ALLOW], "GET,HEAD");
-    assert_eq!(reserved_body, "");
+    assert_eq!(reserved_body, r#"{"detail":"Method Not Allowed"}"#);
     assert_eq!(other_status, StatusCode::OK);
     assert_eq!(other_body, "user route");
 }

@@ -50,8 +50,11 @@ Steps 2 and 3 explain two responses you get for free:
 
 | Situation | Response | Why |
 |-----------|----------|-----|
-| No route has this path | 404 | The tree lookup found nothing |
-| The path exists, the method does not | 405 with an `Allow` header | The path matched, but its slot for this method is empty; `Allow` lists the methods that would work (`GET,HEAD` for a `get` route) |
+| No route has this path | 404 with the body `{"detail":"Not Found"}` | The tree lookup found nothing |
+| The path exists, the method does not | 405 with an `Allow` header and the body `{"detail":"Method Not Allowed"}` | The path matched, but its slot for this method is empty; `Allow` lists the methods that would work (`GET,HEAD` for a `get` route) |
+
+Both bodies are the ones FastAPI sends, so a client reads every error of an app,
+these two included, in one `{"detail": ...}` format.
 
 ## What "a handler" means to the compiler
 

@@ -91,7 +91,7 @@ async fn unknown_path_is_404() {
     let (status, _, body) = send(app, "GET", "/missing").await;
 
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(body, "");
+    assert_eq!(body, r#"{"detail":"Not Found"}"#);
 }
 
 #[tokio::test]
@@ -102,7 +102,7 @@ async fn wrong_method_is_405_with_allow() {
 
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(headers[header::ALLOW], "GET,HEAD");
-    assert_eq!(body, "");
+    assert_eq!(body, r#"{"detail":"Method Not Allowed"}"#);
 }
 
 #[tokio::test]
@@ -687,4 +687,47 @@ mod reachability {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn an_unknown_path_is_answered_like_fastapi_does() {
+    let app = FastApi::new().get("/items", || async { "items" });
+
+    let (status, headers, body) = send(app, "GET", "/nothing").await;
+
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+    assert_eq!(body, r#"{"detail":"Not Found"}"#);
+}
+
+#[tokio::test]
+async fn a_method_the_path_does_not_have_is_answered_like_fastapi_does() {
+    let app = || {
+        FastApi::new()
+            .get("/items", || async { "items" })
+            .post("/items", || async { "created" })
+    };
+
+    let (status, headers, body) = send(app(), "DELETE", "/items").await;
+
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+    assert_eq!(body, r#"{"detail":"Method Not Allowed"}"#);
+    // The methods the path does have are still named.
+    assert_eq!(headers[header::ALLOW], "GET,HEAD,POST");
+
+    // The same holds for the paths the framework serves itself.
+    let (status, _, body) = send(app(), "POST", "/openapi.json").await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(body, r#"{"detail":"Method Not Allowed"}"#);
+}
+
+#[tokio::test]
+async fn a_head_request_to_an_unknown_path_has_no_body() {
+    let app = FastApi::new().get("/items", || async { "items" });
+
+    let (status, _, body) = send(app, "HEAD", "/nothing").await;
+
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body, "");
 }
