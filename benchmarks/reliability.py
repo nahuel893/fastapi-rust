@@ -16,8 +16,9 @@ It starts the conformance app (`conformance/app.py` for FastAPI,
    while memory is sampled. Every answer must have the expected status, and
    memory must stop growing.
 
-After each stage the app's ordinary requests are sent again; all must still
-succeed. Results go to `docs/reliability.md` and, as JSON, to
+After each stage the app's ordinary requests are sent again; each must get
+exactly its recorded status and body. The exit code is 1 when fastapi-rust
+fails any check (FastAPI is the baseline, and is only reported). Results go to `docs/reliability.md` and, as JSON, to
 `benchmarks/results/reliability.json`.
 """
 
@@ -31,6 +32,7 @@ import random
 import socket
 import sys
 import time
+import tomllib
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -51,6 +53,7 @@ FIRST_PORT = harness.FIRST_PORT + 500
 
 CONFORMANCE_DIR = harness.BENCH_DIR / "conformance"
 CONFORMANCE_BINARY = "conformance"
+RECORDED_DIR = CONFORMANCE_DIR / "rust" / "app-cases" / "http"
 REPORT_PATH = Path(
     os.environ.get("RELIABILITY_REPORT_PATH") or harness.REPO_ROOT / "docs" / "reliability.md"
 ).resolve()
@@ -94,32 +97,94 @@ class Request:
         return b"\r\n".join(lines) + b"\r\n\r\n" + (self.body or b"")
 
 
-def exchange(port: int, payload: bytes) -> str:
-    """Sends the bytes on a new connection and names what came back: the
-    status code as text, `closed` (the server closed without answering),
-    `timeout`, or `refused` (nothing listens any more)."""
+@dataclass(frozen=True)
+class Answer:
+    """What came back for one request.
+
+    `outcome` is the status code as text, or one of: `closed` (the server
+    closed without answering), `timeout`, `refused` (nothing listens any
+    more), `garbage` (bytes that are not an HTTP answer) and `truncated` (an
+    answer whose body is shorter or longer than its `Content-Length`).
+    """
+
+    outcome: str
+    body: bytes = b""
+
+
+BODYLESS = {"204", "304"}
+
+
+def parse_answer(raw: bytes, head_request: bool) -> Answer:
+    """Judges the bytes a server sent before closing the connection."""
+    if not raw:
+        return Answer("closed")
+    head, separator, body = raw.partition(b"\r\n\r\n")
+    lines = head.split(b"\r\n")
+    parts = lines[0].split(b" ", 2)
+    well_formed = (
+        len(parts) >= 2 and parts[0] in (b"HTTP/1.0", b"HTTP/1.1") and len(parts[1]) == 3 and parts[1].isdigit()
+    )
+    if not well_formed or not separator:
+        return Answer("garbage")
+    status = parts[1].decode()
+    headers = {}
+    for line in lines[1:]:
+        name, colon, value = line.partition(b":")
+        if not colon:
+            return Answer("garbage")
+        headers[name.strip().lower()] = value.strip()
+    length = headers.get(b"content-length")
+    if head_request or status in BODYLESS or status.startswith("1"):
+        return Answer(status if not body else "truncated")
+    if length is not None and (not length.isdigit() or int(length) != len(body)):
+        return Answer("truncated", body)
+    return Answer(status, body)
+
+
+def complete(raw: bytes, head_request: bool) -> bool:
+    """Whether `raw` already holds a whole answer: its headers and as many
+    body bytes as its `Content-Length` says. An answer without a length is
+    only complete when the server closes."""
+    head, separator, body = raw.partition(b"\r\n\r\n")
+    if not separator:
+        return False
+    status = head[9:12].decode(errors="replace")
+    if head_request or status in BODYLESS:
+        return True
+    for line in head.split(b"\r\n")[1:]:
+        name, _, value = line.partition(b":")
+        if name.strip().lower() == b"content-length" and value.strip().isdigit():
+            return len(body) >= int(value.strip())
+    return False
+
+
+def fetch(port: int, payload: bytes, head_request: bool = False) -> Answer:
+    """Sends the bytes on a new connection and reads one answer."""
     try:
         connection = socket.create_connection((HOST, port), timeout=ANSWER_TIMEOUT_SECONDS)
     except OSError:
-        return "refused"
+        return Answer("refused")
+    raw = b""
     with connection:
         try:
             with contextlib.suppress(BrokenPipeError, ConnectionResetError):
                 connection.sendall(payload)
-            head = b""
-            while b"\r\n" not in head:
-                chunk = connection.recv(4096)
-                if not chunk:
-                    return "closed"
-                head += chunk
+            # A server may keep the connection open after a complete answer
+            # (a broken-protocol input does not ask it to close), so reading
+            # stops at the end of the answer, not at the end of the stream.
+            while not complete(raw, head_request) and (chunk := connection.recv(65536)):
+                raw += chunk
         except TimeoutError:
-            return "timeout"
+            return Answer("timeout")
         except ConnectionResetError:
-            return "closed"
-    parts = head.split(b"\r\n", 1)[0].split()
-    if len(parts) >= 2 and parts[0].startswith(b"HTTP/") and parts[1].isdigit():
-        return parts[1].decode()
-    return "garbage"
+            # A server may reset after answering a request it stopped reading
+            # (a body over its limit); what it sent before still counts.
+            pass
+    return parse_answer(raw, head_request)
+
+
+def exchange(port: int, payload: bytes, head_request: bool = False) -> str:
+    return fetch(port, payload, head_request).outcome
 
 
 def from_case(case: dict[str, object]) -> Request:
@@ -212,7 +277,8 @@ def hostile_stage(port: int, bases: list[Request]) -> dict[str, int]:
     rng = random.Random(SEED)
     outcomes: dict[str, int] = {}
     for _ in range(HOSTILE_REQUESTS):
-        outcome = exchange(port, hostile(rng, rng.choice(bases)).encode())
+        request = hostile(rng, rng.choice(bases))
+        outcome = exchange(port, request.encode(), request.method == "HEAD")
         outcomes[outcome] = outcomes.get(outcome, 0) + 1
     return outcomes
 
@@ -257,19 +323,31 @@ ABANDONED = [
 ]
 
 
-def open_descriptors(root: int) -> int:
+def open_descriptors(server: Server) -> int:
+    """Descriptors open in the server's process tree. Fails if the server
+    is gone: a dead process has none, which would read as "no leak"."""
+    server.check_alive()
     total = 0
-    for pid in harness.process_tree(root):
-        with contextlib.suppress(OSError):
+    for pid in harness.process_tree(server.process.pid):
+        # A worker may exit between the listing and the read.
+        with contextlib.suppress(FileNotFoundError):
             total += len(os.listdir(f"/proc/{pid}/fd"))
+    if total == 0:
+        raise BenchmarkError(f"{server.label}: cannot read the server's open descriptors")
     return total
 
 
 def abandoned_stage(server: Server) -> dict[str, int]:
     """Half of the connections are closed politely, half are reset."""
-    before = open_descriptors(server.process.pid)
+    before = open_descriptors(server)
+    refused = 0
     for index in range(ABANDONED_CONNECTIONS):
-        with contextlib.suppress(OSError), socket.create_connection((HOST, server.port), timeout=5) as connection:
+        try:
+            connection = socket.create_connection((HOST, server.port), timeout=5)
+        except OSError:
+            refused += 1
+            continue
+        with connection, contextlib.suppress(OSError):
             connection.sendall(ABANDONED[index % len(ABANDONED)])
             if index % 2:
                 # SO_LINGER with a zero timeout makes close() send a reset.
@@ -277,11 +355,11 @@ def abandoned_stage(server: Server) -> dict[str, int]:
     after = before
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
-        after = open_descriptors(server.process.pid)
+        after = open_descriptors(server)
         if after <= before:
             break
         time.sleep(0.2)
-    return {"descriptors_before": before, "descriptors_after": after}
+    return {"descriptors_before": before, "descriptors_after": after, "refused": refused}
 
 
 # --- Stage 4: soak -------------------------------------------------------
@@ -328,6 +406,7 @@ def soak_stage(server: Server, oha: str) -> list[Soak]:
                 process.wait()
         if process.returncode != 0:
             raise BenchmarkError(f"{server.label}: oha failed with exit code {process.returncode}")
+        server.check_alive()
         report = json.loads(output.read_text())
         statuses = {int(code): count for code, count in (report.get("statusCodeDistribution") or {}).items()}
         errors = sum((report.get("errorDistribution") or {}).values())
@@ -340,8 +419,9 @@ def soak_stage(server: Server, oha: str) -> list[Soak]:
                 requests=sum(statuses.values()),
                 unexpected_statuses=sum(n for code, n in statuses.items() if code != scenario.expected_status),
                 transport_errors=errors,
-                requests_per_second=report["summary"]["requestsPerSec"],
-                p99_ms=report["latencyPercentiles"]["p99"] * 1000,
+                requests_per_second=(report.get("summary") or {}).get("requestsPerSec") or 0.0,
+                # `oha` reports no percentile when no request was answered.
+                p99_ms=((report.get("latencyPercentiles") or {}).get("p99") or 0.0) * 1000,
                 memory_early_bytes=early,
                 memory_end_bytes=samples[-1] if samples else 0,
             )
@@ -364,19 +444,48 @@ class Result:
     survived: bool = True
 
 
-def healthy(port: int, ordinary: list[Request]) -> int:
-    """How many of the app's ordinary requests are not answered 2xx."""
-    return sum(1 for request in ordinary if not exchange(port, request.encode()).startswith("2"))
+@dataclass(frozen=True)
+class Ordinary:
+    """A request every route must accept, with the answer recorded for it."""
+
+    request: Request
+    status: str
+    body: bytes
+
+
+def ordinary_requests() -> list[Ordinary]:
+    """The `ok-*` cases with their recorded status and body. Both apps answer
+    them byte for byte alike, so one recording serves both."""
+    found = []
+    for case in cases.build():
+        name = str(case["name"])
+        if name.startswith("ok-"):
+            recorded = tomllib.loads((RECORDED_DIR / f"{name}.toml").read_text())
+            body = (RECORDED_DIR / f"{name}.body").read_bytes()
+            found.append(Ordinary(from_case(case), str(recorded["response"]["status"]), body))
+    return found
+
+
+def healthy(port: int, ordinary: list[Ordinary]) -> int:
+    """How many ordinary requests do not get exactly their recorded status
+    and body."""
+    wrong = 0
+    for expected in ordinary:
+        answer = fetch(port, expected.request.encode())
+        if (answer.outcome, answer.body) != (expected.status, expected.body):
+            wrong += 1
+    return wrong
 
 
 def measure(app: str, port: int, binaries: dict[str, Path], oha: str) -> Result:
-    all_cases = cases.build()
-    bases = [from_case(case) for case in all_cases]
-    ordinary = [from_case(case) for case in all_cases if str(case["name"]).startswith("ok-")]
+    bases = [from_case(case) for case in cases.build()]
+    ordinary = ordinary_requests()
     command, cwd = server_command(app, port, binaries)
     result = Result(app)
     with Server(f"reliability-{app}", port, command, cwd) as server:
         server.wait_until_ready(Scenario("ready", "GET", "/", ""))
+        if healthy(port, ordinary):
+            raise BenchmarkError(f"{app}: the ordinary requests fail before any attack")
         print(f"{app}: hostile requests", flush=True)
         result.hostile = hostile_stage(port, bases)
         result.health["hostile"] = healthy(port, ordinary)
@@ -401,33 +510,71 @@ def server_errors(outcomes: dict[str, int]) -> int:
     return sum(count for outcome, count in outcomes.items() if outcome.startswith("5"))
 
 
+def answered(outcome: str) -> bool:
+    """Whether the outcome is an answer a client can act on: 2xx, 3xx, 4xx."""
+    return len(outcome) == 3 and outcome.isdigit() and outcome[0] in "234"
+
+
+def failures(result: Result) -> dict[str, int]:
+    """Everything that counts against the server, by name; empty when it
+    passed. Every count the report shows is derived from this."""
+    broken_ok = {"closed"}
+    found = {
+        "hostile requests answered 5xx": server_errors(result.hostile),
+        "hostile requests not answered": sum(
+            count for outcome, count in result.hostile.items() if not answered(outcome) and not outcome.startswith("5")
+        ),
+        "broken-protocol inputs answered 5xx": sum(1 for _, outcome in result.broken if outcome.startswith("5")),
+        "broken-protocol inputs not handled": sum(
+            1
+            for _, outcome in result.broken
+            if not answered(outcome) and outcome not in broken_ok and not outcome.startswith("5")
+        ),
+        "ordinary requests failing after an attack": sum(result.health.values()),
+        "connections refused while clients abandoned theirs": result.abandoned.get("refused", 0),
+        "descriptors leaked": max(
+            0, result.abandoned.get("descriptors_after", 0) - result.abandoned.get("descriptors_before", 0)
+        ),
+        "soak requests with the wrong status": sum(soak.unexpected_statuses for soak in result.soak),
+        "soak transport errors": sum(soak.transport_errors for soak in result.soak),
+        "soak routes that answered nothing": sum(1 for soak in result.soak if soak.requests == 0),
+        "server process died": 0 if result.survived else 1,
+    }
+    return {name: count for name, count in found.items() if count}
+
+
 def report(results: list[Result], oha: str) -> str:
     out = [
         "# Reliability",
         "",
         "Generated by `benchmarks/reliability.py`; do not edit by hand. The method is in",
-        "the docstring of that script and in the reliability section of the `README.md`.",
+        "the docstring of that script.",
         "",
         f"Run on {datetime.datetime.now(datetime.UTC):%Y-%m-%d}, seed {SEED}, one server process per app.",
         "",
-        harness.environment_tables(oha),
+        harness.environment_tables(oha).split("## Settings")[0].rstrip(),
         "",
         "## Hostile requests",
         "",
-        f"{HOSTILE_REQUESTS} damaged requests, each on its own connection. A 5xx, a timeout or a",
-        "connection closed without an answer is a failure of the server.",
+        f"{HOSTILE_REQUESTS} damaged requests, each on its own connection. Anything but a complete 2xx, 3xx",
+        "or 4xx answer is a failure of the server.",
         "",
-        "| App | 2xx | 3xx | 4xx | 5xx | Closed without answer | Timeout | Ordinary requests failing afterwards |",
-        "|---|---|---|---|---|---|---|---|",
+        "| App | 2xx | 3xx | 4xx | 5xx | Closed without answer | Timeout | Other | Ordinary requests failing afterwards |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for result in results:
         by_class = {digit: 0 for digit in "2345"}
+        other = 0
         for outcome, count in result.hostile.items():
-            if outcome[0] in by_class and outcome.isdigit():
+            if len(outcome) == 3 and outcome.isdigit() and outcome[0] in by_class:
                 by_class[outcome[0]] += count
+            elif outcome not in ("closed", "timeout"):
+                # Refused connections, bytes that are not HTTP, truncated answers.
+                other += count
         out.append(
             f"| {result.app} | {by_class['2']} | {by_class['3']} | {by_class['4']} | {by_class['5']} "
-            f"| {result.hostile.get('closed', 0)} | {result.hostile.get('timeout', 0)} | {result.health['hostile']} |"
+            f"| {result.hostile.get('closed', 0)} | {result.hostile.get('timeout', 0)} | {other} "
+            f"| {result.health['hostile']} |"
         )
     out += ["", "Status codes received:", ""]
     for result in results:
@@ -451,13 +598,13 @@ def report(results: list[Result], oha: str) -> str:
         "",
         f"{ABANDONED_CONNECTIONS} clients send part of a request and leave, half of them with a reset.",
         "",
-        "| App | Open descriptors before | Open descriptors after | Ordinary requests failing afterwards |",
-        "|---|---|---|---|",
+        "| App | Open descriptors before | Open descriptors after | Connections refused | Ordinary requests failing afterwards |",
+        "|---|---|---|---|---|",
     ]
     for result in results:
         out.append(
             f"| {result.app} | {result.abandoned['descriptors_before']} | {result.abandoned['descriptors_after']} "
-            f"| {result.health['abandoned']} |"
+            f"| {result.abandoned['refused']} | {result.health['abandoned']} |"
         )
     out += [
         "",
@@ -477,14 +624,11 @@ def report(results: list[Result], oha: str) -> str:
                 f"| {soak.unexpected_statuses} | {soak.transport_errors} | {soak.requests_per_second:,.0f} "
                 f"| {soak.p99_ms:.2f} | {megabytes(soak.memory_early_bytes)} | {megabytes(soak.memory_end_bytes)} |"
             )
-    out += ["", "## Summary", "", "| App | Server errors (5xx) | Timeouts | Process survived |", "|---|---|---|---|"]
+    out += ["", "## Summary", "", "| App | Verdict | Failures |", "|---|---|---|"]
     for result in results:
-        broken_5xx = sum(1 for _, outcome in result.broken if outcome.startswith("5"))
-        timeouts = result.hostile.get("timeout", 0) + sum(1 for _, outcome in result.broken if outcome == "timeout")
-        out.append(
-            f"| {result.app} | {server_errors(result.hostile) + broken_5xx} | {timeouts} "
-            f"| {'yes' if result.survived else 'no'} |"
-        )
+        found = failures(result)
+        listed = "; ".join(f"{count} {name}" for name, count in found.items()) or "none"
+        out.append(f"| {result.app} | {'fail' if found else 'pass'} | {listed} |")
     return "\n".join(out) + "\n"
 
 
@@ -498,6 +642,11 @@ def main() -> int:
         JSON_PATH.write_text(json.dumps([asdict(result) for result in results], indent=2) + "\n")
         REPORT_PATH.write_text(report(results, oha))
         print(f"Wrote {REPORT_PATH}", flush=True)
+        # FastAPI is the baseline; the subject of the benchmark is fastapi-rust.
+        subject = failures(results[0])
+        if subject:
+            print(f"\n{APPS[0]} failed: {subject}", file=sys.stderr)
+            return 1
     except BenchmarkError as error:
         print(f"\nerror: {error}", file=sys.stderr)
         return 1
