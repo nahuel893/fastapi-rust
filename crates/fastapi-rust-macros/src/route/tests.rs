@@ -1,0 +1,381 @@
+//! What the route attributes accept, what they reject, where their errors
+//! point, and what they expand to.
+//!
+//! The tests parse source text, so every span has a position, and check
+//! the message of each error and the text it points at.
+
+// A failed `unwrap` is a failed test.
+#![allow(clippy::unwrap_used)]
+
+use std::str::FromStr;
+
+use proc_macro2::TokenStream;
+
+use super::{Method, expand, parse};
+use crate::path_template::PathTemplate;
+
+fn tokens(source: &str) -> TokenStream {
+    TokenStream::from_str(source).unwrap()
+}
+
+/// The text of `tokens` without whitespace, so that two token streams
+/// compare equal whatever spacing their punctuation was printed with.
+fn compact(tokens: &TokenStream) -> String {
+    tokens.to_string().split_whitespace().collect()
+}
+
+/// Every error `#[get(args)]` reports on `item`, as (message, the source
+/// text it points at), in order.
+fn errors(args: &str, item: &str) -> Vec<(String, String)> {
+    let Err(error) = parse(Method::Get, tokens(args), tokens(item)) else {
+        return Vec::new();
+    };
+    error
+        .into_iter()
+        .map(|error| {
+            let text = error.span().source_text().unwrap_or_default();
+            (error.to_string(), text)
+        })
+        .collect()
+}
+
+/// The one error `#[get(args)]` reports on `item`.
+fn error(args: &str, item: &str) -> (String, String) {
+    let mut errors = errors(args, item);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    errors.remove(0)
+}
+
+const HANDLER: &str = "async fn read_item() -> String { String::new() }";
+
+// Accepted: what each attribute expands to.
+
+#[test]
+fn the_expansion_is_the_function_and_a_route_that_calls_the_engine() {
+    let expanded = expand(
+        Method::Get,
+        tokens(r#""/items/{id}""#),
+        tokens("async fn read_item(Path(id): Path<u32>) -> String { id.to_string() }"),
+    );
+
+    let expected = tokens(
+        r#"
+        async fn read_item(Path(id): Path<u32>) -> String { id.to_string() }
+
+        #[doc = "The route `GET /items/{id}`, handled by `read_item`: register it with `FastApi::add_route::<read_item>()`."]
+        #[allow(non_camel_case_types)]
+        struct read_item {}
+
+        impl ::fastapi_rust::Route for read_item {
+            fn register(app: ::fastapi_rust::FastApi) -> ::fastapi_rust::FastApi {
+                ::fastapi_rust::FastApi::get(app, "/items/{id}", read_item)
+            }
+        }
+        "#,
+    );
+    assert_eq!(compact(&expanded), compact(&expected));
+}
+
+#[test]
+fn each_attribute_calls_the_engine_method_of_its_name() {
+    for (method, call, http) in [
+        (Method::Get, "FastApi::get(", "GET"),
+        (Method::Post, "FastApi::post(", "POST"),
+        (Method::Put, "FastApi::put(", "PUT"),
+        (Method::Patch, "FastApi::patch(", "PATCH"),
+        (Method::Delete, "FastApi::delete(", "DELETE"),
+    ] {
+        let expanded = compact(&expand(method, tokens(r#""/items""#), tokens(HANDLER)));
+
+        assert!(expanded.contains(call), "{expanded}");
+        assert!(expanded.contains(&format!("`{http}/items`")), "{expanded}");
+    }
+}
+
+#[test]
+fn attributes_documentation_and_visibility_are_kept() {
+    let expanded = compact(&expand(
+        Method::Get,
+        tokens(r#""/""#),
+        tokens(
+            "/// Reads the item.\n#[must_use]\n#[cfg(feature = \"items\")]\npub(crate) async fn read_item() -> String { String::new() }",
+        ),
+    ));
+
+    let function = compact(&tokens(
+        "/// Reads the item.\n#[must_use]\n#[cfg(feature = \"items\")]\npub(crate) async fn read_item()",
+    ));
+    assert!(expanded.starts_with(&function), "{expanded}");
+    // The route goes wherever the function goes: same visibility, same
+    // `cfg`, so a disabled handler leaves no route naming it.
+    assert!(
+        expanded.contains(r#"#[cfg(feature="items")]#[doc="Theroute"#),
+        "{expanded}"
+    );
+    assert!(
+        expanded.contains("pub(crate)structread_item{}"),
+        "{expanded}"
+    );
+    assert!(
+        expanded.contains(&compact(&tokens(
+            "#[cfg(feature = \"items\")] impl ::fastapi_rust::Route"
+        ))),
+        "{expanded}"
+    );
+}
+
+#[test]
+fn a_deprecated_handler_is_registered_without_a_warning() {
+    let expanded = compact(&expand(
+        Method::Get,
+        tokens(r#""/""#),
+        tokens(&format!("#[deprecated] {HANDLER}")),
+    ));
+    assert!(
+        expanded.contains("#[allow(deprecated)]impl::fastapi_rust::Route"),
+        "{expanded}"
+    );
+
+    let expanded = compact(&expand(Method::Get, tokens(r#""/""#), tokens(HANDLER)));
+    assert!(!expanded.contains("deprecated"), "{expanded}");
+}
+
+#[test]
+fn raw_identifiers_are_named_without_their_prefix_in_the_documentation() {
+    let expanded = expand(
+        Method::Get,
+        tokens(r#""/""#),
+        tokens("async fn r#type() -> String { String::new() }"),
+    );
+    let expanded = expanded.to_string();
+
+    assert!(expanded.contains("handled by `type`"), "{expanded}");
+    assert!(expanded.contains("struct r#type"), "{expanded}");
+}
+
+// Rejected: the argument.
+
+#[test]
+fn a_missing_path_is_rejected() {
+    assert_eq!(
+        error("", HANDLER).0,
+        r#"`#[get]` needs the route path, as in `#[get("/items/{id}")]`"#
+    );
+}
+
+#[test]
+fn an_argument_that_is_not_a_string_literal_is_rejected_at_it() {
+    let message =
+        r#"the route path must be a string literal, as in `#[get("/items/{id}")]`"#.to_owned();
+    for (args, text) in [
+        ("42", "42"),
+        ("PATH", "PATH"),
+        (r#"b"/items""#, r#"b"/items""#),
+        ("concat!(\"/a\", \"/b\")", "concat"),
+        (r#"path = "/items""#, "path"),
+    ] {
+        assert_eq!(
+            error(args, HANDLER),
+            (message.clone(), text.to_owned()),
+            "{args}"
+        );
+    }
+}
+
+#[test]
+fn anything_after_the_path_is_rejected_at_its_first_token() {
+    let message = "`#[get]` takes the route path only: remove what follows it".to_owned();
+    for (args, text) in [
+        (r#""/a", "/b""#, ","),
+        (r#""/a","#, ","),
+        (r#""/a" tags"#, "tags"),
+    ] {
+        assert_eq!(
+            error(args, HANDLER),
+            (message.clone(), text.to_owned()),
+            "{args}"
+        );
+    }
+}
+
+#[test]
+fn a_suffixed_string_is_rejected_at_it() {
+    assert_eq!(
+        error(r#""/a"suffix"#, HANDLER),
+        (
+            "the route path cannot have a suffix: write it as a plain string literal".to_owned(),
+            r#""/a"suffix"#.to_owned()
+        )
+    );
+}
+
+/// Templates on both sides of each rule of `PathTemplate`'s grammar.
+const TEMPLATES: [&str; 27] = [
+    "/",
+    "/items",
+    "/items/",
+    "/a//b",
+    "/items/{id}",
+    "/users/{user_id}/items/{item_id}",
+    "/{_x9}",
+    "/a-._~!$&'()*+,;=:@",
+    "/v1:@x",
+    "",
+    "items",
+    "/{id",
+    "/id}",
+    "/{{id}}",
+    "/{}",
+    "/{9id}",
+    "/{file_path:path}",
+    "/item-{id}",
+    "/{a}-{b}",
+    "/{id}/{id}",
+    "/a b",
+    "/a?b",
+    "/caf\u{e9}",
+    "/%20",
+    "/:id",
+    "/*rest",
+    "/{a}/{b}/{c}/{d}/{e}/{f}/{g}/{h}/{i}/{j}/{k}/{l}/{m}/{n}/{o}/{p}/{q}/{r}/{s}/{t}/{u}/{v}/{w}/{x}/{y}/{z}",
+];
+
+#[test]
+fn the_path_is_checked_by_the_grammar_the_app_checks_at_build_time() {
+    for template in TEMPLATES {
+        let literal = format!("{template:?}");
+        let found = errors(&literal, HANDLER);
+
+        match PathTemplate::parse(template) {
+            Ok(_) => assert_eq!(found, [], "{template}"),
+            Err(runtime) => assert_eq!(
+                found,
+                [(format!("invalid route path: {runtime}"), literal.clone())],
+                "{template}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn the_grammar_table_has_valid_and_invalid_templates() {
+    let valid = TEMPLATES
+        .iter()
+        .filter(|template| PathTemplate::parse(template).is_ok())
+        .count();
+
+    assert_eq!(valid, 9);
+}
+
+#[test]
+fn a_raw_string_path_is_read_as_its_value() {
+    assert_eq!(errors(r##"r#"/items/{id}"#"##, HANDLER), []);
+}
+
+// Rejected: the item.
+
+#[test]
+fn a_function_that_is_not_async_is_rejected_at_fn() {
+    assert_eq!(
+        error(r#""/""#, "fn read_item() -> String { String::new() }"),
+        (
+            "a route handler must be an `async fn`: write `async fn read_item(..)`".to_owned(),
+            "fn".to_owned()
+        )
+    );
+}
+
+#[test]
+fn qualifiers_a_handler_cannot_have_are_rejected_at_their_keyword() {
+    for (item, message, text) in [
+        (
+            "const async fn read_item() {}",
+            "a route handler cannot be a `const fn`: remove `const`",
+            "const",
+        ),
+        (
+            "async unsafe fn read_item() {}",
+            "a route handler cannot be `unsafe`: the router calls it with no way to uphold its safety contract; remove `unsafe` and keep the `unsafe` block inside the body",
+            "unsafe",
+        ),
+        (
+            r#"async extern "C" fn read_item() {}"#,
+            "a route handler cannot have an ABI: remove `extern`",
+            r#"extern "C""#,
+        ),
+    ] {
+        assert_eq!(
+            error(r#""/""#, item),
+            (message.to_owned(), text.to_owned()),
+            "{item}"
+        );
+    }
+}
+
+#[test]
+fn a_method_is_rejected_at_its_receiver() {
+    let message = "a route handler is a free function, not a method: move it out of the `impl` block and take what it needs as arguments";
+    for (item, text) in [
+        ("async fn read_item(&self) {}", "&self"),
+        ("async fn read_item(self: Arc<Self>) {}", "self: Arc<Self>"),
+    ] {
+        assert_eq!(
+            error(r#""/""#, item),
+            (message.to_owned(), text.to_owned()),
+            "{item}"
+        );
+    }
+}
+
+#[test]
+fn a_generic_handler_is_rejected_at_its_parameters() {
+    let message = "a route handler cannot be generic: a route needs one concrete function; register an instance by hand, as in `app.get(path, read_item::<u32>)`";
+    for (item, text) in [
+        ("async fn read_item<T>() {}", "<T>"),
+        ("async fn read_item<'a>() {}", "<'a>"),
+        (
+            "async fn read_item() where String: Clone {}",
+            "where String: Clone",
+        ),
+    ] {
+        assert_eq!(
+            error(r#""/""#, item),
+            (message.to_owned(), text.to_owned()),
+            "{item}"
+        );
+    }
+}
+
+#[test]
+fn an_item_that_is_not_a_function_is_rejected_at_it() {
+    for item in ["struct Item {}", "const ID: u32 = 1;", "mod items {}"] {
+        assert_eq!(
+            error(r#""/""#, item),
+            (
+                "`#[get]` goes on the `async fn` that handles the route".to_owned(),
+                item.to_owned()
+            ),
+            "{item}"
+        );
+    }
+}
+
+#[test]
+fn every_problem_is_reported_in_source_order() {
+    let found: Vec<String> = errors(r#""items""#, "const fn read_item<T>(&self) {}")
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect();
+
+    assert_eq!(found, [r#""items""#, "const", "fn", "<T>", "&self"]);
+}
+
+#[test]
+fn a_rejected_route_keeps_the_function_and_adds_no_route() {
+    let item = "fn read_item() -> String { String::new() }";
+    let expanded = compact(&expand(Method::Get, tokens(r#""items""#), tokens(item)));
+
+    assert!(expanded.starts_with("::core::compile_error!"), "{expanded}");
+    assert!(expanded.ends_with(&compact(&tokens(item))), "{expanded}");
+    assert!(!expanded.contains("::fastapi_rust"), "{expanded}");
+}

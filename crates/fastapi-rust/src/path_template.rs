@@ -4,6 +4,11 @@
 //! `proofs/FastapiRustProofs/PathTemplate.lean`, which follows the functions of
 //! this file one by one; keep both in step when changing either.
 //!
+//! `fastapi-rust-macros` compiles this file too (`#[path]` module), so that
+//! `#[get("/...")]` rejects at compile time exactly the paths the app rejects
+//! at build time. Keep it free of other `crate::` items: there is no
+//! `fastapi-rust` around it in the macro crate.
+//!
 //! The grammar:
 //!
 //! - A template starts with `/` and is split on `/` into segments.

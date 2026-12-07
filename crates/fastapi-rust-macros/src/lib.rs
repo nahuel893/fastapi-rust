@@ -2,10 +2,21 @@
 //!
 //! Rust requires procedural macros to live in a crate of their own, so they
 //! are kept here and re-exported by the `fastapi-rust` crate: use them as
-//! `fastapi_rust::Schema`, never from this crate directly. The route
-//! attributes (`#[get("/...")]`) arrive in roadmap step 13.
+//! `fastapi_rust::Schema` and `fastapi_rust::get`, never from this crate
+//! directly.
 
 mod derive_schema;
+// The path grammar of the app, compiled here too, so that the route
+// attributes check a path by the very rules the app applies when the route
+// is registered. A proc-macro crate cannot use items of `fastapi-rust` (that
+// crate depends on this one), so the file is shared instead. Only `parse`
+// and the error's `Display` are used here.
+#[allow(dead_code)]
+#[path = "../../fastapi-rust/src/path_template.rs"]
+mod path_template;
+mod route;
+
+use route::Method;
 
 /// Derives `fastapi_rust::Schema` for a struct with named fields.
 ///
@@ -151,4 +162,207 @@ mod derive_schema;
 #[proc_macro_derive(Schema)]
 pub fn derive_schema(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     derive_schema::derive_schema(input.into()).into()
+}
+
+/// Declares the handler of `GET` requests to a path: `#[get("/items/{id}")]`,
+/// the `@app.get("/items/{item_id}")` of FastAPI.
+///
+/// The function is left as it is, an ordinary `async fn` that can still be
+/// called directly or registered by hand. Next to it, the attribute
+/// generates a type with the same name (types and functions live in
+/// separate namespaces, so the two do not clash) implementing
+/// `fastapi_rust::Route`, so that `app.add_route::<read_item>()` registers
+/// the route. Registering it calls `FastApi::get(app, "/items/{id}",
+/// read_item)`, the call written by hand: the route is checked, documented
+/// and served exactly like a hand-registered one.
+///
+/// For `#[get("/items/{id}")]` on `read_item`, the generated code is:
+///
+/// ```text
+/// #[doc = "The route `GET /items/{id}`, handled by `read_item`: ..."]
+/// #[allow(non_camel_case_types)]
+/// struct read_item {}
+///
+/// impl ::fastapi_rust::Route for read_item {
+///     fn register(app: ::fastapi_rust::FastApi) -> ::fastapi_rust::FastApi {
+///         ::fastapi_rust::FastApi::get(app, "/items/{id}", read_item)
+///     }
+/// }
+/// ```
+///
+/// The type takes the function's visibility and `cfg` attributes, so a
+/// route declared in a module is registered as
+/// `app.add_route::<handlers::read_item>()`.
+///
+/// # Compile-time checks
+///
+/// The attribute takes one string literal, the path, and nothing else. The
+/// path is checked by the grammar the app applies at run time (see
+/// `fastapi_rust::PathTemplate`), so an invalid path is a compile error at
+/// the literal. The function must be a free `async fn`: not `const`,
+/// `unsafe` or `extern`, not a method taking `self`, and not generic. What
+/// the app checks when the route is registered (a duplicate route, a
+/// reserved path, a `Path<T>` that does not match the template, ...) is
+/// still reported by `FastApi::into_router`, as for a hand-registered route.
+///
+/// # Limits
+///
+/// - A generic handler is rejected: the route needs one concrete function.
+///   Register an instance by hand, `app.get(path, handler::<u32>)`.
+/// - Closures cannot carry attributes; register them by hand.
+/// - The attribute goes on a free function. On an associated function of an
+///   `impl` block, the generated type and impl cannot be placed, and the
+///   compiler rejects them.
+/// - A type named like the handler must not already exist in the same
+///   module.
+///
+/// # Examples
+///
+/// ```
+/// use fastapi_rust::{FastApi, Path, get};
+///
+/// #[get("/items/{id}")]
+/// async fn read_item(Path(id): Path<u32>) -> String {
+///     format!("item {id}")
+/// }
+///
+/// let router = FastApi::new().add_route::<read_item>().into_router()?;
+/// # Ok::<(), fastapi_rust::BuildError>(())
+/// ```
+///
+/// An invalid path does not compile:
+///
+/// ```compile_fail
+/// use fastapi_rust::get;
+///
+/// #[get("/items/{id")]
+/// async fn read_item() {}
+/// ```
+///
+/// Nor does a function that is not `async`:
+///
+/// ```compile_fail
+/// use fastapi_rust::get;
+///
+/// #[get("/")]
+/// fn root() -> &'static str {
+///     "Hello World"
+/// }
+/// ```
+#[proc_macro_attribute]
+pub fn get(
+    args: proc_macro::TokenStream,
+    item: proc_macro::TokenStream,
+) -> proc_macro::TokenStream {
+    route::expand(Method::Get, args.into(), item.into()).into()
+}
+
+/// Declares the handler of `POST` requests to a path: `#[post("/items")]`,
+/// the `@app.post("/items")` of FastAPI.
+///
+/// Registered with `app.add_route::<create_item>()`, which calls
+/// `FastApi::post`. Same checks and limits as `#[get]`.
+///
+/// # Examples
+///
+/// ```
+/// use fastapi_rust::{FastApi, post};
+///
+/// #[post("/items")]
+/// async fn create_item() -> &'static str {
+///     "created"
+/// }
+///
+/// let router = FastApi::new().add_route::<create_item>().into_router()?;
+/// # Ok::<(), fastapi_rust::BuildError>(())
+/// ```
+#[proc_macro_attribute]
+pub fn post(
+    args: proc_macro::TokenStream,
+    item: proc_macro::TokenStream,
+) -> proc_macro::TokenStream {
+    route::expand(Method::Post, args.into(), item.into()).into()
+}
+
+/// Declares the handler of `PUT` requests to a path:
+/// `#[put("/items/{id}")]`, the `@app.put("/items/{item_id}")` of FastAPI.
+///
+/// Registered with `app.add_route::<replace_item>()`, which calls
+/// `FastApi::put`. Same checks and limits as `#[get]`.
+///
+/// # Examples
+///
+/// ```
+/// use fastapi_rust::{FastApi, Path, put};
+///
+/// #[put("/items/{id}")]
+/// async fn replace_item(Path(id): Path<u32>) -> String {
+///     format!("replaced {id}")
+/// }
+///
+/// let router = FastApi::new().add_route::<replace_item>().into_router()?;
+/// # Ok::<(), fastapi_rust::BuildError>(())
+/// ```
+#[proc_macro_attribute]
+pub fn put(
+    args: proc_macro::TokenStream,
+    item: proc_macro::TokenStream,
+) -> proc_macro::TokenStream {
+    route::expand(Method::Put, args.into(), item.into()).into()
+}
+
+/// Declares the handler of `PATCH` requests to a path:
+/// `#[patch("/items/{id}")]`, the `@app.patch("/items/{item_id}")` of
+/// FastAPI.
+///
+/// Registered with `app.add_route::<update_item>()`, which calls
+/// `FastApi::patch`. Same checks and limits as `#[get]`.
+///
+/// # Examples
+///
+/// ```
+/// use fastapi_rust::{FastApi, Path, patch};
+///
+/// #[patch("/items/{id}")]
+/// async fn update_item(Path(id): Path<u32>) -> String {
+///     format!("updated {id}")
+/// }
+///
+/// let router = FastApi::new().add_route::<update_item>().into_router()?;
+/// # Ok::<(), fastapi_rust::BuildError>(())
+/// ```
+#[proc_macro_attribute]
+pub fn patch(
+    args: proc_macro::TokenStream,
+    item: proc_macro::TokenStream,
+) -> proc_macro::TokenStream {
+    route::expand(Method::Patch, args.into(), item.into()).into()
+}
+
+/// Declares the handler of `DELETE` requests to a path:
+/// `#[delete("/items/{id}")]`, the `@app.delete("/items/{item_id}")` of
+/// FastAPI.
+///
+/// Registered with `app.add_route::<delete_item>()`, which calls
+/// `FastApi::delete`. Same checks and limits as `#[get]`.
+///
+/// # Examples
+///
+/// ```
+/// use fastapi_rust::{FastApi, Path, delete};
+///
+/// #[delete("/items/{id}")]
+/// async fn delete_item(Path(id): Path<u32>) -> String {
+///     format!("deleted {id}")
+/// }
+///
+/// let router = FastApi::new().add_route::<delete_item>().into_router()?;
+/// # Ok::<(), fastapi_rust::BuildError>(())
+/// ```
+#[proc_macro_attribute]
+pub fn delete(
+    args: proc_macro::TokenStream,
+    item: proc_macro::TokenStream,
+) -> proc_macro::TokenStream {
+    route::expand(Method::Delete, args.into(), item.into()).into()
 }

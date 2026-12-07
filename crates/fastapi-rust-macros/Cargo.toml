@@ -14,7 +14,8 @@ workspace = true
 [dependencies]
 proc-macro2 = "1"
 quote = "1"
-syn = "2"
+# `full` parses whole items: the route attributes read a function.
+syn = { version = "2", features = ["full"] }
 
 [dev-dependencies]
 # The examples in the documentation use the macro through `fastapi_rust`,

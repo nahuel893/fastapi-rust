@@ -1,0 +1,223 @@
+//! The route attributes (`#[get]`, `#[post]`, ...), through the public API:
+//! a route they declare is the route `FastApi::get` and friends register
+//! by hand, in the document and in every answer.
+
+// The helpers below are not `#[test]` functions, so clippy's test exemption
+// does not reach them. A failed `unwrap` there is a failed test.
+#![allow(clippy::unwrap_used)]
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use fastapi_rust::{
+    FastApi, Json, Method, Path, RouteError, Schema, delete, get, patch, post, put,
+};
+use http_body_util::BodyExt;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tower::ServiceExt;
+
+#[derive(Schema, Serialize, Deserialize)]
+struct Item {
+    name: String,
+    price: f64,
+}
+
+/// Reads one item.
+#[get("/items/{id}")]
+async fn read_item(Path(id): Path<u32>) -> String {
+    format!("item {id}")
+}
+
+#[post("/items")]
+async fn create_item(Json(item): Json<Item>) -> Json<Item> {
+    Json(item)
+}
+
+#[put("/items/{id}")]
+async fn replace_item(Path(id): Path<u32>, Json(item): Json<Item>) -> String {
+    format!("replaced {id} with {}", item.name)
+}
+
+#[patch("/items/{id}")]
+async fn update_item(Path(id): Path<u32>) -> String {
+    format!("updated {id}")
+}
+
+#[delete("/items/{id}")]
+async fn delete_item(Path(id): Path<u32>) -> String {
+    format!("deleted {id}")
+}
+
+/// Handlers in a module of their own, registered from outside it.
+mod handlers {
+    use fastapi_rust::get;
+
+    #[get("/health")]
+    pub(crate) async fn health() -> &'static str {
+        "ok"
+    }
+
+    /// Named like the argument of the generated `register`.
+    #[get("/app")]
+    pub(crate) async fn app() -> &'static str {
+        "app"
+    }
+}
+
+fn by_macro() -> FastApi {
+    FastApi::new()
+        .add_route::<read_item>()
+        .add_route::<create_item>()
+        .add_route::<replace_item>()
+        .add_route::<update_item>()
+        .add_route::<delete_item>()
+}
+
+fn by_hand() -> FastApi {
+    FastApi::new()
+        .get("/items/{id}", read_item)
+        .post("/items", create_item)
+        .put("/items/{id}", replace_item)
+        .patch("/items/{id}", update_item)
+        .delete("/items/{id}", delete_item)
+}
+
+/// Sends one request in-process and returns the status and the body.
+async fn send(router: Router, request: Request<Body>) -> (StatusCode, String) {
+    let response = router.oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+fn request(method: &str, uri: &str, body: Option<&str>) -> Request<Body> {
+    let builder = Request::builder().method(method).uri(uri);
+    match body {
+        Some(body) => builder
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_owned()))
+            .unwrap(),
+        None => builder.body(Body::empty()).unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn a_declared_route_publishes_the_document_of_the_hand_written_route() {
+    let by_macro = send(
+        by_macro().into_router().unwrap(),
+        request("GET", "/openapi.json", None),
+    )
+    .await;
+    let by_hand = send(
+        by_hand().into_router().unwrap(),
+        request("GET", "/openapi.json", None),
+    )
+    .await;
+
+    assert_eq!(by_macro, by_hand);
+    let document: Value = serde_json::from_str(&by_macro.1).unwrap();
+    let methods = |path: &str| -> Vec<String> {
+        document["paths"][path]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect()
+    };
+    assert_eq!(methods("/items"), ["post"]);
+    assert_eq!(methods("/items/{id}"), ["get", "put", "delete", "patch"]);
+}
+
+#[tokio::test]
+async fn a_declared_route_answers_as_the_hand_written_route() {
+    let item = r#"{"name":"Foo","price":3.5}"#;
+    let cases = [
+        ("GET", "/items/3", None, StatusCode::OK),
+        ("GET", "/items/abc", None, StatusCode::UNPROCESSABLE_ENTITY),
+        ("HEAD", "/items/3", None, StatusCode::OK),
+        ("POST", "/items", Some(item), StatusCode::OK),
+        (
+            "POST",
+            "/items",
+            Some(r#"{"name":"Foo"}"#),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        ("PUT", "/items/3", Some(item), StatusCode::OK),
+        (
+            "PUT",
+            "/items/abc",
+            Some("{}"),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        ("PATCH", "/items/3", None, StatusCode::OK),
+        ("DELETE", "/items/3", None, StatusCode::OK),
+        ("DELETE", "/items", None, StatusCode::METHOD_NOT_ALLOWED),
+    ];
+
+    for (method, uri, body, status) in cases {
+        let by_macro = send(
+            by_macro().into_router().unwrap(),
+            request(method, uri, body),
+        )
+        .await;
+        let by_hand = send(by_hand().into_router().unwrap(), request(method, uri, body)).await;
+
+        assert_eq!(by_macro.0, status, "{method} {uri}: {}", by_macro.1);
+        assert_eq!(by_macro, by_hand, "{method} {uri}");
+    }
+}
+
+#[tokio::test]
+async fn the_annotated_function_stays_an_ordinary_function() {
+    assert_eq!(read_item(Path(3)).await, "item 3");
+    assert_eq!(delete_item(Path(4)).await, "deleted 4");
+}
+
+#[tokio::test]
+async fn a_route_declared_in_a_module_is_registered_by_its_path() {
+    let router = FastApi::new()
+        .add_route::<handlers::health>()
+        .add_route::<handlers::app>()
+        .into_router()
+        .unwrap();
+
+    assert_eq!(
+        send(router.clone(), request("GET", "/health", None)).await,
+        (StatusCode::OK, "ok".to_owned())
+    );
+    assert_eq!(
+        send(router, request("GET", "/app", None)).await,
+        (StatusCode::OK, "app".to_owned())
+    );
+}
+
+#[test]
+fn the_engine_still_reports_what_it_checks_at_build_time() {
+    let errors = FastApi::new()
+        .add_route::<read_item>()
+        .get("/items/{id}", read_item)
+        .add_route::<reserved>()
+        .into_router()
+        .unwrap_err();
+
+    assert_eq!(
+        errors.errors(),
+        [
+            RouteError::DuplicateRoute {
+                method: Method::Get,
+                path: "/items/{id}".to_owned(),
+            },
+            RouteError::ReservedPath {
+                method: Method::Get,
+                path: "/docs".to_owned(),
+            },
+        ]
+    );
+}
+
+/// A valid template the app reserves: the macro leaves that to the app.
+#[get("/docs")]
+async fn reserved() -> &'static str {
+    "mine"
+}

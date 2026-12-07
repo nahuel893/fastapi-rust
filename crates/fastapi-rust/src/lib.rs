@@ -50,6 +50,7 @@ mod path_template;
 mod query;
 mod registry;
 mod response;
+mod route;
 mod schema;
 mod validation;
 
@@ -80,4 +81,8 @@ pub use schema::{JsonSchema, Schema};
 // The derive lives in the macro namespace, so `use fastapi_rust::Schema;`
 // brings both the trait and the derive.
 pub use fastapi_rust_macros::Schema;
+pub use route::Route;
 pub use validation::{ErrorDetail, Loc, LocSegment, ValidationError};
+// The route attributes, `#[get("/...")]` and the others: sugar over the
+// methods of `FastApi` named after them.
+pub use fastapi_rust_macros::{delete, get, patch, post, put};

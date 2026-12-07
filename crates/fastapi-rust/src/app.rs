@@ -17,6 +17,7 @@ use crate::openapi::{self, OPENAPI_PATH};
 use crate::operation::{Operation, OperationError, RouteInfo};
 use crate::path_template::PathTemplate;
 use crate::registry::{Method, RegistryError, RouteRegistry};
+use crate::route::Route;
 
 /// How a handler describes its operation: [`Endpoint::describe`] of its type.
 type Describe = fn(&RouteInfo<'_>, &mut Operation) -> Result<(), OperationError>;
@@ -253,6 +254,31 @@ impl FastApi {
             H::describe,
             routing::delete(move |request: Request| handler.call(request)),
         )
+    }
+
+    /// Registers a route declared on its handler with a route attribute:
+    /// [`get`](crate::get), [`post`](crate::post), [`put`](crate::put),
+    /// [`patch`](crate::patch) or [`delete`](crate::delete).
+    ///
+    /// Name the route by its handler's name. It is registered by the same
+    /// call written by hand (`#[get("/items/{id}")]` on `read_item` calls
+    /// `get("/items/{id}", read_item)`), so the same rules apply and the
+    /// same errors are recorded; see [`Route`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fastapi_rust::{FastApi, Path, get};
+    ///
+    /// #[get("/items/{id}")]
+    /// async fn read_item(Path(id): Path<u32>) -> String {
+    ///     format!("item {id}")
+    /// }
+    ///
+    /// let app = FastApi::new().add_route::<read_item>();
+    /// ```
+    pub fn add_route<R: Route>(self) -> Self {
+        R::register(self)
     }
 
     /// Converts the app into the `axum` router it is built on, with
