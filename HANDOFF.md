@@ -3,6 +3,10 @@
 Where work stopped before the VPS was wiped for a region move. Kept in git so
 it survives the wipe. Start here, then `TODO.md`.
 
+Working rule from the user (2026-12-11): `main` is where finished work lives.
+Develop and test on a branch, then merge to `main` once it is tested. Docs and
+handoffs go straight to `main`.
+
 Handoff written 2026-12-11, before the VPS was wiped for a region move.
 
 **Repo:** github.com/nahuel893/fastapi-rust (private), cloned at ~/projects/RastApi. Local folder name is still RastApi; the project was renamed fastapi-rust in step 15.
