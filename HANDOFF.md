@@ -13,7 +13,7 @@ Handoff written 2026-12-11, before the VPS was wiped for a region move.
 
 **State of v1:** done. v0.1.0 was released 2026-12-07 and PR #16 was merged; CI was green on main at 8d40c8e. The v1 history is in odd/tasks/rastapi-v1.md, which is closed.
 
-**Current branch:** `chore/todo-after-v1` at 2e075b2, pushed, no PR opened. It holds a single commit that adds TODO.md, the user-requested checklist covering the 0.1.1 gaps, Depends and the post-v1 roadmap. It was branched rather than committed on main because main is the default branch. Next action: open a PR or merge it to main if the user agrees.
+**Current branch:** `main`. `TODO.md` and this file are on `main`; the temporary `chore/todo-after-v1` branch was merged and deleted. No open branch has unmerged work.
 
 **Unpushed:** nothing. The local-only branches `feat/10-errors` and `feat/13-route-macros` are ancestors of main (merged through chore/v1-close), so nothing on them is lost. The working tree is clean.
 
