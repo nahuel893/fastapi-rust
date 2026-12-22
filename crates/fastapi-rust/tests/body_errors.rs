@@ -458,3 +458,164 @@ fn any_json_is_never_an_error_of_the_walk() {
     assert_eq!(found.as_array().unwrap().len(), 1);
     assert_eq!(found[0]["loc"], json!(["body", "n"]));
 }
+
+/// Regressions found by the adversarial verification of step 15.
+mod regressions {
+    use super::*;
+    use axum::response::IntoResponse;
+    use http_body_util::BodyExt;
+
+    #[derive(Debug, Deserialize, Schema)]
+    #[allow(dead_code)]
+    struct Mixed {
+        single: Option<f32>,
+        long: Option<i64>,
+        s: String,
+    }
+
+    #[test]
+    fn the_largest_f32_as_serde_json_writes_it_is_not_out_of_range() {
+        let found = errors::<Mixed>(r#"{"single":3.4028235e38,"s":1}"#);
+        assert_eq!(found.as_array().unwrap().len(), 1, "{found}");
+        assert_eq!(
+            errors::<Mixed>(r#"{"single":1e39,"s":1}"#)[0]["type"],
+            "less_than_equal"
+        );
+    }
+
+    #[test]
+    fn an_integer_just_below_i64_is_out_of_range() {
+        for number in ["-9223372036854775809", "-9223372036854776000", "-1e30"] {
+            let found = errors::<Mixed>(&format!(r#"{{"long":{number},"s":"a"}}"#));
+            assert_eq!(found[0]["type"], "greater_than_equal", "{number}");
+            assert_eq!(found[0]["ctx"], json!({"ge": i64::MIN}));
+        }
+    }
+
+    /// A `u8` whose constraint allows more than the type.
+    #[derive(Debug, Deserialize)]
+    #[serde(transparent)]
+    struct Wide(#[allow(dead_code)] u8);
+
+    impl Schema for Wide {
+        fn schema() -> JsonSchema {
+            Constraints::new().le(1000).apply(u8::schema())
+        }
+    }
+
+    /// An `i64` below 100.
+    #[derive(Debug, Deserialize)]
+    #[serde(transparent)]
+    struct Below(#[allow(dead_code)] i64);
+
+    impl Schema for Below {
+        fn schema() -> JsonSchema {
+            Constraints::new().lt(100).apply(i64::schema())
+        }
+    }
+
+    #[test]
+    fn the_narrower_of_the_type_and_the_constraint_is_reported() {
+        let found = errors::<Vec<Wide>>("[2000]");
+        assert_eq!(found[0]["ctx"], json!({"le": 255}), "{found}");
+        // The bound of an integer stays an integer.
+        let found = errors::<Vec<Below>>("[18446744073709551616]");
+        assert!(
+            found
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|error| error["ctx"] == json!({"lt": 100})),
+            "{found}"
+        );
+    }
+
+    #[test]
+    fn a_huge_number_is_not_a_boolean_to_interpret() {
+        for number in ["9223372036854775808", "1e30"] {
+            let found = errors::<Outer>(&format!(r#"{{"b":{number}}}"#));
+            assert_eq!(found[0]["type"], "bool_type", "{number}");
+        }
+    }
+
+    /// Two types that claim one name.
+    #[derive(Debug, Deserialize)]
+    struct Clash {
+        #[allow(dead_code)]
+        a: first::Item,
+        #[allow(dead_code)]
+        b: second::Item,
+    }
+
+    mod first {
+        #[derive(Debug, serde::Deserialize, fastapi_rust::Schema)]
+        pub struct Item {
+            #[allow(dead_code)]
+            name: String,
+        }
+    }
+
+    mod second {
+        #[derive(Debug, serde::Deserialize, fastapi_rust::Schema)]
+        pub struct Item {
+            #[allow(dead_code)]
+            qty: u8,
+        }
+    }
+
+    impl Schema for Clash {
+        fn schema() -> JsonSchema {
+            JsonSchema::reference("Clash")
+        }
+
+        fn definitions(definitions: &mut Definitions) {
+            definitions.define::<Self>("Clash", |definitions| {
+                JsonSchema::Object(
+                    ObjectSchema::new()
+                        .required("a", definitions.schema_of::<first::Item>())
+                        .required("b", definitions.schema_of::<second::Item>()),
+                )
+            });
+        }
+    }
+
+    #[test]
+    fn a_name_two_types_claim_is_not_walked() {
+        let found = errors::<Clash>(r#"{"a":{"name":1},"b":{"qty":3}}"#);
+        assert_eq!(found.as_array().unwrap().len(), 1, "{found}");
+        assert_eq!(found[0]["loc"], json!(["body", "a", "name"]));
+    }
+
+    /// Every level lacks its name, and each error holds all that is below.
+    #[tokio::test]
+    async fn the_answer_to_a_deep_body_stays_small() {
+        let zeros = vec!["0"; 500_000].join(",");
+        let body = format!(
+            "{}{{\"x\":[{zeros}]}}{}",
+            r#"{"next":"#.repeat(100),
+            "}".repeat(100)
+        );
+        let error = Json::<Node>::from_body(body.as_bytes()).unwrap_err();
+        assert!(error.details().len() > 1);
+        let response = error.into_response();
+        let answer = response.into_body().collect().await.unwrap().to_bytes();
+        assert!(answer.len() <= 5 << 20, "{} bytes", answer.len());
+    }
+
+    #[tokio::test]
+    async fn the_answer_is_what_to_value_writes() {
+        let body = r#"{"c":11,"i":"é\"","many":[1,{"b":null}],"inner":{}}"#;
+        let error = Json::<Outer>::from_body(body.as_bytes()).unwrap_err();
+        let expected = error.to_value().to_string();
+        let response = error.into_response();
+        let answer = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(answer, expected.as_bytes());
+    }
+
+    #[tokio::test]
+    async fn one_error_is_reported_however_large_its_input() {
+        let body = format!(r#"{{"x":"{}"}}"#, "a".repeat(6 << 20));
+        let error = Json::<Inner>::from_body(body.as_bytes()).unwrap_err();
+        assert_eq!(error.details().len(), 1);
+    }
+}

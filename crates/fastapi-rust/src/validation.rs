@@ -13,9 +13,11 @@
 //! `resolve` function.
 
 use std::fmt;
+use std::sync::Arc;
 
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
 use serde_json::{Map, Value};
 
 use crate::param::ParamError;
@@ -191,15 +193,7 @@ impl Loc {
     /// ```
     #[must_use]
     pub fn resolve<'v>(&self, value: &'v Value) -> Option<&'v Value> {
-        let mut current = value;
-        for segment in &self.segments {
-            current = match (segment, current) {
-                (LocSegment::Key(key), Value::Object(object)) => object.get(key)?,
-                (LocSegment::Index(index), Value::Array(items)) => items.get(*index)?,
-                _ => return None,
-            };
-        }
-        Some(current)
+        resolve(&self.segments, value)
     }
 
     /// Renders the location as a JSON array: keys as strings, indexes as
@@ -223,6 +217,33 @@ impl Loc {
                 })
                 .collect(),
         )
+    }
+}
+
+/// [`Loc::resolve`] for the steps `segments`.
+fn resolve<'v>(segments: &[LocSegment], value: &'v Value) -> Option<&'v Value> {
+    let mut current = value;
+    for segment in segments {
+        current = match (segment, current) {
+            (LocSegment::Key(key), Value::Object(object)) => object.get(key)?,
+            (LocSegment::Index(index), Value::Array(items)) => items.get(*index)?,
+            _ => return None,
+        };
+    }
+    Some(current)
+}
+
+/// Serialized as [`to_value`](Loc::to_value) writes it.
+impl Serialize for Loc {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut list = serializer.serialize_seq(Some(self.segments.len()))?;
+        for segment in &self.segments {
+            match segment {
+                LocSegment::Key(key) => list.serialize_element(key)?,
+                LocSegment::Index(index) => list.serialize_element(index)?,
+            }
+        }
+        list.end()
     }
 }
 
@@ -257,13 +278,49 @@ impl Extend<LocSegment> for Loc {
 ///     r#"{"type":"missing","loc":["query","q"],"msg":"Field required","input":null}"#,
 /// );
 /// ```
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone)]
 pub struct ErrorDetail {
     kind: String,
     loc: Loc,
     msg: String,
-    input: Value,
+    input: Input,
     ctx: Option<Map<String, Value>>,
+}
+
+/// Where the `input` of an [`ErrorDetail`] is.
+#[derive(Clone)]
+enum Input {
+    /// Here.
+    Owned(Value),
+    /// In the body, which every error of it shares: a copy per error could
+    /// take many times the memory of the body.
+    InBody {
+        body: Arc<Value>,
+        /// How many steps of the location, after `"body"`, lead to it.
+        steps: usize,
+    },
+}
+
+impl PartialEq for ErrorDetail {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.loc == other.loc
+            && self.msg == other.msg
+            && self.ctx == other.ctx
+            && self.input() == other.input()
+    }
+}
+
+impl fmt::Debug for ErrorDetail {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ErrorDetail")
+            .field("kind", &self.kind)
+            .field("loc", &self.loc)
+            .field("msg", &self.msg)
+            .field("input", self.input())
+            .field("ctx", &self.ctx)
+            .finish()
+    }
 }
 
 impl ErrorDetail {
@@ -294,7 +351,7 @@ impl ErrorDetail {
             kind: kind.into(),
             loc,
             msg: msg.into(),
-            input: input.into(),
+            input: Input::Owned(input.into()),
             ctx: None,
         }
     }
@@ -321,15 +378,27 @@ impl ErrorDetail {
             kind: error.kind().to_owned(),
             loc,
             msg: error.message().to_owned(),
-            input: Value::from(input),
+            input: Input::Owned(Value::from(input)),
             ctx: error.context().cloned(),
         }
+    }
+
+    /// The same error about the value at `loc` of a whole `body`, shared and
+    /// not copied. `loc` starts with `"body"`; when its last step is a key
+    /// the body lacks (`missing`), the `input` is the object without it.
+    pub(crate) fn in_body(mut self, loc: Loc, body: &Arc<Value>, missing: bool) -> Self {
+        self.input = Input::InBody {
+            body: Arc::clone(body),
+            steps: loc.segments.len().saturating_sub(1 + usize::from(missing)),
+        };
+        self.loc = loc;
+        self
     }
 
     /// Moves the detail to `loc`, with `input` as the value found there.
     pub(crate) fn relocate(&mut self, loc: Loc, input: Value) {
         self.loc = loc;
-        self.input = input;
+        self.input = Input::Owned(input);
     }
 
     /// Sets the values the message refers to. An empty map leaves `ctx`
@@ -409,7 +478,16 @@ impl ErrorDetail {
     /// ```
     #[must_use]
     pub fn input(&self) -> &Value {
-        &self.input
+        const NULL: &Value = &Value::Null;
+        match &self.input {
+            Input::Owned(value) => value,
+            Input::InBody { body, steps } => self
+                .loc
+                .segments
+                .get(1..=*steps)
+                .and_then(|steps| resolve(steps, body))
+                .unwrap_or(NULL),
+        }
     }
 
     /// The values the message refers to, if any.
@@ -447,7 +525,7 @@ impl ErrorDetail {
         object.insert("type".to_owned(), Value::from(self.kind.as_str()));
         object.insert("loc".to_owned(), self.loc.to_value());
         object.insert("msg".to_owned(), Value::from(self.msg.as_str()));
-        object.insert("input".to_owned(), self.input.clone());
+        object.insert("input".to_owned(), self.input().clone());
         if let Some(ctx) = &self.ctx {
             object.insert("ctx".to_owned(), Value::Object(ctx.clone()));
         }
@@ -613,6 +691,31 @@ impl fmt::Display for ValidationError {
 
 impl std::error::Error for ValidationError {}
 
+/// Serialized as [`to_value`](ErrorDetail::to_value) writes it.
+impl Serialize for ErrorDetail {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut object = serializer.serialize_map(None)?;
+        object.serialize_entry("type", &self.kind)?;
+        object.serialize_entry("loc", &self.loc)?;
+        object.serialize_entry("msg", &self.msg)?;
+        object.serialize_entry("input", self.input())?;
+        if let Some(ctx) = &self.ctx {
+            object.serialize_entry("ctx", ctx)?;
+        }
+        object.end()
+    }
+}
+
+/// Serialized as [`to_value`](ValidationError::to_value) writes it: the
+/// body of the `422` answer.
+impl Serialize for ValidationError {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut object = serializer.serialize_map(Some(1))?;
+        object.serialize_entry("detail", &self.details)?;
+        object.end()
+    }
+}
+
 /// Answers `422` with [`to_value`](ValidationError::to_value) as the body.
 ///
 /// The response also carries the error itself in its
@@ -641,7 +744,8 @@ impl IntoResponse for ValidationError {
                 header::CONTENT_TYPE,
                 HeaderValue::from_static("application/json"),
             )],
-            self.to_value().to_string(),
+            // Written straight from the errors: `to_value` copies every input.
+            serde_json::to_string(&self).unwrap_or_else(|_| self.to_value().to_string()),
         )
             .into_response();
         response.extensions_mut().insert(self);

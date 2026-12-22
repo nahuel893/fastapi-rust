@@ -9,6 +9,7 @@
 //! As a return value it is `axum`'s `Json`: the same bytes and headers.
 
 use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
 use std::{fmt, str};
 
 use axum::body::Bytes;
@@ -146,6 +147,7 @@ impl<T: DeserializeOwned> Json<T> {
     }
 
     /// Reads the body, or says why it was refused.
+    #[inline]
     fn read(bytes: &[u8]) -> Result<Self, Box<Refused>> {
         if bytes.is_empty() {
             return Err(Box::new(Refused::unreadable(ErrorDetail::new(
@@ -180,13 +182,18 @@ impl Refused {
     /// ([`body_errors`]) and, last, the error of `serde` when none of those
     /// is about the same value. A `Deserialize` written by hand may refuse
     /// what its schema accepts.
+    #[cold]
     fn into_errors<T: Schema>(self) -> ValidationError {
         let Some(body) = self.body else {
             return ValidationError::new(self.error);
         };
         let mut definitions = Definitions::new();
         let schema = definitions.schema_of::<T>();
-        let mut errors = body_errors(&schema, &definitions, &body);
+        // A name two types claim: the walk could follow the wrong one.
+        if definitions.has_conflicts() {
+            return ValidationError::new(self.error);
+        }
+        let mut errors = body_errors(&schema, &definitions, &Arc::new(body));
         let explained = errors
             .iter()
             .any(|error| overlap(error.loc(), self.error.loc()));
@@ -414,6 +421,7 @@ fn is_token(text: &str) -> bool {
 }
 
 /// Why `serde_json` refused a body as a `T` with `error`. Only reached on failure, so it may parse the body again.
+#[cold]
 fn explain<T: DeserializeOwned>(bytes: &[u8], error: &serde_json::Error) -> Refused {
     // Not JSON at all: reported first, as FastAPI decodes before validating.
     let parsed = match serde_json::from_slice::<Parsed>(bytes) {

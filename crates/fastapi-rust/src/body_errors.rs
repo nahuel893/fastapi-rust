@@ -9,40 +9,78 @@
 //! error exactly when the body does not conform to the schema, and that every
 //! location it reports is real.
 
+use std::io;
+use std::sync::Arc;
+
 use serde_json::{Number, Value};
 
 use crate::constraints::{At, Constraints};
 use crate::definitions::Definitions;
 use crate::param::{self, ParamError};
 use crate::schema::{JsonSchema, ObjectSchema};
-use crate::validation::ErrorDetail;
+use crate::validation::{ErrorDetail, Loc};
 
 /// The most errors one body is answered with. An error takes far more
 /// memory than the item it is about, and a body within the default size limit
 /// can hold a million wrong items.
 pub(crate) const MAX_ERRORS: usize = 1000;
 
+/// The most bytes of JSON the errors of one body take together, the first
+/// one aside. The `input` of a missing field is the whole object without it,
+/// so a few nested ones could make the answer a hundred times the body.
+const MAX_ERROR_BYTES: usize = 4 << 20;
+
 /// The errors of `body`, located under `["body"]`, in the order of the
-/// schema: at most [`MAX_ERRORS`], the first ones. `definitions` holds the
-/// named schemas `schema` refers to.
+/// schema: the first ones, within [`MAX_ERRORS`] and [`MAX_ERROR_BYTES`], and
+/// at least one if there is any. `definitions` holds the named schemas
+/// `schema` refers to.
 pub(crate) fn body_errors(
     schema: &JsonSchema,
     definitions: &Definitions,
-    body: &Value,
+    body: &Arc<Value>,
 ) -> Vec<ErrorDetail> {
     let mut walk = Walk {
         definitions,
+        body,
         errors: Vec::new(),
     };
     let root = At::root();
     walk.value(schema, body, root.key("body"));
-    walk.errors.truncate(MAX_ERRORS);
-    walk.errors
+    let mut errors = walk.errors;
+    errors.truncate(MAX_ERRORS);
+    let mut budget = Budget(MAX_ERROR_BYTES);
+    let fitting = errors
+        .iter()
+        .take_while(|error| serde_json::to_writer(&mut budget, error).is_ok())
+        .count();
+    errors.truncate(fitting.max(1));
+    errors
 }
+
+/// Counts the bytes written to it down to 0, and then fails.
+struct Budget(usize);
+
+impl io::Write for Budget {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_sub(bytes.len())
+            .ok_or(io::ErrorKind::OutOfMemory)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// 2^63, one over the largest `i64`.
+const TWO_POW_63: f64 = 9_223_372_036_854_775_808.0;
 
 /// The state of one walk.
 struct Walk<'d> {
     definitions: &'d Definitions,
+    body: &'d Arc<Value>,
     errors: Vec<ErrorDetail>,
 }
 
@@ -66,7 +104,7 @@ impl Walk<'_> {
             }
             (JsonSchema::Object(object), Value::Object(_)) => self.object(object, value, at),
             (base, value) => match type_error(base, value) {
-                Some(error) => self.push(&error, value, at),
+                Some(error) => self.push(&error, at),
                 None => self.limits(&schema, value, at),
             },
         }
@@ -82,37 +120,47 @@ impl Walk<'_> {
                 Some(inner) => self.value(property, inner, at.key(name)),
                 None if required => {
                     let missing = ParamError::new("missing", "Field required");
-                    self.push(&missing, value, at.key(name));
+                    self.push(&missing, at.key(name));
                 }
                 None => {}
             }
         }
     }
 
-    /// Reports the constraints that `value`, of the right type, violates,
-    /// or else the bound of its type it is beyond: a number out of both is
-    /// one error, the narrower one.
+    /// Reports the constraints that `value`, of the right type, violates. A
+    /// number out of the range of its type gets the bounds a parameter would
+    /// get: the type's, unless a constraint is as tight or tighter.
     fn limits(&mut self, schema: &Unwrapped<'_>, value: &Value, at: At<'_>) {
-        let before = self.errors.len();
-        for constraints in &schema.layers {
-            for error in constraints.check_json(schema.base, value, at) {
-                if !self.errors[before..].contains(&error) {
-                    self.errors.push(error);
-                }
+        let mut found: Vec<ErrorDetail> = Vec::new();
+        if let Some(error) = range_error(schema.base, value) {
+            let mut replaced = false;
+            for constraints in &schema.layers {
+                replaced |= constraints.check_out_of_range(&error, "", &Loc::new, &mut found);
+            }
+            if !replaced {
+                self.push(&error, at);
+            }
+        } else {
+            for constraints in &schema.layers {
+                found.extend(constraints.check_json(schema.base, value));
             }
         }
-        if self.errors.len() == before
-            && let Some(error) = range_error(schema.base, value)
-        {
-            self.push(&error, value, at);
+        let before = self.errors.len();
+        for error in found {
+            let error = error.in_body(at.to_loc(), self.body, false);
+            if !self.errors[before..].contains(&error) {
+                self.errors.push(error);
+            }
         }
     }
 
-    fn push(&mut self, error: &ParamError, input: &Value, at: At<'_>) {
+    /// Reports `error` about the value at `at`.
+    fn push(&mut self, error: &ParamError, at: At<'_>) {
         let ctx = error.context().cloned().unwrap_or_default();
         self.errors.push(
-            ErrorDetail::new(error.kind(), at.to_loc(), error.message(), input.clone())
-                .with_ctx(ctx),
+            ErrorDetail::new(error.kind(), Loc::new(), error.message(), Value::Null)
+                .with_ctx(ctx)
+                .in_body(at.to_loc(), self.body, error.kind() == "missing"),
         );
     }
 
@@ -195,9 +243,9 @@ fn type_error(base: &JsonSchema, value: &Value) -> Option<ParamError> {
             return Some(param::bool_parsing());
         }
         (JsonSchema::Boolean, Value::Number(number))
-            if number
-                .as_f64()
-                .is_some_and(|number| number.fract() == 0.0 && ![0.0, 1.0].contains(&number)) =>
+            if number.as_f64().is_some_and(|number| {
+                number.fract() == 0.0 && number.abs() < TWO_POW_63 && ![0.0, 1.0].contains(&number)
+            }) =>
         {
             return Some(param::bool_parsing());
         }
@@ -234,6 +282,15 @@ fn range_error(base: &JsonSchema, value: &Value) -> Option<ParamError> {
             minimum, maximum, ..
         } => {
             let text = match number.as_f64() {
+                // An integer below `i64` that was rounded to its minimum: the
+                // minimum itself is read as an integer.
+                Some(float)
+                    if fraction(number).is_some()
+                        && float <= -TWO_POW_63
+                        && float >= -TWO_POW_63 =>
+                {
+                    (i128::from(i64::MIN) - 1).to_string()
+                }
                 // Every digit, without an exponent.
                 Some(float) if fraction(number).is_some() => format!("{float:.0}"),
                 _ => number.to_string(),
@@ -241,8 +298,19 @@ fn range_error(base: &JsonSchema, value: &Value) -> Option<ParamError> {
             param::integer_range_error(&text, *minimum, *maximum)
         }
         JsonSchema::Number {
-            minimum, maximum, ..
-        } => param::float_range_error(number.as_f64()?, *minimum, *maximum),
+            format,
+            minimum,
+            maximum,
+        } => {
+            let mut value = number.as_f64()?;
+            if *format == Some("float") {
+                // As serde reads it: the text of `f32::MAX` is a bit over it.
+                #[allow(clippy::cast_possible_truncation)]
+                let single = value as f32;
+                value = f64::from(single);
+            }
+            param::float_range_error(value, *minimum, *maximum)
+        }
         _ => None,
     }
 }
@@ -253,6 +321,8 @@ mod tests {
     //! `proofs/FastapiRustProofs/BodyErrors.lean`, under their names. The
     //! oracle, `conforms`, reads the published JSON Schema, not the
     //! [`JsonSchema`] the walk reads.
+
+    use std::sync::Arc;
 
     use proptest::prelude::*;
     use serde_json::{Map, Value, json};
@@ -299,6 +369,8 @@ mod tests {
             Just(String::schema()),
             Just(JsonSchema::Any),
             Just(Tree::schema()),
+            // Wider than the type: the range of the type still applies.
+            Just(Constraints::new().le(1000).apply(u8::schema())),
             (small(), small())
                 .prop_map(|(ge, lt)| Constraints::new().ge(ge).lt(lt).apply(u8::schema())),
             (small(), small())
@@ -428,7 +500,7 @@ mod tests {
                 .into_iter()
                 .map(|(name, schema)| (name, schema.to_value()))
                 .collect();
-            let errors = body_errors(&schema, &definitions, &value);
+            let errors = body_errors(&schema, &definitions, &Arc::new(value.clone()));
             prop_assert_eq!(
                 errors.is_empty(),
                 conforms(&schema.to_value(), &names, &value),
@@ -439,7 +511,7 @@ mod tests {
         #[test]
         fn walk_loc_real(schema in schema(), value in value()) {
             let request = json!({ "body": value });
-            for error in body_errors(&schema, &definitions(), &value) {
+            for error in body_errors(&schema, &definitions(), &Arc::new(value.clone())) {
                 if error.kind() == "missing" {
                     let (last, parent) = error.loc().segments().split_last().unwrap_or_else(
                         || unreachable!("a missing field has a name"),
@@ -466,7 +538,7 @@ mod tests {
             let mut items = vec![json!("a"); right];
             items.resize(right + wrong, json!(1));
 
-            let errors = body_errors(&schema, &Definitions::new(), &Value::Array(items));
+            let errors = body_errors(&schema, &Definitions::new(), &Arc::new(Value::Array(items)));
 
             prop_assert_eq!(errors.len(), wrong.min(MAX_ERRORS));
             for (position, error) in errors.iter().enumerate() {

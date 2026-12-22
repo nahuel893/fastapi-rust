@@ -348,6 +348,12 @@ impl Definitions {
         self.entries.get(name)?.schema.as_ref()
     }
 
+    /// True when two types claimed one name, so that a reference to it may
+    /// lead to the wrong one.
+    pub(crate) fn has_conflicts(&self) -> bool {
+        !self.conflicts.is_empty()
+    }
+
     /// The number of names defined.
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
