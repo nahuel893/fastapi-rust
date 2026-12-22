@@ -44,17 +44,6 @@ DIFFERENCES = {
         "repeated key, the non-standard `NaN`, a number that overflows a double, a leading "
         "byte order mark.",
     ),
-    "error-type-names": (
-        "not implemented",
-        "Same status and same error locations; the `type` and `msg` of a body type error are "
-        "`value_error` and serde's message, where Pydantic has one type per case "
-        "(`string_type`, `float_parsing`, ...).",
-    ),
-    "first-body-error-only": (
-        "not implemented",
-        "A body with several missing or mistyped fields: FastAPI lists every one, fastapi-rust "
-        "lists the first (serde stops at the first error). Constraint violations are all listed.",
-    ),
     "invalid-json-with-other-errors": (
         "by design",
         "Invalid JSON together with an invalid parameter: FastAPI reports only the JSON error, "
@@ -86,11 +75,6 @@ DIFFERENCES = {
         "A path with several routes (`GET`, `PUT` and `DELETE /items/{item_id}`) called with a "
         "method it does not have: fastapi-rust lists every method of the path in `Allow`, "
         "FastAPI lists only `GET`.",
-    ),
-    "trailing-slash-redirect": (
-        "not implemented",
-        "FastAPI redirects (307) a path with an extra trailing slash to the route without it; "
-        "fastapi-rust answers 404.",
     ),
     "encoded-slash": (
         "by design",
@@ -177,8 +161,12 @@ def lax_body(request: dict, errors: list[dict]) -> bool:
         return False
     if any(pairs):
         return True
-    coerced = re.compile(r"invalid type: (string|boolean|floating point) .*expected (f64|i64)")
-    return bool(errors) and all(coerced.search(error.get("msg", "")) for error in errors)
+    # Text that does not parse is `int_parsing` or `float_parsing` instead.
+    return bool(errors) and all(
+        error["type"] in ("int_type", "float_type")
+        and isinstance(error["input"], (str, bool, float))
+        for error in errors
+    )
 
 
 def answer(failure: dict, field: str) -> tuple[str | None, str | None]:
@@ -224,7 +212,6 @@ def compare_errors(request: dict, wanted: list[dict], got: list[dict]) -> list[s
     """One difference name for each error the two answers do not share;
     `unexplained` for one no rule covers."""
     lax = lax_parameters(request)
-    has_body = "body" in request
     reasons = []
     invalid_json = [error for error in wanted if error["type"] == "json_invalid"]
     got_invalid_json = [error for error in got if error["type"] == "json_invalid"]
@@ -242,10 +229,6 @@ def compare_errors(request: dict, wanted: list[dict], got: list[dict]) -> list[s
         in_body = loc[0] == "body"
         if loc[:2] in lax and not in_body:
             reasons.append("lax-number-text")
-        elif ours and theirs and in_body and ours["type"] == "value_error":
-            reasons.append("error-type-names")
-        elif theirs and not ours and in_body and has_body and any(l[0] == "body" for l in got_by):
-            reasons.append("first-body-error-only")
         elif ours and not theirs and invalid_json and not in_body:
             reasons.append("invalid-json-with-other-errors")
         else:
@@ -271,8 +254,6 @@ def classify(failure: dict) -> str:
         return "fastapi-500" if actual == 422 else "unexplained"
     if "%2F" in path:
         return "encoded-slash" if expected in (307, 404) and actual == 422 else "unexplained"
-    if expected == 307:
-        return "trailing-slash-redirect" if path.endswith("/") and actual == 404 else "unexplained"
     if request["method"] == "HEAD":
         return "head-and-allow" if expected == 405 and actual in (200, 422) else "unexplained"
     if "header allow" in fields:

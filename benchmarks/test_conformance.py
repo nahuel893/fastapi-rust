@@ -66,7 +66,16 @@ class Defects(unittest.TestCase):
         self.assertEqual(classify.classify(allow("route-004", "GET,HEAD")), "head-and-allow")
         self.assertEqual(classify.classify(allow("route-005", "GET,HEAD,PUT,DELETE")), "allow-every-method")
 
-    def test_dropped_errors_are_not_the_first_body_error_difference(self):
+    def test_what_0_1_1_closed_is_a_difference_no_more(self):
+        self.unexplained(status("route-011", 307, 404))  # trailing slash
+        name = '{"type":"missing","loc":["body","name"],"msg":"Field required","input":{}}'
+        price = name.replace('"name"', '"price"')
+        both = '{"detail":[%s,%s]}' % (name, price)
+        self.unexplained(body("body-003", both, '{"detail":[%s]}' % name))
+        serde = price.replace('"missing"', '"value_error"')
+        self.unexplained(body("body-003", both, '{"detail":[%s,%s]}' % (name, serde)))
+
+    def test_dropped_errors_are_a_defect(self):
         missing = '{"type":"missing","loc":["query","q"],"msg":"Field required","input":null}'
         self.unexplained(body("query-010", '{"detail":[%s]}' % missing, '{"detail":[]}'))
         # A body with two missing fields answered with none of them.
