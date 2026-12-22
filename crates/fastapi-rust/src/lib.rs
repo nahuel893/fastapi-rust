@@ -32,6 +32,7 @@
 //! ```
 
 mod app;
+mod body_errors;
 mod collect;
 mod constraints;
 mod definitions;

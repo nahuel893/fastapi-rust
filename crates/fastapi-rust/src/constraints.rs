@@ -388,6 +388,17 @@ impl Measure<'_> {
         matches!(self, Measure::Float(_) | Measure::Float32(_))
     }
 
+    /// [`of_json`](Self::of_json) once a number is read as `kind`, as
+    /// `serde` reads it into a float type.
+    #[allow(clippy::cast_possible_truncation)]
+    fn of_json_as(kind: Option<NumKind>, value: &Value) -> Measure<'_> {
+        match (kind, value.as_f64()) {
+            (Some(NumKind::Single), Some(number)) => Measure::Float32(number as f32),
+            (Some(NumKind::Double), Some(number)) => Measure::Float(number),
+            _ => Measure::of_json(value),
+        }
+    }
+
     /// What the constraints read of a JSON value.
     fn of_json(value: &Value) -> Measure<'_> {
         match value {
@@ -843,6 +854,23 @@ impl Constraints {
         for kind in constraints.violations(measure) {
             errors.push(constraints.detail(kind, measure, at.to_loc(), measure.to_input()));
         }
+    }
+
+    /// The errors of `value`, located at `at`, for the constraints it
+    /// violates once read as the type of `base`, a schema that `value` is of:
+    /// what [`check`](Self::check) pushes for the value `serde` would read.
+    pub(crate) fn check_json(
+        &self,
+        base: &JsonSchema,
+        value: &Value,
+        at: At<'_>,
+    ) -> Vec<ErrorDetail> {
+        let measure = Measure::of_json_as(NumKind::of_schema(base), value);
+        let constraints = self.for_measure(measure);
+        constraints
+            .violations(measure)
+            .map(|kind| constraints.detail(kind, measure, at.to_loc(), value.clone()))
+            .collect()
     }
 
     /// Checks the value of a parameter read from `text`, pushing one error

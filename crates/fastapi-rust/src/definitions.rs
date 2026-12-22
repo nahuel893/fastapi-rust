@@ -343,6 +343,16 @@ impl Definitions {
             .is_some_and(|entry| entry.schema.is_some())
     }
 
+    /// The schema named `name`, once it is built.
+    pub(crate) fn get(&self, name: &str) -> Option<&JsonSchema> {
+        self.entries.get(name)?.schema.as_ref()
+    }
+
+    /// The number of names defined.
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
     /// The finished schemas, sorted by name.
     fn into_schemas(self) -> Vec<(String, JsonSchema)> {
         self.entries

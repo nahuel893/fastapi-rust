@@ -930,9 +930,7 @@ async fn a_valid_body_reaches_the_handler() {
 }
 
 #[tokio::test]
-async fn a_body_that_is_not_an_order_is_reported_before_any_constraint() {
-    // FastAPI also reports `qty` and `code` here; serde stops at the first
-    // error, so fastapi-rust reports only it: a known difference.
+async fn a_body_that_is_not_an_order_is_reported_with_its_constraints() {
     let (_, body) = post(
         orders(),
         "/orders",
@@ -942,7 +940,7 @@ async fn a_body_that_is_not_an_order_is_reported_before_any_constraint() {
 
     assert_eq!(
         body,
-        r#"{"detail":[{"type":"value_error","loc":["body","items",0,"price"],"msg":"invalid type: string \"x\", expected f64","input":"x"}]}"#
+        r#"{"detail":[{"type":"float_parsing","loc":["body","items",0,"price"],"msg":"Input should be a valid number, unable to parse string as a number","input":"x"},{"type":"greater_than_equal","loc":["body","items",0,"qty"],"msg":"Input should be greater than or equal to 1","input":0,"ctx":{"ge":1}},{"type":"string_too_short","loc":["body","code"],"msg":"String should have at least 2 characters","input":"x","ctx":{"min_length":2}}]}"#
     );
 }
 
@@ -1137,7 +1135,7 @@ async fn an_unconstrained_json_body_is_read_and_documented_as_before() {
     );
     assert_eq!(
         post(app(), "/loose", r#"{"name":"a","qty":300}"#).await.1,
-        r#"{"detail":[{"type":"value_error","loc":["body","qty"],"msg":"invalid value: integer `300`, expected u8","input":300}]}"#
+        r#"{"detail":[{"type":"less_than_equal","loc":["body","qty"],"msg":"Input should be less than or equal to 255","input":300,"ctx":{"le":255}}]}"#
     );
     assert_eq!(
         openapi(app()).await["components"]["schemas"]["Loose"].to_string(),

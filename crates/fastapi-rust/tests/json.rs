@@ -394,13 +394,13 @@ async fn a_missing_field_whose_name_has_a_backtick_is_recognized() {
 // Row: anything else of the wrong shape.
 
 #[tokio::test]
-async fn a_value_of_the_wrong_type_is_a_value_error_at_its_path() {
+async fn a_value_of_the_wrong_type_is_reported_at_its_path() {
     assert_eq!(
         detail("/items", r#"{"name":"W","price":"cheap"}"#).await,
         json!([{
-            "type": "value_error",
+            "type": "float_parsing",
             "loc": ["body", "price"],
-            "msg": "invalid type: string \"cheap\", expected f64",
+            "msg": "Input should be a valid number, unable to parse string as a number",
             "input": "cheap"
         }])
     );
@@ -415,22 +415,22 @@ async fn a_wrong_item_in_a_nested_list_is_located_by_its_index() {
         )
         .await,
         json!([{
-            "type": "value_error",
+            "type": "string_type",
             "loc": ["body", "items", 0, "tags", 1],
-            "msg": "invalid type: integer `7`, expected a string",
+            "msg": "Input should be a valid string",
             "input": 7
         }])
     );
 }
 
 #[tokio::test]
-async fn a_body_of_the_wrong_kind_is_a_value_error_at_the_body() {
+async fn a_body_of_the_wrong_kind_is_reported_at_the_body() {
     assert_eq!(
         detail("/items", r#""text""#).await,
         json!([{
-            "type": "value_error",
+            "type": "model_attributes_type",
             "loc": ["body"],
-            "msg": "invalid type: string \"text\", expected struct Item",
+            "msg": "Input should be a valid dictionary or object to extract fields from",
             "input": "text"
         }])
     );
@@ -439,14 +439,14 @@ async fn a_body_of_the_wrong_kind_is_a_value_error_at_the_body() {
 #[tokio::test]
 async fn a_struct_may_be_sent_as_an_array_of_its_fields() {
     // A known difference from FastAPI: serde reads a struct from an array
-    // of its fields, in order, so the first field is checked at index 0.
+    // of its fields, in order. An array it refuses gets FastAPI's answer.
     assert_eq!(
         detail("/items", "[1]").await,
         json!([{
-            "type": "value_error",
-            "loc": ["body", 0],
-            "msg": "invalid type: integer `1`, expected a string",
-            "input": 1
+            "type": "model_attributes_type",
+            "loc": ["body"],
+            "msg": "Input should be a valid dictionary or object to extract fields from",
+            "input": [1]
         }])
     );
     assert_eq!(post_json("/items", r#"["W", 2.5]"#).await.0, StatusCode::OK);

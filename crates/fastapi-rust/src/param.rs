@@ -261,6 +261,35 @@ fn beyond(negative: bool) -> Magnitude {
     }
 }
 
+/// True for text [`FromParam`] reads as an integer, of any size.
+pub(crate) fn is_integer(text: &str) -> bool {
+    integer_text(text).is_some()
+}
+
+/// The error for text that is not an integer.
+pub(crate) fn int_parsing() -> ParamError {
+    ParamError::new(
+        "int_parsing",
+        "Input should be a valid integer, unable to parse string as an integer",
+    )
+}
+
+/// The error for text that is not a number.
+pub(crate) fn float_parsing() -> ParamError {
+    ParamError::new(
+        "float_parsing",
+        "Input should be a valid number, unable to parse string as a number",
+    )
+}
+
+/// The error for text that is not a boolean.
+pub(crate) fn bool_parsing() -> ParamError {
+    ParamError::new(
+        "bool_parsing",
+        "Input should be a valid boolean, unable to interpret input",
+    )
+}
+
 /// Parses integer text and checks it against the inclusive bounds `minimum`
 /// and `maximum` (`None` is no bound).
 fn parse_integer(
@@ -268,12 +297,34 @@ fn parse_integer(
     minimum: Option<i128>,
     maximum: Option<i128>,
 ) -> Result<i128, ParamError> {
-    let magnitude = integer_text(text).ok_or_else(|| {
-        ParamError::new(
-            "int_parsing",
-            "Input should be a valid integer, unable to parse string as an integer",
-        )
-    })?;
+    let magnitude = integer_text(text).ok_or_else(int_parsing)?;
+    if let Some(error) = magnitude_error(magnitude, minimum, maximum) {
+        return Err(error);
+    }
+    match magnitude {
+        Magnitude::Exact(value) => Ok(value),
+        // Only reachable with a missing bound on that side; no type of this
+        // crate has one.
+        Magnitude::TooSmall | Magnitude::TooLarge => Err(int_parsing()),
+    }
+}
+
+/// The error for the integer `text` when it is beyond one of the inclusive
+/// bounds; `None` when it is within both, or is not an integer.
+pub(crate) fn integer_range_error(
+    text: &str,
+    minimum: Option<i128>,
+    maximum: Option<i128>,
+) -> Option<ParamError> {
+    magnitude_error(integer_text(text)?, minimum, maximum)
+}
+
+/// The error for the bound `magnitude` is beyond, if any.
+fn magnitude_error(
+    magnitude: Magnitude,
+    minimum: Option<i128>,
+    maximum: Option<i128>,
+) -> Option<ParamError> {
     let below = |min: i128| match magnitude {
         Magnitude::Exact(value) => value < min,
         Magnitude::TooSmall => true,
@@ -285,28 +336,24 @@ fn parse_integer(
         Magnitude::TooLarge => true,
     };
     if let Some(min) = minimum.filter(|&min| below(min)) {
-        return Err(ParamError::new(
-            "greater_than_equal",
-            format!("Input should be greater than or equal to {min}"),
-        )
-        .with_context("ge", bound(min)));
+        return Some(
+            ParamError::new(
+                "greater_than_equal",
+                format!("Input should be greater than or equal to {min}"),
+            )
+            .with_context("ge", bound(min)),
+        );
     }
     if let Some(max) = maximum.filter(|&max| above(max)) {
-        return Err(ParamError::new(
-            "less_than_equal",
-            format!("Input should be less than or equal to {max}"),
-        )
-        .with_context("le", bound(max)));
+        return Some(
+            ParamError::new(
+                "less_than_equal",
+                format!("Input should be less than or equal to {max}"),
+            )
+            .with_context("le", bound(max)),
+        );
     }
-    match magnitude {
-        Magnitude::Exact(value) => Ok(value),
-        // Only reachable with a missing bound on that side; no type of this
-        // crate has one.
-        Magnitude::TooSmall | Magnitude::TooLarge => Err(ParamError::new(
-            "int_parsing",
-            "Input should be a valid integer, unable to parse string as an integer",
-        )),
-    }
+    None
 }
 
 /// A bound as a JSON number, exact when `serde_json` can write it.
@@ -333,12 +380,7 @@ macro_rules! from_param_integer {
                     // published `minimum` and `maximum` cannot disagree.
                     let (minimum, maximum) = published_range::<$ty>();
                     let value = parse_integer(text, minimum, maximum)?;
-                    <$ty>::try_from(value).map_err(|_| {
-                        ParamError::new(
-                            "int_parsing",
-                            "Input should be a valid integer, unable to parse string as an integer",
-                        )
-                    })
+                    <$ty>::try_from(value).map_err(|_| int_parsing())
                 }
             }
         )*
@@ -376,35 +418,43 @@ fn float_bound(value: f64) -> Value {
 /// number too large even for `f64` (`1e400`) is still out of range, not
 /// infinite.
 fn check_float(text: &str, minimum: Option<f64>, maximum: Option<f64>) -> Result<(), ParamError> {
-    let wide: f64 = text.parse().map_err(|_| {
-        ParamError::new(
-            "float_parsing",
-            "Input should be a valid number, unable to parse string as a number",
-        )
-    })?;
+    let wide: f64 = text.parse().map_err(|_| float_parsing())?;
     if is_non_finite_literal(text) {
         return Err(ParamError::new(
             "finite_number",
             "Input should be a finite number",
         ));
     }
-    if let Some(min) = minimum.filter(|&min| wide < min) {
+    float_range_error(wide, minimum, maximum).map_or(Ok(()), Err)
+}
+
+/// The error for `value` when it is beyond one of the inclusive bounds.
+pub(crate) fn float_range_error(
+    value: f64,
+    minimum: Option<f64>,
+    maximum: Option<f64>,
+) -> Option<ParamError> {
+    if let Some(min) = minimum.filter(|&min| value < min) {
         let min = float_bound(min);
-        return Err(ParamError::new(
-            "greater_than_equal",
-            format!("Input should be greater than or equal to {min}"),
-        )
-        .with_context("ge", min));
+        return Some(
+            ParamError::new(
+                "greater_than_equal",
+                format!("Input should be greater than or equal to {min}"),
+            )
+            .with_context("ge", min),
+        );
     }
-    if let Some(max) = maximum.filter(|&max| wide > max) {
+    if let Some(max) = maximum.filter(|&max| value > max) {
         let max = float_bound(max);
-        return Err(ParamError::new(
-            "less_than_equal",
-            format!("Input should be less than or equal to {max}"),
-        )
-        .with_context("le", max));
+        return Some(
+            ParamError::new(
+                "less_than_equal",
+                format!("Input should be less than or equal to {max}"),
+            )
+            .with_context("le", max),
+        );
     }
-    Ok(())
+    None
 }
 
 /// Parses float text as `T` once it passed `check_float`.
@@ -424,10 +474,7 @@ fn parse_float<T: std::str::FromStr + Schema>(
             "finite_number",
             "Input should be a finite number",
         )),
-        Err(_) => Err(ParamError::new(
-            "float_parsing",
-            "Input should be a valid number, unable to parse string as a number",
-        )),
+        Err(_) => Err(float_parsing()),
     }
 }
 
@@ -447,7 +494,7 @@ impl FromParam for f32 {
 }
 
 /// Pydantic's words for a boolean, compared without regard to ASCII case.
-fn parse_bool(text: &str) -> Result<bool, ParamError> {
+pub(crate) fn parse_bool(text: &str) -> Result<bool, ParamError> {
     const TRUE: [&str; 6] = ["true", "1", "on", "yes", "t", "y"];
     const FALSE: [&str; 6] = ["false", "0", "off", "no", "f", "n"];
     if TRUE.iter().any(|word| word.eq_ignore_ascii_case(text)) {
@@ -455,10 +502,7 @@ fn parse_bool(text: &str) -> Result<bool, ParamError> {
     } else if FALSE.iter().any(|word| word.eq_ignore_ascii_case(text)) {
         Ok(false)
     } else {
-        Err(ParamError::new(
-            "bool_parsing",
-            "Input should be a valid boolean, unable to interpret input",
-        ))
+        Err(bool_parsing())
     }
 }
 
