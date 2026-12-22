@@ -87,7 +87,8 @@ fn matches(template: &PathTemplate, path: &str) -> bool {
 
 /// The absolute URL of `sent` with its slash toggled, as Starlette writes
 /// it. Without a host that is only a host, the path and the query alone,
-/// unless that would read as another host (`//name`).
+/// unless that would read as another host (`//name`, and `/\\name` for a
+/// browser).
 fn location(sent: &Uri, request: &Request) -> Option<String> {
     let path = toggled(sent.path())?;
     let query = sent
@@ -106,7 +107,7 @@ fn location(sent: &Uri, request: &Request) -> Option<String> {
             let scheme = sent.scheme_str().unwrap_or("http");
             Some(format!("{scheme}://{host}{path}{query}"))
         }
-        None if path.starts_with("//") => None,
+        None if path.starts_with("//") || path.starts_with("/\\") => None,
         None => Some(format!("{path}{query}")),
     }
 }

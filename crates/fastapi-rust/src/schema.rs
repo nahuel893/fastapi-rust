@@ -803,7 +803,6 @@ impl ObjectSchema {
         self.properties.iter().map(|property| &property.schema)
     }
 
-    /// Adds a property, or replaces the one already named `name` in place.
     /// Every property, in order: its name, its schema and whether it is
     /// required.
     pub(crate) fn properties(&self) -> impl Iterator<Item = (&str, &JsonSchema, bool)> {
@@ -812,6 +811,7 @@ impl ObjectSchema {
             .map(|property| (property.name.as_str(), &property.schema, property.required))
     }
 
+    /// Adds a property, or replaces the one already named `name` in place.
     fn property(mut self, name: &str, schema: JsonSchema, required: bool) -> Self {
         let property = Property {
             name: name.to_owned(),

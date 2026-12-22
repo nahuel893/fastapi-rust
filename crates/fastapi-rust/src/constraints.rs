@@ -856,20 +856,16 @@ impl Constraints {
         }
     }
 
-    /// The errors of `value`, located at `at`, for the constraints it
-    /// violates once read as the type of `base`, a schema that `value` is of:
-    /// what [`check`](Self::check) pushes for the value `serde` would read.
-    pub(crate) fn check_json(
-        &self,
-        base: &JsonSchema,
-        value: &Value,
-        at: At<'_>,
-    ) -> Vec<ErrorDetail> {
+    /// The errors of `value`, for the constraints it violates once read as
+    /// the type of `base`, a schema that `value` is of: what
+    /// [`check`](Self::check) pushes for the value `serde` would read,
+    /// without its location and its `input`.
+    pub(crate) fn check_json(&self, base: &JsonSchema, value: &Value) -> Vec<ErrorDetail> {
         let measure = Measure::of_json_as(NumKind::of_schema(base), value);
         let constraints = self.for_measure(measure);
         constraints
             .violations(measure)
-            .map(|kind| constraints.detail(kind, measure, at.to_loc(), value.clone()))
+            .map(|kind| constraints.detail(kind, measure, Loc::new(), Value::Null))
             .collect()
     }
 
