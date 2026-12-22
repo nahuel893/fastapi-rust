@@ -246,3 +246,233 @@ fn range_error(base: &JsonSchema, value: &Value) -> Option<ParamError> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Property tests that mirror the theorems of
+    //! `proofs/FastapiRustProofs/BodyErrors.lean`, under their names. The
+    //! oracle, `conforms`, reads the published JSON Schema, not the
+    //! [`JsonSchema`] the walk reads.
+
+    use proptest::prelude::*;
+    use serde_json::{Map, Value, json};
+
+    use super::{MAX_ERRORS, body_errors};
+    use crate::constraints::Constraints;
+    use crate::definitions::Definitions;
+    use crate::schema::{JsonSchema, ObjectSchema, Schema};
+    use crate::validation::{Loc, LocSegment};
+
+    /// A type that holds itself, so that schemas can refer to one.
+    struct Tree;
+
+    impl Schema for Tree {
+        fn schema() -> JsonSchema {
+            JsonSchema::reference("Tree")
+        }
+
+        fn definitions(definitions: &mut Definitions) {
+            definitions.define::<Self>("Tree", |definitions| {
+                JsonSchema::Object(
+                    ObjectSchema::new()
+                        .required("a", i64::schema())
+                        .optional("b", definitions.schema_of::<Option<Box<Tree>>>())
+                        .optional("c", definitions.schema_of::<Vec<Tree>>()),
+                )
+            });
+        }
+    }
+
+    fn definitions() -> Definitions {
+        let mut definitions = Definitions::new();
+        let _ = definitions.schema_of::<Tree>();
+        definitions
+    }
+
+    fn schema() -> impl Strategy<Value = JsonSchema> {
+        let small = || -3_i64..4;
+        let leaf = prop_oneof![
+            Just(bool::schema()),
+            Just(i64::schema()),
+            Just(u8::schema()),
+            Just(f64::schema()),
+            Just(String::schema()),
+            Just(JsonSchema::Any),
+            Just(Tree::schema()),
+            (small(), small())
+                .prop_map(|(ge, lt)| Constraints::new().ge(ge).lt(lt).apply(u8::schema())),
+            (small(), small())
+                .prop_map(|(gt, le)| Constraints::new().gt(gt).le(le).apply(f64::schema())),
+            (0_usize..3, 0_usize..3).prop_map(|(min, max)| {
+                Constraints::new()
+                    .min_length(min)
+                    .max_length(max)
+                    .apply(String::schema())
+            }),
+        ];
+        leaf.prop_recursive(3, 16, 3, |inner| {
+            let property = ("[abc]", inner.clone(), any::<bool>());
+            prop_oneof![
+                inner.clone().prop_map(JsonSchema::nullable),
+                inner.prop_map(|items| JsonSchema::Array {
+                    items: Box::new(items),
+                }),
+                prop::collection::vec(property, 0..4).prop_map(|properties| {
+                    JsonSchema::Object(properties.into_iter().fold(
+                        ObjectSchema::new(),
+                        |object, (name, schema, required)| {
+                            if required {
+                                object.required(&name, schema)
+                            } else {
+                                object.optional(&name, schema)
+                            }
+                        },
+                    ))
+                }),
+            ]
+        })
+    }
+
+    fn value() -> impl Strategy<Value = Value> {
+        let leaf = prop_oneof![
+            Just(Value::Null),
+            any::<bool>().prop_map(Value::from),
+            (-4_i64..5).prop_map(Value::from),
+            prop_oneof![Just(300_i64), Just(i64::MIN)].prop_map(Value::from),
+            Just(Value::from(u64::MAX)),
+            prop_oneof![Just(0.5), Just(1.0), Just(-0.0), Just(1e30)].prop_map(Value::from),
+            "[1a]{0,3}".prop_map(Value::from),
+        ];
+        leaf.prop_recursive(4, 24, 4, |inner| {
+            prop_oneof![
+                prop::collection::vec(inner.clone(), 0..4).prop_map(Value::Array),
+                prop::collection::vec(("[abcd]", inner), 0..5)
+                    .prop_map(|fields| Value::Object(fields.into_iter().collect())),
+            ]
+        })
+    }
+
+    /// JSON Schema's meaning of the keywords this crate publishes. A whole
+    /// number written as a float is not an `integer` here: serde refuses it.
+    fn conforms(schema: &Value, names: &Map<String, Value>, value: &Value) -> bool {
+        if let Some(name) = schema["$ref"].as_str() {
+            let name = name.trim_start_matches("#/components/schemas/");
+            return conforms(&names[name], names, value);
+        }
+        if let Some(schemas) = schema["anyOf"].as_array() {
+            return schemas.iter().any(|schema| conforms(schema, names, value));
+        }
+        let typed = match schema["type"].as_str() {
+            None => true,
+            Some("null") => value.is_null(),
+            Some("boolean") => value.is_boolean(),
+            Some("integer") => value.is_i64() || value.is_u64(),
+            Some("number") => value.is_number(),
+            Some("string") => value.is_string(),
+            Some("array") => value.is_array(),
+            Some("object") => value.is_object(),
+            Some(_) => false,
+        };
+        // Exact for the small bounds and the limits the strategies produce.
+        let number = |keyword: &str, holds: fn(f64, f64) -> bool| match (
+            schema[keyword].as_f64(),
+            value.as_f64(),
+        ) {
+            (Some(bound), Some(number)) => holds(number, bound),
+            _ => true,
+        };
+        let length = value.as_str().map(|text| text.chars().count() as u64);
+        let within =
+            |keyword: &str, holds: fn(u64, u64) -> bool| match (schema[keyword].as_u64(), length) {
+                (Some(bound), Some(length)) => holds(length, bound),
+                _ => true,
+            };
+        typed
+            && number("minimum", |a, b| a >= b)
+            && number("maximum", |a, b| {
+                // `u64::MAX` and `i64::MAX` round up as `f64`.
+                a < b || (a <= b && a < 9e18)
+            })
+            && number("exclusiveMinimum", |a, b| a > b)
+            && number("exclusiveMaximum", |a, b| a < b)
+            && within("minLength", |a, b| a >= b)
+            && within("maxLength", |a, b| a <= b)
+            && value.as_array().is_none_or(|values| {
+                schema
+                    .get("items")
+                    .is_none_or(|items| values.iter().all(|value| conforms(items, names, value)))
+            })
+            && value.as_object().is_none_or(|fields| {
+                schema["required"].as_array().is_none_or(|required| {
+                    required
+                        .iter()
+                        .all(|name| fields.contains_key(name.as_str().unwrap_or_default()))
+                }) && schema["properties"].as_object().is_none_or(|properties| {
+                    properties.iter().all(|(name, schema)| {
+                        fields
+                            .get(name)
+                            .is_none_or(|value| conforms(schema, names, value))
+                    })
+                })
+            })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(4096))]
+
+        #[test]
+        fn walk_nil_iff_conforms(schema in schema(), value in value()) {
+            let definitions = definitions();
+            let names: Map<String, Value> = definitions
+                .schemas()
+                .into_iter()
+                .map(|(name, schema)| (name, schema.to_value()))
+                .collect();
+            let errors = body_errors(&schema, &definitions, &value);
+            prop_assert_eq!(
+                errors.is_empty(),
+                conforms(&schema.to_value(), &names, &value),
+                "{:?}", errors
+            );
+        }
+
+        #[test]
+        fn walk_loc_real(schema in schema(), value in value()) {
+            let request = json!({ "body": value });
+            for error in body_errors(&schema, &definitions(), &value) {
+                if error.kind() == "missing" {
+                    let (last, parent) = error.loc().segments().split_last().unwrap_or_else(
+                        || unreachable!("a missing field has a name"),
+                    );
+                    let parent: Loc = parent.iter().cloned().collect();
+                    prop_assert_eq!(parent.resolve(&request), Some(error.input()));
+                    prop_assert!(matches!(last, LocSegment::Key(_)));
+                    prop_assert!(error.loc().resolve(&request).is_none());
+                } else {
+                    prop_assert_eq!(error.loc().resolve(&request), Some(error.input()));
+                }
+            }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        /// Around the limit: some errors whenever there are any, never more
+        /// than the limit, and the first ones.
+        #[test]
+        fn capped_nil_iff(right in 0_usize..3, wrong in 0_usize..1100) {
+            let schema = <Vec<String>>::schema();
+            let mut items = vec![json!("a"); right];
+            items.resize(right + wrong, json!(1));
+
+            let errors = body_errors(&schema, &Definitions::new(), &Value::Array(items));
+
+            prop_assert_eq!(errors.len(), wrong.min(MAX_ERRORS));
+            for (position, error) in errors.iter().enumerate() {
+                let expected = Loc::new().key("body").index(right + position);
+                prop_assert_eq!(error.loc(), &expected);
+            }
+        }
+    }
+}
