@@ -98,7 +98,7 @@ method router; the second call does not replace the first.
 
 | Case | FastAPI | fastapi-rust today |
 |------|---------|---------------|
-| `/items/` requested, `/items` registered | Redirects (307) to `/items` | 404 |
+| `/items/` requested, `/items` registered | Redirects (307) to `/items` | the same, since [step 15](15-v1-gaps.md) |
 | `HEAD` on a `get` route | 405 | 200 without body, as HTTP recommends |
 | Same method and path registered twice | The first one wins silently | `RouteError::DuplicateRoute` |
 | Path without a leading `/` | Fails when the app is built | `RouteError::InvalidPath` (`MissingLeadingSlash`) |

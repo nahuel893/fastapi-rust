@@ -455,7 +455,7 @@ Changes code written against step 7 may notice:
 | A body with a number beyond `f64` (`1e500`) in an ignored field, and a constraint error | the constraint error | `json_invalid`, from reading the body to locate the error |
 | `fastapi_rust::Json<T>` as an `axum` extractor outside `FastApi` | n/a | needs `T: Schema` since this step (it needed only `DeserializeOwned` before); use `axum::Json` for a type without a schema |
 | Two violated constraints of one value (`le=10, lt=5`, value 20) | the first one, `less_than_equal` | both, `less_than_equal` then `less_than` |
-| A body with a type error and constraint errors | all reported | only the type error: serde stops at the first problem, and `validate` runs only on a value serde built |
+| A body with a type error and constraint errors | all reported | all reported, since [step 15](15-v1-gaps.md) |
 | A default that breaks the constraints | served | the route is refused at build |
 | A set no value meets (`gt=5, lt=3`), a NaN or infinite bound | accepted | the route is refused at build |
 | A length on a number | `TypeError` at request time | the route is refused at build |
