@@ -20,7 +20,9 @@ use serde::de::{DeserializeOwned, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
+use crate::body_errors::{MAX_ERRORS, body_errors};
 use crate::constraints::At;
+use crate::definitions::Definitions;
 use crate::operation::{Operation, OperationError, OperationInput, RequestBody, RouteInfo};
 use crate::response::internal_failure;
 use crate::schema::Schema;
@@ -41,9 +43,9 @@ const UNSUPPORTED_MEDIA_TYPE: &str = "Expected request with `Content-Type: appli
 ///   ([`JsonRejection::Body`]);
 /// - answers `422` ([`JsonRejection::Invalid`]) for an empty body (`missing`
 ///   at `["body"]`), a body that is not JSON (`json_invalid` at
-///   `["body", <byte offset>]`), a missing field (`missing` at the field,
-///   with the object that lacks it as `input`) or any other mismatch with
-///   `T` (`value_error` at the offending value);
+///   `["body", <byte offset>]`) or JSON that is not a `T`: every missing
+///   field (`missing`), every value of the wrong type (`string_type`,
+///   `int_parsing`, ...) and every violated constraint, in one answer;
 /// - then checks the constraints `T` declares ([`Schema::validate`]), and
 ///   answers `422` with every violation, each at the offending value and
 ///   with that value, as sent, as `input` ([`Json::from_body`]). For a
@@ -117,7 +119,8 @@ impl<T> From<T> for Json<T> {
 
 impl<T: DeserializeOwned> Json<T> {
     /// Reads a JSON body from its bytes into `T`, without checking the
-    /// constraints `T` declares: [`from_body`](Json::from_body) does both.
+    /// constraints `T` declares: [`from_body`](Json::from_body) does both,
+    /// and reports every error instead of the first.
     ///
     /// # Errors
     ///
@@ -139,19 +142,64 @@ impl<T: DeserializeOwned> Json<T> {
     /// );
     /// ```
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ValidationError> {
+        Self::read(bytes).map_err(|refused| ValidationError::new(refused.error))
+    }
+
+    /// Reads the body, or says why it was refused.
+    fn read(bytes: &[u8]) -> Result<Self, Box<Refused>> {
         if bytes.is_empty() {
-            return Err(ValidationError::new(ErrorDetail::new(
+            return Err(Box::new(Refused::unreadable(ErrorDetail::new(
                 "missing",
                 Loc::new().key("body"),
                 "Field required",
                 Value::Null,
-            )));
+            ))));
         }
         // The success path: one pass over the bytes, no intermediate value.
         serde_json::from_slice(bytes)
             .map(Json)
-            .map_err(|error| ValidationError::new(explain::<T>(bytes, &error)))
+            .map_err(|error| Box::new(explain::<T>(bytes, &error)))
     }
+}
+
+/// Why a body was refused.
+struct Refused {
+    /// The first error: what `serde` stopped at.
+    error: ErrorDetail,
+    /// The body, when it is JSON that only has the wrong shape.
+    body: Option<Value>,
+}
+
+impl Refused {
+    /// A body with no value to look for more errors in.
+    fn unreadable(error: ErrorDetail) -> Self {
+        Self { error, body: None }
+    }
+
+    /// Every error of the body: what it does not meet of `T`'s schema
+    /// ([`body_errors`]) and, last, the error of `serde` when none of those
+    /// is about the same value. A `Deserialize` written by hand may refuse
+    /// what its schema accepts.
+    fn into_errors<T: Schema>(self) -> ValidationError {
+        let Some(body) = self.body else {
+            return ValidationError::new(self.error);
+        };
+        let mut definitions = Definitions::new();
+        let schema = definitions.schema_of::<T>();
+        let mut errors = body_errors(&schema, &definitions, &body);
+        let explained = errors
+            .iter()
+            .any(|error| overlap(error.loc(), self.error.loc()));
+        if !explained && errors.len() < MAX_ERRORS {
+            errors.push(self.error.clone());
+        }
+        ValidationError::from_details(errors).unwrap_or_else(|| ValidationError::new(self.error))
+    }
+}
+
+/// True when one location is the other or is inside it.
+fn overlap(a: &Loc, b: &Loc) -> bool {
+    a.segments().iter().zip(b.segments()).all(|(a, b)| a == b)
 }
 
 impl<T: DeserializeOwned + Schema> Json<T> {
@@ -159,6 +207,12 @@ impl<T: DeserializeOwned + Schema> Json<T> {
     /// `Content-Type` is checked and the body is read: into `T`
     /// ([`from_bytes`](Json::from_bytes)), then against the constraints `T`
     /// declares ([`Schema::validate`]).
+    ///
+    /// When the body is JSON but not a `T`, it is compared with `T`'s schema
+    /// and every difference is reported, in the order of the schema and in
+    /// Pydantic's words, together with the constraints the schema publishes:
+    /// at most 1000 errors. The error of `serde` is added when none of them
+    /// is about the value it refused.
     ///
     /// Every violation is reported, in the order `validate` finds them,
     /// located under `["body"]`. On failure only, the body is parsed again
@@ -196,7 +250,7 @@ impl<T: DeserializeOwned + Schema> Json<T> {
     /// # Ok::<(), fastapi_rust::ValidationError>(())
     /// ```
     pub fn from_body(bytes: &[u8]) -> Result<Self, ValidationError> {
-        let Json(value) = Self::from_bytes(bytes)?;
+        let Json(value) = Self::read(bytes).map_err(|refused| refused.into_errors::<T>())?;
         let mut errors = Vec::new();
         let root = At::root();
         value.validate(root.key("body"), &mut errors);
@@ -359,27 +413,30 @@ fn is_token(text: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
 }
 
-/// The `422` detail for a body that `serde_json` refused as a `T` with
-/// `error`. Only reached on failure, so it may parse the body again.
-fn explain<T: DeserializeOwned>(bytes: &[u8], error: &serde_json::Error) -> ErrorDetail {
+/// Why `serde_json` refused a body as a `T` with `error`. Only reached on failure, so it may parse the body again.
+fn explain<T: DeserializeOwned>(bytes: &[u8], error: &serde_json::Error) -> Refused {
     // Not JSON at all: reported first, as FastAPI decodes before validating.
     let parsed = match serde_json::from_slice::<Parsed>(bytes) {
         Ok(parsed) => parsed,
-        Err(syntax) => return json_invalid(bytes, &syntax),
+        Err(syntax) => return Refused::unreadable(json_invalid(bytes, &syntax)),
     };
     // A `Value` keeps only the last of a repeated key, while serde may have
     // failed on the first, so no location in it can be trusted: the repeated
     // key is the error.
     if let Some(duplicate) = parsed.duplicate {
-        return duplicate.detail();
+        return Refused::unreadable(duplicate.detail());
     }
     let value = parsed.value;
     let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-    match serde_path_to_error::deserialize::<_, T>(&mut deserializer) {
+    let error = match serde_path_to_error::deserialize::<_, T>(&mut deserializer) {
         Err(located) => shape_error(path_segments(located.path()), located.inner(), &value),
         // Only a `Deserialize` that does not always give the same answer for
         // the same bytes gets here: report the first error at the body.
         Ok(_) => shape_error(Vec::new(), error, &value),
+    };
+    Refused {
+        error,
+        body: Some(value),
     }
 }
 
