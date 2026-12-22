@@ -214,11 +214,12 @@ async fn the_page_only_answers_get_and_head() {
 }
 
 #[tokio::test]
-async fn a_trailing_slash_is_not_the_page() {
-    let (status, _, body) = send(FastApi::new(), "GET", "/docs/").await;
+async fn a_trailing_slash_redirects_to_the_page() {
+    let (status, headers, body) = send(FastApi::new(), "GET", "/docs/").await;
 
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(body, r#"{"detail":"Not Found"}"#);
+    assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(headers[header::LOCATION], "/docs");
+    assert_eq!(body, "");
 }
 
 #[tokio::test]
