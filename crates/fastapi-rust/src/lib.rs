@@ -49,6 +49,7 @@ pub mod params;
 mod path;
 mod path_template;
 mod query;
+mod redirect;
 mod registry;
 mod response;
 mod route;

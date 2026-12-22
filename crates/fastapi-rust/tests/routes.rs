@@ -123,7 +123,7 @@ async fn trailing_slash_is_not_the_same_route() {
 
     let (status, _, _) = send(app, "GET", "/items/").await;
 
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
 }
 
 #[tokio::test]

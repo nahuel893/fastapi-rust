@@ -1,6 +1,7 @@
 //! The application type: where routes are registered and served.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Bytes;
@@ -17,6 +18,7 @@ use crate::error::{BuildError, RouteError, ServeError};
 use crate::openapi::{self, OPENAPI_PATH};
 use crate::operation::{Operation, OperationError, RouteInfo};
 use crate::path_template::PathTemplate;
+use crate::redirect::Redirects;
 use crate::registry::{Method, RegistryError, RouteRegistry};
 use crate::route::Route;
 
@@ -338,6 +340,11 @@ impl FastApi {
                 )
             }
         };
+        let templates = self.registry.routes().map(|(template, _)| template.clone());
+        let own = [OPENAPI_PATH, DOCS_PATH].map(PathTemplate::parse);
+        let redirects = Arc::new(Redirects::new(
+            templates.chain(own.into_iter().flatten()).collect(),
+        ));
         let page = Bytes::from(docs::page(&self.title));
         let serve_page = move || {
             let page = page.clone();
@@ -355,7 +362,14 @@ impl FastApi {
             .router
             .route(OPENAPI_PATH, routing::get(serve_document))
             .route(DOCS_PATH, routing::get(serve_page))
-            .fallback(|| async { detail_only(StatusCode::NOT_FOUND, NOT_FOUND_BODY) })
+            .fallback(move |request: Request| {
+                let redirect = redirects.answer(&request);
+                async move {
+                    redirect.unwrap_or_else(|| {
+                        detail_only(StatusCode::NOT_FOUND, NOT_FOUND_BODY).into_response()
+                    })
+                }
+            })
             .method_not_allowed_fallback(|| async {
                 detail_only(StatusCode::METHOD_NOT_ALLOWED, METHOD_NOT_ALLOWED_BODY)
             }))
