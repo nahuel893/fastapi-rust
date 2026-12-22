@@ -181,8 +181,8 @@ the handler in these cases, each pinned by a test in `tests/json.rs`:
 | Body over the limit (2 MiB, or what `DefaultBodyLimit` sets) | `413`, `axum`'s answer |
 | Empty body | `422` `missing` at `["body"]`, `input` `null` |
 | Not JSON | `422` `json_invalid` at `["body", <byte offset>]`, `input` `{}`, `ctx.error` the `serde_json` message |
-| A required field absent | `422` `missing` at the field, `input` the object that lacks it |
-| Anything else of the wrong shape | `422` `value_error` at the offending value, `msg` serde's message |
+| Required fields absent, values of the wrong type | `422` with every error (`missing`, `string_type`, `int_parsing`, ...), since [step 15](15-v1-gaps.md) |
+| What only a hand-written `Deserialize` refuses | `422` `value_error` at the offending value, `msg` serde's message |
 
 ```bash
 curl -X POST http://127.0.0.1:8000/items -H 'content-type: application/json' -d '{"name": "Widget"}'
@@ -236,10 +236,10 @@ object at that place happens to lack a field of the same name, it is still
 reported as `missing` there. The same rule turns a custom error that only
 reads like serde's, on a value that is not an object, into a `value_error`.
 
-Pydantic's error types for a value of the wrong type (`float_parsing`,
-`string_type`, ...) are not used yet: step 8 added value constraints
-(`gt`, `min_length`, ...) and kept serde's `value_error` for type errors
-(see [step 8](08-validation.md)).
+That is what `Json::from_bytes` returns. The extractor goes on from there:
+since [step 15](15-v1-gaps.md) it compares the body with the schema of `T` and
+reports every error, with Pydantic's types (`float_parsing`, `string_type`,
+...). serde's error is kept when that finds nothing about the same value.
 
 ### The response
 
@@ -332,9 +332,7 @@ Observed against FastAPI 0.165.0 with Pydantic 2.14.4.
 |------|---------|---------|
 | `Content-Type` absent or not JSON | `422` `model_attributes_type`, with the body text as `input` | `415` |
 | `ctx.error` of `json_invalid` | Python's message (`Expecting value`) | `serde_json`'s message, with its line and column |
-| A value of the wrong type | Pydantic's type (`float_parsing`, ...) | `value_error` with serde's message |
 | A struct sent as a JSON array (`["W", 2.5]`) | `422` `model_attributes_type` | accepted: serde reads a struct from an array of its fields, in order |
-| A body with several problems (`{}` for `Item`) | one error per problem (`name` and `price` missing) | one error: serde stops at the first problem it meets |
 | A key twice in one object | accepted, the last one wins | accepted when the body converts (a field the struct ignores, a `HashMap`: the last one wins); a struct field twice is `422` `value_error` ``duplicate field `name` ``; a body that fails for any reason and repeats a key reports that key (see above) |
 | `#[serde(flatten)]` fields and internally tagged enums | located at the field | located at the deepest place known to be right, often the outer object (see above) |
 | The schema of a struct | generated from the model | written by hand, until `#[derive(Schema)]` (step 7) |

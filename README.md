@@ -41,7 +41,8 @@ Open <http://127.0.0.1:8000/docs> for the Swagger UI page.
 
 ## Status
 
-Version 0.1.0: the v1 roadmap is complete. It is not published on crates.io.
+Version 0.1.1: the v1 roadmap is complete, and so are the gaps it left. It is
+not published on crates.io.
 
 | Feature | Example | Guide |
 |---|---|---|
@@ -59,6 +60,7 @@ Version 0.1.0: the v1 roadmap is complete. It is not published on crates.io.
 | Swagger UI at `/docs` | `hello` | [step 12](docs/guide/12-docs.md) |
 | Route attributes: `#[get]`, `#[post]`, `#[put]`, `#[patch]`, `#[delete]` | `macros` | [step 13](docs/guide/13-route-macros.md) |
 | One `422` reporting every argument that failed | any of the above | [step 14](docs/guide/14-error-collection.md) |
+| Every error of a JSON body in one `422`, with Pydantic's names; `307` for a trailing slash | `json_body` | [step 15](docs/guide/15-v1-gaps.md) |
 
 Run an example with `cargo run -p fastapi-rust --example <name>`.
 
@@ -70,16 +72,18 @@ conformance run are listed [below](#conformance-with-fastapi).
 ## Results
 
 Everything below was measured on one machine: AMD Ryzen 5 4600G with Radeon Graphics, 12 logical CPUs, 15.5 GiB, Linux 6.18.63-3-MANJARO, rustc 1.100.0, Python 3.14.10, FastAPI 0.165.0. Each section names the
-command that produced it and the file with the full output.
+command that produced it and the file with the full output. The performance and
+reliability numbers are those of 0.1.0; tests, proofs and conformance are those
+of 0.1.1.
 
 ### Tests and proofs
 
 | Check | Result |
 |---|---|
-| `cargo test --workspace` | 903 tests pass |
+| `cargo test --workspace` | 944 tests pass |
 | `cargo clippy --workspace --all-targets -- -D warnings` (pedantic, `unwrap`, `expect` and `panic` denied, `unsafe` forbidden) | clean |
 | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` | clean |
-| `cd proofs && lake build` (Lean 4, no `sorry`, no axioms) | 204 theorems build |
+| `cd proofs && lake build` (Lean 4, no `sorry`, no axioms) | 217 theorems build |
 
 The proofs cover the critical algorithms, as models written in Lean next to the
 Rust code:
@@ -94,6 +98,8 @@ Rust code:
 | C6 | Error locations | Every reported `loc` is a real path into the input | `ErrorLoc.lean` |
 | C7 | Cookie header parsing | Never fails on arbitrary input; parsing a serialized cookie list returns the same list | `Cookie.lean` |
 | C8 | Collection of argument rejections | The handler runs exactly when every argument was read; otherwise every validation error is reported, in argument order | `Collect.lean` |
+| C9 | Errors of a JSON body | An error is reported exactly when the body does not conform to the schema, at a real location | `BodyErrors.lean` |
+| C10 | Trailing slash redirect | The target always has a route, so a redirect never leads to another | `Redirect.lean` |
 
 The files are in `proofs/FastapiRustProofs/`. A proof is about the Lean model; property tests tie each model to the Rust
 code. C4 and C5 are proved for integers and text lengths; floating-point
@@ -237,28 +243,26 @@ what the FastAPI app answers to 599 requests (299 written for this project, 300
 edge cases the tool adds) and replayed them against the fastapi-rust app,
 comparing status, headers and body byte for byte.
 
-Identical answers: 448 of 599 (74.8%).
+Identical answers: 496 of 599 (82.8%).
 
 | Difference | Cases | Kind | What differs | Example |
 |---|---|---|---|---|
 | `fastapi-500` | 5 | FastAPI fails | FastAPI answers 500 (a lone surrogate in a JSON string; `inf` or `nan` it accepted as a `float` and then cannot write as JSON). fastapi-rust answers 422. | `body-014` |
 | `lax-number-text` | 51 | by design | Pydantic's lax mode accepts number text that fastapi-rust rejects with 422: `1.0` and `-0.0` as integers, digit separators (`1_000`), surrounding spaces, integers outside `i64` (Python integers have no bound), and `1e400`, `inf` and `nan` as floats. | `path-012` |
 | `lax-json` | 9 | by design | Pydantic's lax mode and Python's JSON reader accept bodies that fastapi-rust rejects with 422: a string or a boolean where a number is expected, `1.0` for an integer, a repeated key, the non-standard `NaN`, a number that overflows a double, a leading byte order mark. | `body-010` |
-| `error-type-names` | 19 | not implemented | Same status and same error locations; the `type` and `msg` of a body type error are `value_error` and serde's message, where Pydantic has one type per case (`string_type`, `float_parsing`, ...). | `body-004` |
-| `first-body-error-only` | 23 | not implemented | A body with several missing or mistyped fields: FastAPI lists every one, fastapi-rust lists the first (serde stops at the first error). Constraint violations are all listed. | `body-003` |
 | `invalid-json-with-other-errors` | 4 | by design | Invalid JSON together with an invalid parameter: FastAPI reports only the JSON error, fastapi-rust reports both. | `body-064` |
 | `json-error-text` | 9 | by design | Invalid JSON: same status, same `json_invalid` type; the parser's message and, by one character, the position differ (Python's `json` and `serde_json` word and count them differently). | `body-002` |
 | `nesting-limit` | 1 | by design | JSON nested deeper than 128 levels: `serde_json` refuses it as invalid JSON, Python's reader accepts it and FastAPI reports the type error it would report for a flat value. | `body-016` |
 | `content-type-415` | 9 | by design | A JSON route called without `Content-Type: application/json`: FastAPI answers 422, fastapi-rust answers 415 Unsupported Media Type. | `body-017` |
 | `head-and-allow` | 6 | by design | A `GET` route also answers `HEAD`, as HTTP asks; FastAPI answers 405 to `HEAD`. So `Allow` lists `HEAD` too. | `route-004` |
 | `allow-every-method` | 6 | by design | A path with several routes (`GET`, `PUT` and `DELETE /items/{item_id}`) called with a method it does not have: fastapi-rust lists every method of the path in `Allow`, FastAPI lists only `GET`. | `route-005` |
-| `trailing-slash-redirect` | 6 | not implemented | FastAPI redirects (307) a path with an extra trailing slash to the route without it; fastapi-rust answers 404. | `path-024` |
 | `encoded-slash` | 2 | by design | `%2F` inside a path segment: Starlette decodes it before routing, so it splits the segment; fastapi-rust keeps it inside the parameter. | `route-014` |
 | `header-latin1` | 1 | by design | A header value with non-ASCII bytes: Starlette reads it as Latin-1 (`cafÃ©`), fastapi-rust as UTF-8 (`café`). | `header-008` |
 
 Kinds: **FastAPI fails** means FastAPI answers 500 to a request it should
-refuse; **by design** means fastapi-rust is stricter or follows HTTP or JSON
-more closely; **not implemented** is FastAPI behavior v1 does not have yet.
+refuse and **by design** means fastapi-rust is stricter or follows HTTP or JSON
+more closely. Version 0.1.0 matched 448; the 48 cases it did not implement yet
+are closed in 0.1.1.
 
 The 19 requests that every route must accept and the HTTP error routes match
 byte for byte.

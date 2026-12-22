@@ -1,48 +1,35 @@
-# Handoff (2026-12-11)
+# Handoff (2026-12-22)
 
-Where work stopped before the VPS was wiped for a region move. Kept in git so
-it survives the wipe. Start here, then `TODO.md`.
+Start here, then `TODO.md`.
 
 Working rule from the user (2026-12-11): `main` is where finished work lives.
 Develop and test on a branch, then merge to `main` once it is tested. Docs and
 handoffs go straight to `main`.
 
-Handoff written 2026-12-11, before the VPS was wiped for a region move.
+**Repo:** github.com/nahuel893/fastapi-rust (private), cloned at ~/projects/RastApi. The local folder is still called RastApi; the project was renamed fastapi-rust in step 15.
 
-**Repo:** github.com/nahuel893/fastapi-rust (private), cloned at ~/projects/RastApi. Local folder name is still RastApi; the project was renamed fastapi-rust in step 15.
+**v1:** done, released as v0.1.0 on 2026-12-07.
 
-**State of v1:** done. v0.1.0 was released 2026-12-07 and PR #16 was merged; CI was green on main at 8d40c8e. The v1 history is in odd/tasks/rastapi-v1.md, which is closed.
+**0.1.1:** implemented on `feat/v0.1.1-gaps`, design approved 2026-12-22. Spec: `docs/superpowers/specs/2026-12-22-v0.1.1-gaps-design.md`; explanation: `docs/guide/15-v1-gaps.md`. Left: PR, merge and release.
 
-**Current branch:** `main`. `TODO.md` and this file are on `main`; the temporary `chore/todo-after-v1` branch was merged and deleted. No open branch has unmerged work.
+**Verified on that branch, 2026-12-22:**
+- fmt, clippy -D warnings and rustdoc -D warnings are clean; 944 of 944 tests pass; `lake build` passes with 217 theorems (C1-C10).
+- Conformance: 496 of 599 identical; classify.py explains every difference.
+- Random requests against a real FastAPI (18000, only input both read alike): the only differences are the known 415.
+- Reliability run on the branch before the last fixes: no 5xx, hang or leak. The published reports were not regenerated: they come from another machine, and this VPS is too noisy for throughput.
+- Adversarial verification by a Claude subagent, because `agy` is signed out on this VPS (`agy login`). It found a memory blow-up and several wrong errors, all fixed with regression tests; its lower findings are documented in the guide or in `TODO.md`.
 
-**Unpushed:** nothing. The local-only branches `feat/10-errors` and `feat/13-route-macros` are ancestors of main (merged through chore/v1-close), so nothing on them is lost. The working tree is clean.
-
-**Verified on main, 2026-12-10/11:**
-- fmt, clippy -D warnings and rustdoc -D warnings are clean; cargo test --workspace passes 903 of 903.
-- `lake build` in proofs/ passes: 204 theorems for C1–C8.
-- Conformance replay gives 448 of 599 identical, and classify.py explains every difference.
-
-**In progress:** brainstorming for version 0.1.1 (closing the v1 gaps). The design was sent and is WAITING FOR USER APPROVAL; nothing has been written to docs/superpowers/specs yet. The design is section 1 of TODO.md:
-- Gaps 1 and 2: on the serde failure path only, walk the parsed body against T::schema() to list every error, using Pydantic type names. If the walk finds nothing, fall back to serde's error.
-- Gap 3: the 404 fallback tries the path with the trailing slash toggled and answers 307 there, keeping the query string, as Starlette does.
-- New Lean critical algorithms: C9 (the walk reports an error iff the value fails the schema, and every error has a real location) and C10 (a redirect targets a real route and never chains).
-- Target: the 48 conformance cases in those rows (19 + 23 + 6) move to identical.
-
-**Next, after approval:** write the spec, then superpowers:writing-plans, then TDD; adversarial verification (Gemini Neon high, Opus 5.5 as fallback, spec S12); guide chapter 15; rerun conformance and benchmarks; update the README; release v0.1.1.
-
-**Then v2 Depends:** the user picked "design v2: Depends" together with the gaps. The assistant proposed all five parts via `#[dependency]` on an async fn: OpenAPI params with merged 422s, sub-dependencies, a per-request cache, yield-style cleanup and overrides. The user answered "bien sigamos" without confirming that scope, so re-ask the scope and purpose before designing.
-
-See "Outside git" below for the toolchains and data that lived outside git.
+**Then v2, `Depends`:** the assistant proposed five parts via `#[dependency]` on an async fn: OpenAPI params with merged 422s, sub-dependencies, a per-request cache, yield-style cleanup and overrides. The user never confirmed that scope, so ask for the scope and the purpose before designing.
 
 ## Outside git
 
-Not in git. Everything below is gone after the VPS wipe unless it was copied off.
+Not in git.
 
 **Toolchains**, all user-level. They were reinstalled 2026-12-10 after an earlier loss.
 - Rust: rustup stable 1.100.1 in ~/.cargo and ~/.rustup. Run `. ~/.cargo/env` in non-login shells. MSRV is 1.85 (Cargo.toml).
 - Lean: elan 4.5.0 in ~/.elan with toolchain leanprover/lean4:v4.36.0 (pinned in proofs/lean-toolchain). The PATH line was added to ~/.zprofile and ~/.profile. The first `lake build` takes about 3 minutes.
 - rust-anything 5.2.0: `npm i -g --prefix ~/.npm-global rust-anything@5.2.0`. The global npm prefix /usr/local needs root.
-- Not reinstalled yet; needed only to re-record FastAPI answers or benchmark against FastAPI: uv, FastAPI with uvloop and httptools (Python 3.14), and the `oha` load generator.
+- uv and the FastAPI environment (`benchmarks/fastapi/.venv`, Python 3.14) were reinstalled 2026-12-22. `oha` is not installed permanently: `cargo install oha`.
 - `agy` (Gemini CLI, used for the adversarial verifier) is at ~/.local/bin/agy.
 
 **Ignored data in the clone**, all lost on wipe:

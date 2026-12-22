@@ -10,7 +10,7 @@ workspace = true
 
 [dependencies]
 axum = "0.8"
-fastapi-rust-macros = { version = "0.1.0", path = "../fastapi-rust-macros" }
+fastapi-rust-macros = { version = "0.1.1", path = "../fastapi-rust-macros" }
 form_urlencoded = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["net"] }
