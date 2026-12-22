@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 300" width="880" height="300" role="img" font-family="system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif">
+<title>16x the requests per second of FastAPI: 114,518 against 7,131</title>
+<rect x="0.5" y="0.5" width="879" height="299" rx="14" fill="#1a1614" stroke="#3a302a"/>
+<text x="36" y="142" font-size="136" fill="#f76b15" font-weight="800" letter-spacing="-6">16x</text>
+<text x="320" y="88" font-size="29" fill="#fafaf9" font-weight="700">the requests per second</text>
+<text x="320" y="126" font-size="29" fill="#fafaf9" font-weight="700">of FastAPI, validation included</text>
+<text x="150" y="200" font-size="17" fill="#fafaf9" font-weight="600" text-anchor="end">fastapi-rust</text>
+<path fill="#f76b15" d="M166 180h556.0a4.0 4.0 0 0 1 4.0 4.0v22.0a4.0 4.0 0 0 1 -4.0 4.0h-556.0z"/>
+<text x="738" y="202" font-size="19" fill="#fafaf9" font-weight="700">114,518</text>
+<text x="150" y="242" font-size="17" fill="#fafaf9" text-anchor="end">FastAPI</text>
+<path fill="#78716c" d="M166 222h30.9a4.0 4.0 0 0 1 4.0 4.0v22.0a4.0 4.0 0 0 1 -4.0 4.0h-30.9z"/>
+<text x="212.87102464241428" y="244" font-size="19" fill="#fafaf9" >7,131</text>
+<text x="166" y="278" font-size="13" fill="#b8b0aa" >Requests per second on one core, two validated query parameters. Higher is better.</text>
+</svg>
