@@ -5,7 +5,7 @@ historial de la v1 está en `odd/tasks/rastapi-v1.md`.
 
 ## 0. Entorno de esta máquina
 
-- [ ] Borrar las 15 worktrees ya mergeadas de `../RastApi-worktrees/` (volvieron con la copia al VPS nuevo; las ramas se conservan)
+- [x] Borrar las 15 worktrees ya mergeadas de `../RastApi-worktrees/` (volvieron con la copia al VPS nuevo; las ramas se conservan)
 - [x] Reinstalar Lean (elan 4.5.0, toolchain `v4.36.0`); `lake build` en `proofs/` pasa
 - [x] Reinstalar Rust (rustup, stable 1.100.1)
 - [x] Instalar rust-anything 5.2.0 (`npm i -g --prefix ~/.npm-global`)
@@ -17,7 +17,7 @@ historial de la v1 está en `odd/tasks/rastapi-v1.md`.
 
 ## 1. Brechas de la v1 (versión 0.1.1)
 
-Hecho en la rama `feat/v0.1.1-gaps`. Diseño aprobado el 2026-12-22:
+Hecho y publicado como `v0.1.1` (PR #17). Diseño aprobado el 2026-12-22:
 `docs/superpowers/specs/2026-12-22-v0.1.1-gaps-design.md`. Explicación en
 `docs/guide/15-v1-gaps.md`.
 
@@ -26,7 +26,7 @@ Hecho en la rama `feat/v0.1.1-gaps`. Diseño aprobado el 2026-12-22:
 - [x] C9 y C10 en Lean, con sus tests de propiedades
 - [x] Conformance: 496 de 599 iguales (antes 448); los 48 casos coinciden
 - [x] Un body válido cuesta lo mismo que en la 0.1.0
-- [ ] PR, merge y release `v0.1.1` en GitHub
+- [x] PR, merge y release `v0.1.1` en GitHub
 - [ ] Repetir los benchmarks publicados en la máquina de siempre (Ryzen 5 4600G): los de `docs/benchmarks.md` y `docs/reliability.md` son de la 0.1.0, y el VPS tiene demasiado ruido
 
 ## 2. v2: inyección de dependencias (`Depends`)

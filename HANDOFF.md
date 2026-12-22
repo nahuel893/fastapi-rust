@@ -10,16 +10,16 @@ handoffs go straight to `main`.
 
 **v1:** done, released as v0.1.0 on 2026-12-07.
 
-**0.1.1:** implemented on `feat/v0.1.1-gaps`, design approved 2026-12-22. Spec: `docs/superpowers/specs/2026-12-22-v0.1.1-gaps-design.md`; explanation: `docs/guide/15-v1-gaps.md`. Left: PR, merge and release.
+**0.1.1:** done, merged in PR #17 and released as v0.1.1 on 2026-12-22. Spec: `docs/superpowers/specs/2026-12-22-v0.1.1-gaps-design.md`; explanation: `docs/guide/15-v1-gaps.md`.
 
-**Verified on that branch, 2026-12-22:**
+**Verified for 0.1.1, 2026-12-22:**
 - fmt, clippy -D warnings and rustdoc -D warnings are clean; 944 of 944 tests pass; `lake build` passes with 217 theorems (C1-C10).
 - Conformance: 496 of 599 identical; classify.py explains every difference.
 - Random requests against a real FastAPI (18000, only input both read alike): the only differences are the known 415.
-- Reliability run on the branch before the last fixes: no 5xx, hang or leak. The published reports were not regenerated: they come from another machine, and this VPS is too noisy for throughput.
-- Adversarial verification by a Claude subagent, because `agy` is signed out on this VPS (`agy login`). It found a memory blow-up and several wrong errors, all fixed with regression tests; its lower findings are documented in the guide or in `TODO.md`.
+- Reliability run on the final code, with a 15 s soak: 20000 hostile requests, no 5xx, hang or leak. The published reports were not regenerated: they come from another machine, and this VPS is too noisy for throughput.
+- Adversarial verification by a Claude subagent, because `agy` is signed out on this VPS (`agy login`). It found a memory blow-up and several wrong errors, all fixed (the `/\` redirect guard has no test of its own); it did not run a second round after the fixes. Its lower findings are documented in the guide or in `TODO.md`.
 
-**Then v2, `Depends`:** the assistant proposed five parts via `#[dependency]` on an async fn: OpenAPI params with merged 422s, sub-dependencies, a per-request cache, yield-style cleanup and overrides. The user never confirmed that scope, so ask for the scope and the purpose before designing.
+**Next: v2, `Depends`:** the assistant proposed five parts via `#[dependency]` on an async fn: OpenAPI params with merged 422s, sub-dependencies, a per-request cache, yield-style cleanup and overrides. The user never confirmed that scope, so ask for the scope and the purpose before designing.
 
 ## Outside git
 
