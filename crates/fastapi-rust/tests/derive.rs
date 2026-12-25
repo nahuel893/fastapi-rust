@@ -863,7 +863,7 @@ fn the_optional_constant_of_every_built_in_type_agrees_with_serde() {
 /// itself mentions it.
 #[deny(deprecated)]
 mod deprecated {
-    #[deprecated]
+    #[deprecated(since = "0.1.0")]
     #[derive(fastapi_rust::Schema, serde::Serialize, serde::Deserialize)]
     pub(super) struct Old {
         pub(super) name: String,
