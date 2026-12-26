@@ -1,13 +1,14 @@
 //! The handlers fastapi-rust accepts: `axum` handlers whose arguments and return
 //! type all describe themselves.
 
+use std::convert::identity;
 use std::future::Future;
 use std::ops::ControlFlow;
 
 use axum::extract::{FromRequest, FromRequestParts, Request};
 use axum::response::{IntoResponse, Response};
 
-use crate::collect::Rejections;
+use crate::collect::{Rejections, Slot};
 use crate::operation::{Operation, OperationError, OperationInput, RouteInfo};
 use crate::response::{OperationOutput, internal_server_error};
 
@@ -24,20 +25,24 @@ use crate::response::{OperationOutput, internal_server_error};
 /// # Rejected arguments
 ///
 /// `axum` answers with the rejection of the first argument that fails.
-/// fastapi-rust reads the arguments itself, in order, so that one `422` reports
-/// every argument that failed validation:
+/// fastapi-rust reads the arguments itself, so that one `422` reports every
+/// argument that failed validation. It reads the dependencies
+/// ([`Depends`](crate::Depends)) first, as FastAPI does, then the others, in
+/// order:
 ///
 /// - a rejection that is not a validation error (a `401` of an extractor of
 ///   yours, the `415` of [`Json`](crate::Json)) is the answer, and the
 ///   arguments after it are not read;
 /// - otherwise every argument is read, the body included, and the
-///   [`ValidationError`](crate::ValidationError)s are joined in argument
-///   order. One alone is answered as its extractor answers it.
+///   [`ValidationError`](crate::ValidationError)s are joined in the order
+///   the arguments were read. One alone is answered as its extractor answers
+///   it.
 ///
 /// A rejection is a validation error when its response is a `422` that
 /// carries a `ValidationError` in its extensions, which is what
 /// `ValidationError::into_response` builds; a rejection type of yours joins
-/// in by answering with it.
+/// in by answering with it. A `ValidationError` that the function of a
+/// dependency returns is not a rejected argument: it is the answer, alone.
 ///
 /// A return type that cannot document itself, such as a response type from
 /// another crate, is accepted once wrapped in
@@ -168,38 +173,17 @@ macro_rules! impl_endpoint {
 
             async fn call(self, request: Request) -> Response {
                 let mut rejections = Rejections::default();
-                // `$ty` names both the type and the variable holding its
-                // value, `None` once the argument was rejected.
-                #[allow(unused_mut)]
+                // `$ty` names both the type and the variable holding what
+                // the argument gave.
                 let (mut parts, body) = request.into_parts();
-                $(
-                    let $ty = match $ty::from_request_parts(&mut parts, &()).await {
-                        Ok(value) => Some(value),
-                        Err(rejection) => {
-                            if let ControlFlow::Break(response) =
-                                rejections.reject(rejection.into_response())
-                            {
-                                return response;
-                            }
-                            None
-                        }
-                    };
-                )*
+                $(let mut $ty = keep!(rejections, first $ty, &mut parts, identity);)*
+                let mut $last = keep!(rejections, first $last, &mut parts, identity);
+                $(keep!(rejections, $ty = $ty::from_request_parts(&mut parts, &()), identity);)*
                 let request = Request::from_parts(parts, body);
-                let $last = match $last::from_request(request, &()).await {
-                    Ok(value) => Some(value),
-                    Err(rejection) => {
-                        if let ControlFlow::Break(response) =
-                            rejections.reject(rejection.into_response())
-                        {
-                            return response;
-                        }
-                        None
-                    }
-                };
-                // An argument is `None` only after `reject` kept its error,
-                // so there is an answer; the `500` is never sent.
-                let ($(Some($ty),)* Some($last),) = ($($ty,)* $last,) else {
+                keep!(rejections, $last = $last::from_request(request, &()), identity);
+                // An argument has no value only after its error was kept, so
+                // there is an answer; the `500` is never sent.
+                let ($(Slot::Value($ty),)* Slot::Value($last),) = ($($ty,)* $last,) else {
                     return rejections
                         .finish()
                         .unwrap_or_else(internal_server_error);

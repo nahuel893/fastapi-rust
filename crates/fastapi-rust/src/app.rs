@@ -456,7 +456,7 @@ impl FastApi {
             .flat_map(|(method, path, wiring)| {
                 wiring
                     .states()
-                    .iter()
+                    .into_iter()
                     .filter(|state| !self.context.has_state(state.id))
                     .map(|state| RouteError::MissingState {
                         method: *method,
@@ -506,11 +506,13 @@ impl FastApi {
         }
         let route = RouteInfo::new(method, &template);
         let mut operation = Operation::default();
-        describe(&route, &mut operation).map_err(|error| RouteError::InvalidHandler {
-            method,
-            path: path.to_owned(),
-            error,
-        })?;
+        describe(&route, &mut operation)
+            .and_then(|()| operation.check_responses())
+            .map_err(|error| RouteError::InvalidHandler {
+                method,
+                path: path.to_owned(),
+                error,
+            })?;
         let mut referred = Vec::new();
         definitions::references_in(&operation.to_value(), &mut referred);
         let mut problems = operation.definitions().problems_with(referred);

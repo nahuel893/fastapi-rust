@@ -12,13 +12,15 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use axum::http::StatusCode;
+use axum::http::request::Parts;
+use axum::response::Response;
 use serde_json::{Map, Value};
 
 use crate::constraints::{self, ConstraintError};
 use crate::path_template::PathTemplate;
 use crate::registry::Method;
 use crate::schema::{JsonSchema, ObjectSchema};
-use crate::wiring::Wiring;
+use crate::wiring::{Owner, Wiring};
 
 use crate::definitions::Definitions;
 use crate::schema::Schema;
@@ -356,6 +358,18 @@ pub enum OperationError {
         /// Its name, as given the second time.
         name: String,
     },
+    /// The handler and a dependency, or two dependencies, declare the same
+    /// parameter with different schemas, defaults, or only one of them as
+    /// required.
+    ConflictingParameter {
+        /// Where the parameter is read from.
+        location: ParameterLocation,
+        /// Its name, as given the second time.
+        name: String,
+    },
+    /// The handler and a dependency, or two dependencies, declare the path
+    /// parameters with different schemas.
+    ConflictingPathParameters,
     /// Two arguments declare a request body.
     DuplicateRequestBody,
     /// [`Operation::add_parameter`] was called with
@@ -463,6 +477,13 @@ impl fmt::Display for OperationError {
                 f,
                 "the handler declares the {location} parameter `{name}` more than once"
             ),
+            Self::ConflictingParameter { location, name } => write!(
+                f,
+                "the {location} parameter `{name}` is declared in two different ways, by the handler and its dependencies"
+            ),
+            Self::ConflictingPathParameters => f.write_str(
+                "the path parameters are declared in two different ways, by the handler and its dependencies",
+            ),
             Self::DuplicateRequestBody => {
                 f.write_str("the handler reads the request body more than once")
             }
@@ -567,6 +588,12 @@ pub struct Operation {
     definitions: Definitions,
     /// The responses the handler's return type documents, by status.
     responses: BTreeMap<u16, ResponseDoc>,
+    /// The responses the errors of its dependencies document, by status.
+    /// Apart, because they do not say what the handler answers.
+    dependency_responses: BTreeMap<u16, ResponseDoc>,
+    /// Who declares the path parameters, and each of `parameters`.
+    path_owners: Vec<Owner>,
+    owners: Vec<Vec<Owner>>,
     /// What the arguments need from the app; not documented.
     wiring: Wiring,
 }
@@ -578,6 +605,34 @@ impl Operation {
 
     pub(crate) fn take_wiring(&mut self) -> Wiring {
         std::mem::take(&mut self.wiring)
+    }
+
+    /// Runs `describe`, the description of the error of a dependency: what it
+    /// documents is a response of the route, but not the handler's.
+    pub(crate) fn describe_dependency_error(
+        &mut self,
+        describe: impl FnOnce(&mut Self) -> Result<(), OperationError>,
+    ) -> Result<(), OperationError> {
+        std::mem::swap(&mut self.responses, &mut self.dependency_responses);
+        let answer = self.validation_answer;
+        let described = describe(self);
+        self.validation_answer = answer;
+        std::mem::swap(&mut self.responses, &mut self.dependency_responses);
+        described
+    }
+
+    /// Checks that no dependency documents a status of the handler with other
+    /// content.
+    pub(crate) fn check_responses(&self) -> Result<(), OperationError> {
+        let clash = self.dependency_responses.iter().find(|(status, response)| {
+            self.responses
+                .get(status)
+                .is_some_and(|other| other != *response)
+        });
+        match clash {
+            Some((status, _)) => Err(OperationError::ConflictingResponse { status: *status }),
+            None => Ok(()),
+        }
     }
 }
 
@@ -618,7 +673,8 @@ impl Operation {
         route: &RouteInfo<'_>,
         schemas: Vec<JsonSchema>,
     ) -> Result<(), OperationError> {
-        if self.path_parameters.is_some() {
+        let owner = self.wiring.owner();
+        if self.path_owners.contains(&owner) {
             return Err(OperationError::DuplicatePathExtractor);
         }
         let template = route.template().param_names().count();
@@ -637,14 +693,20 @@ impl Operation {
                 });
             }
         }
-        self.path_parameters = Some(
-            route
-                .template()
-                .param_names()
-                .zip(schemas)
-                .map(|(name, schema)| Parameter::new(ParameterLocation::Path, name, true, schema))
-                .collect(),
-        );
+        let parameters: Vec<Parameter> = route
+            .template()
+            .param_names()
+            .zip(schemas)
+            .map(|(name, schema)| Parameter::new(ParameterLocation::Path, name, true, schema))
+            .collect();
+        match &self.path_parameters {
+            Some(existing) if *existing != parameters => {
+                return Err(OperationError::ConflictingPathParameters);
+            }
+            Some(_) => {}
+            None => self.path_parameters = Some(parameters),
+        }
+        self.path_owners.push(owner);
         Ok(())
     }
 
@@ -706,17 +768,28 @@ impl Operation {
                 error,
             });
         }
-        if self
+        let owner = self.wiring.owner();
+        let existing = self
             .parameters
             .iter()
-            .any(|existing| existing.same_as(&parameter))
-        {
-            return Err(OperationError::DuplicateParameter {
-                location: parameter.location,
-                name: parameter.name,
-            });
+            .zip(&mut self.owners)
+            .find(|(existing, _)| existing.same_as(&parameter));
+        if let Some((existing, owners)) = existing {
+            let (location, name) = (parameter.location, parameter.name);
+            if owners.contains(&owner) {
+                return Err(OperationError::DuplicateParameter { location, name });
+            }
+            let same = existing.required == parameter.required
+                && existing.schema == parameter.schema
+                && existing.default == parameter.default;
+            if !same {
+                return Err(OperationError::ConflictingParameter { location, name });
+            }
+            owners.push(owner);
+            return Ok(());
         }
         self.parameters.push(parameter);
+        self.owners.push(vec![owner]);
         Ok(())
     }
 
@@ -859,6 +932,11 @@ impl Operation {
         if by_status.is_empty() && !self.validation_answer {
             by_status.insert(200, description("Successful Response"));
         }
+        for (status, response) in &self.dependency_responses {
+            by_status
+                .entry(*status)
+                .or_insert_with(|| response.to_value(*status));
+        }
         if self.validation {
             by_status
                 .entry(422)
@@ -955,6 +1033,20 @@ pub trait OperationInput {
     /// }
     /// ```
     fn describe(route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError>;
+
+    /// Reads the argument before the others that are not dependencies;
+    /// `None` when it is one of those. Only [`Depends`](crate::Depends)
+    /// implements it, wherever it is in the argument list.
+    #[doc(hidden)]
+    fn resolve_first(
+        parts: &mut Parts,
+    ) -> impl Future<Output = Option<Result<Self, Response>>> + Send
+    where
+        Self: Sized + Send,
+    {
+        let _ = parts;
+        std::future::ready(None)
+    }
 }
 
 /// Implements `OperationInput`, describing nothing, for `axum` extractors
