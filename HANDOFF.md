@@ -29,7 +29,7 @@ handoffs go straight to `main`.
 - CPU time per request of the plain and validation routes, against 0.1.2, alternating builds: no loss beyond the noise of this VPS, which hides a few percent. The published benchmarks were not regenerated.
 - Adversarial review by a fresh Claude subagent: a cleanup that failed with a `String` was answered `200`, valid overrides were refused at startup, and `RouteError` was not `non_exhaustive`. All fixed, with tests for the first two.
 
-**Next:** release 0.2.0 when the user says so, then `TODO.md`, section 3.
+**Next:** release 0.2.0 when the user says so, and move `site/index.html` to it in the same step (it still shows 0.1.2: a page that names a missing tag cannot be installed from), then `TODO.md`, section 3.
 
 ## Outside git
 

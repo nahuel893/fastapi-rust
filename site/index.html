@@ -202,8 +202,8 @@ footer .in{display:flex;flex-wrap:wrap;gap:8px 28px;justify-content:space-betwee
   <div class="proof">
     <div><span class="big">0 of 20,000</span><h3>hostile requests got a 5xx answer</h3><p>Their paths, headers or bodies were damaged on purpose. FastAPI answered 383 of the same requests with a 500.</p></div>
     <div><span class="big">496 of 599</span><h3>answers identical to FastAPI, byte for byte</h3><p>The other 103 are <a href="https://github.com/nahuel893/fastapi-rust/blob/main/docs/conformance.md">listed and explained</a>. Most are cases where fastapi-rust is stricter on purpose.</p></div>
-    <div><span class="big">242 theorems</span><h3>checked in Lean 4</h3><p>They cover models of the critical algorithms: routing, validation, error locations and cookies among them.</p></div>
-    <div><span class="big">1040 tests</span><h3>and no unsafe code</h3><p>The compiler rejects <code>unsafe</code> in the project, and the linter rejects <code>unwrap</code>, <code>expect</code> and <code>panic</code>.</p></div>
+    <div><span class="big">217 theorems</span><h3>checked in Lean 4</h3><p>They cover models of the critical algorithms: routing, validation, error locations and cookies among them.</p></div>
+    <div><span class="big">944 tests</span><h3>and no unsafe code</h3><p>The compiler rejects <code>unsafe</code> in the project, and the linter rejects <code>unwrap</code>, <code>expect</code> and <code>panic</code>.</p></div>
   </div>
 </div></section>
 
@@ -212,7 +212,7 @@ footer .in{display:flex;flex-wrap:wrap;gap:8px 28px;justify-content:space-betwee
   <p>Needs Rust 1.85 or later. Add it from GitHub; it is not on crates.io yet.</p>
   <div class="two">
     <div class="file"><div>Cargo.toml</div><pre tabindex="0"><code>[dependencies]
-fastapi-rust = { git = <span class="s">"https://github.com/nahuel893/fastapi-rust"</span>, tag = <span class="s">"v0.2.0"</span> }
+fastapi-rust = { git = <span class="s">"https://github.com/nahuel893/fastapi-rust"</span>, tag = <span class="s">"v0.1.2"</span> }
 serde = { version = <span class="s">"1"</span>, features = [<span class="s">"derive"</span>] }
 tokio = { version = <span class="s">"1"</span>, features = [<span class="s">"macros"</span>, <span class="s">"rt-multi-thread"</span>] }</code></pre></div>
     <div class="file"><div>src/main.rs</div><pre tabindex="0"><code><span class="k">use</span> fastapi_rust::{FastApi, ServeError, get};
@@ -229,8 +229,8 @@ tokio = { version = <span class="s">"1"</span>, features = [<span class="s">"mac
         .serve(<span class="s">"127.0.0.1:8000"</span>)
         .<span class="k">await</span>
 }</code></pre></div>
-    <div class="lists"><div><h3>Ready in 0.2.0</h3><ul><li>Dependencies like <code>Depends</code>, with cleanup and test overrides</li><li>Path, query, header and cookie parameters</li><li>JSON bodies, response models and value limits</li><li>HTTP errors and documented status codes</li><li>OpenAPI 3.1 and Swagger UI</li></ul></div>
-    <div><h3>Not there yet</h3><ul><li>Routers with a prefix, tags and summaries</li><li>Security helpers, forms, files and WebSockets</li></ul></div></div>
+    <div class="lists"><div><h3>Ready in 0.1.2</h3><ul><li>Path, query, header and cookie parameters</li><li>JSON bodies, response models and value limits</li><li>HTTP errors and documented status codes</li><li>OpenAPI 3.1 and Swagger UI</li></ul></div>
+    <div><h3>Not there yet</h3><ul><li>Dependencies like <code>Depends</code>, which come next</li><li>Routers with a prefix, tags and summaries</li><li>Security helpers, forms, files and WebSockets</li></ul></div></div>
   </div>
 </div></section>
 </main>
