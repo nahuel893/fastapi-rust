@@ -26,6 +26,11 @@ path = "src/bin/bench_axum.rs"
 name = "conformance"
 path = "src/bin/conformance.rs"
 
+# Dependencies, compared with FastAPI's by `conformance/dependencies.py`.
+[[bin]]
+name = "dependencies"
+path = "src/bin/dependencies.rs"
+
 [dependencies]
 fastapi-rust = { path = "../crates/fastapi-rust" }
 axum = "0.8"
