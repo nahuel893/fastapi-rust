@@ -35,6 +35,7 @@ mod app;
 mod body_errors;
 mod collect;
 mod constraints;
+mod context;
 mod definitions;
 mod docs;
 mod endpoint;
@@ -54,7 +55,9 @@ mod registry;
 mod response;
 mod route;
 mod schema;
+mod state;
 mod validation;
+mod wiring;
 
 pub mod cookie;
 
@@ -84,6 +87,7 @@ pub use schema::{JsonSchema, Schema};
 // brings both the trait and the derive.
 pub use fastapi_rust_macros::Schema;
 pub use route::Route;
+pub use state::State;
 pub use validation::{ErrorDetail, Loc, LocSegment, ValidationError};
 // The route attributes, `#[get("/...")]` and the others: sugar over the
 // methods of `FastApi` named after them.

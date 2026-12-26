@@ -18,6 +18,7 @@ use crate::constraints::{self, ConstraintError};
 use crate::path_template::PathTemplate;
 use crate::registry::Method;
 use crate::schema::{JsonSchema, ObjectSchema};
+use crate::wiring::Wiring;
 
 use crate::definitions::Definitions;
 use crate::schema::Schema;
@@ -566,6 +567,18 @@ pub struct Operation {
     definitions: Definitions,
     /// The responses the handler's return type documents, by status.
     responses: BTreeMap<u16, ResponseDoc>,
+    /// What the arguments need from the app; not documented.
+    wiring: Wiring,
+}
+
+impl Operation {
+    pub(crate) fn wiring_mut(&mut self) -> &mut Wiring {
+        &mut self.wiring
+    }
+
+    pub(crate) fn take_wiring(&mut self) -> Wiring {
+        std::mem::take(&mut self.wiring)
+    }
 }
 
 impl Operation {
