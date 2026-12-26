@@ -212,7 +212,7 @@ footer .in{display:flex;flex-wrap:wrap;gap:8px 28px;justify-content:space-betwee
   <p>Needs Rust 1.85 or later. Add it from GitHub; it is not on crates.io yet.</p>
   <div class="two">
     <div class="file"><div>Cargo.toml</div><pre tabindex="0"><code>[dependencies]
-fastapi-rust = { git = <span class="s">"https://github.com/nahuel893/fastapi-rust"</span>, tag = <span class="s">"v0.1.1"</span> }
+fastapi-rust = { git = <span class="s">"https://github.com/nahuel893/fastapi-rust"</span>, tag = <span class="s">"v0.1.2"</span> }
 serde = { version = <span class="s">"1"</span>, features = [<span class="s">"derive"</span>] }
 tokio = { version = <span class="s">"1"</span>, features = [<span class="s">"macros"</span>, <span class="s">"rt-multi-thread"</span>] }</code></pre></div>
     <div class="file"><div>src/main.rs</div><pre tabindex="0"><code><span class="k">use</span> fastapi_rust::{FastApi, ServeError, get};
@@ -229,7 +229,7 @@ tokio = { version = <span class="s">"1"</span>, features = [<span class="s">"mac
         .serve(<span class="s">"127.0.0.1:8000"</span>)
         .<span class="k">await</span>
 }</code></pre></div>
-    <div class="lists"><div><h3>Ready in 0.1.1</h3><ul><li>Path, query, header and cookie parameters</li><li>JSON bodies, response models and value limits</li><li>HTTP errors and documented status codes</li><li>OpenAPI 3.1 and Swagger UI</li></ul></div>
+    <div class="lists"><div><h3>Ready in 0.1.2</h3><ul><li>Path, query, header and cookie parameters</li><li>JSON bodies, response models and value limits</li><li>HTTP errors and documented status codes</li><li>OpenAPI 3.1 and Swagger UI</li></ul></div>
     <div><h3>Not there yet</h3><ul><li>Dependencies like <code>Depends</code>, which come next</li><li>Routers with a prefix, tags and summaries</li><li>Security helpers, forms, files and WebSockets</li></ul></div></div>
   </div>
 </div></section>

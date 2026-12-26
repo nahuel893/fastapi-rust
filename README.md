@@ -145,7 +145,7 @@ Run an example with `cargo run -p fastapi-rust --example <name>`.
 
 ## Status
 
-Version 0.1.1: the v1 roadmap is complete, and so are the gaps it left. It is
+Version 0.1.2: the v1 roadmap is complete, and so are the gaps it left. It is
 not published on crates.io: use the crates from this repository.
 
 Not there yet: dependencies (`Depends`, next), route options (`tags`,

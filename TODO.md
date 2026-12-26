@@ -27,19 +27,22 @@ Hecho y publicado como `v0.1.1` (PR #17). Diseño aprobado el 2026-12-22:
 - [x] Conformance: 496 de 599 iguales (antes 448); los 48 casos coinciden
 - [x] Un body válido cuesta lo mismo que en la 0.1.0
 - [x] PR, merge y release `v0.1.1` en GitHub
+- [x] Repo público con licencia MIT o Apache 2.0, página en GitHub Pages y release `v0.1.2` (2026-12-26)
 - [ ] Repetir los benchmarks publicados en la máquina de siempre (Ryzen 5 4600G): los de `docs/benchmarks.md` y `docs/reliability.md` son de la 0.1.0, y el VPS tiene demasiado ruido
 
 ## 2. v2: inyección de dependencias (`Depends`)
 
-Propuesta: las cinco partes, con `#[dependency]` sobre un `async fn`, igual
-que las route macros del paso 13. Falta tu confirmación.
+Decidido el 2026-12-26: las cinco partes, con `#[dependency]` sobre un
+`async fn`, para base de datos primero, y también usuario autenticado y
+config. La limpieza corre antes de enviar la respuesta.
 
-- [ ] Definir el alcance y para qué se va a usar
-- [ ] Elegir el enfoque y escribir el diseño
+- [x] Definir el alcance y para qué se va a usar
+- [x] Elegir el enfoque
+- [ ] Escribir el diseño y aprobarlo
 - [ ] Los parámetros de una dependencia aparecen en OpenAPI y sus 422 se juntan con los del handler
 - [ ] Sub-dependencias: una dependencia puede depender de otras
 - [ ] Una sola ejecución por request cuando dos argumentos usan la misma dependencia
-- [ ] Dependencias con limpieza después de la respuesta (el `yield` de FastAPI)
+- [ ] Dependencias con limpieza, antes de enviar la respuesta (el `yield` de FastAPI)
 - [ ] Reemplazar dependencias en tests (`dependency_overrides`)
 - [ ] Pruebas en Lean de los algoritmos críticos de la resolución (orden, caché, limpieza)
 

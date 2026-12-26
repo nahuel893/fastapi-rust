@@ -117,7 +117,7 @@ dependencies = [
 
 [[package]]
 name = "fastapi-rust"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "axum",
  "fastapi-rust-macros",
@@ -133,7 +133,7 @@ dependencies = [
 
 [[package]]
 name = "fastapi-rust-macros"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "fastapi-rust",
  "proc-macro2",

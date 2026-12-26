@@ -1,4 +1,4 @@
-# Handoff (2026-12-22)
+# Handoff (2026-12-26)
 
 Start here, then `TODO.md`.
 
@@ -6,11 +6,13 @@ Working rule from the user (2026-12-11): `main` is where finished work lives.
 Develop and test on a branch, then merge to `main` once it is tested. Docs and
 handoffs go straight to `main`.
 
-**Repo:** github.com/nahuel893/fastapi-rust (private), cloned at ~/projects/RastApi. The local folder is still called RastApi; the project was renamed fastapi-rust in step 15.
+**Repo:** github.com/nahuel893/fastapi-rust (public since 2026-12-25), cloned at ~/projects/RastApi. The local folder is still called RastApi; the project was renamed fastapi-rust in step 15.
 
 **v1:** done, released as v0.1.0 on 2026-12-07.
 
 **0.1.1:** done, merged in PR #17 and released as v0.1.1 on 2026-12-22. Spec: `docs/superpowers/specs/2026-12-22-v0.1.1-gaps-design.md`; explanation: `docs/guide/15-v1-gaps.md`.
+
+**0.1.2:** released 2026-12-26 with the MIT or Apache-2.0 licence; no library code changed since 0.1.1. The page in `site/` is published at https://nahuel893.github.io/fastapi-rust/ by `.github/workflows/pages.yml` on every push to `main` that touches it.
 
 **Verified for 0.1.1, 2026-12-22:**
 - fmt, clippy -D warnings and rustdoc -D warnings are clean; 944 of 944 tests pass; `lake build` passes with 217 theorems (C1-C10).
@@ -19,7 +21,7 @@ handoffs go straight to `main`.
 - Reliability run on the final code, with a 15 s soak: 20000 hostile requests, no 5xx, hang or leak. The published reports were not regenerated: they come from another machine, and this VPS is too noisy for throughput.
 - Adversarial verification by a Claude subagent, because `agy` is signed out on this VPS (`agy login`). It found a memory blow-up and several wrong errors, all fixed (the `/\` redirect guard has no test of its own); it did not run a second round after the fixes. Its lower findings are documented in the guide or in `TODO.md`.
 
-**Next: v2, `Depends`:** the assistant proposed five parts via `#[dependency]` on an async fn: OpenAPI params with merged 422s, sub-dependencies, a per-request cache, yield-style cleanup and overrides. The user never confirmed that scope, so ask for the scope and the purpose before designing.
+**Next: v2, `Depends`:** the user decided on 2026-12-26: all five parts (OpenAPI params with merged 422s, sub-dependencies, a per-request cache, cleanup, overrides), for a database first, then an authenticated user and config; `#[dependency]` on an async fn; cleanup runs before the response is sent. The design document comes next, and needs their approval before any code.
 
 ## Outside git
 
