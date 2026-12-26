@@ -135,6 +135,26 @@ pub trait OperationOutput {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     fn describe(route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError>;
+
+    /// True when this value is an error, what FastAPI would `raise`: the
+    /// [cleanups](crate::Cleanup) of the request then get
+    /// [`Outcome::Failure`](crate::Outcome::Failure).
+    ///
+    /// `Err` is one, and so is an error type returned alone. Everything else
+    /// is an answer, whatever its status. Implement it for a type of yours
+    /// that is sometimes an error, such as an enum.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fastapi_rust::{HttpError, OperationOutput, StatusError};
+    ///
+    /// assert!(Err::<(), _>(StatusError::<404>::new("no")).is_raised());
+    /// assert!(!Ok::<(), HttpError>(()).is_raised());
+    /// ```
+    fn is_raised(&self) -> bool {
+        false
+    }
 }
 
 /// `T` answered with the status `CODE`: `Status<201, Json<Item>>`.
@@ -279,10 +299,22 @@ impl<const CODE: u16, T: IntoResponse> IntoResponse for Status<CODE, T> {
 #[derive(Clone, Copy)]
 pub(crate) struct InternalFailure;
 
-/// Marks `response` as the framework's own failure.
+/// Marks the response of an error that was raised, for the cleanups of the
+/// request.
+#[derive(Clone, Copy)]
+pub(crate) struct Raised;
+
+/// Marks `response` as the answer to a raised error.
+pub(crate) fn raised(mut response: Response) -> Response {
+    response.extensions_mut().insert(Raised);
+    response
+}
+
+/// Marks `response` as the framework's own failure, which is a raised error
+/// too.
 pub(crate) fn internal_failure(mut response: Response) -> Response {
     response.extensions_mut().insert(InternalFailure);
-    response
+    raised(response)
 }
 
 /// `500 Internal Server Error`, marked as the framework's own failure.
@@ -295,6 +327,10 @@ impl<const CODE: u16, T: OperationOutput> OperationOutput for Status<CODE, T> {
         let () = Self::VALID;
         operation.with_status(CODE, |inner| T::describe(route, inner))
     }
+
+    fn is_raised(&self) -> bool {
+        self.0.is_raised()
+    }
 }
 
 /// Any response, left out of the documentation on purpose.
@@ -303,6 +339,10 @@ impl<const CODE: u16, T: OperationOutput> OperationOutput for Status<CODE, T> {
 /// such as a type from another crate, or to keep a response out of the
 /// document. The route is then documented as `200 Successful Response`
 /// without content, whatever it answers.
+///
+/// What it holds is not known to be an answer or an error either, so for the
+/// [cleanups](crate::Cleanup) of the request a `4xx` or a `5xx` is an error.
+/// Write `Result<Undocumented<T>, E>` rather than `Undocumented<Result<T, E>>`.
 ///
 /// # Examples
 ///
@@ -321,7 +361,13 @@ pub struct Undocumented<T>(pub T);
 
 impl<T: IntoResponse> IntoResponse for Undocumented<T> {
     fn into_response(self) -> Response {
-        self.0.into_response()
+        let response = self.0.into_response();
+        let status = response.status();
+        if status.is_client_error() || status.is_server_error() {
+            raised(response)
+        } else {
+            response
+        }
     }
 }
 
@@ -373,6 +419,10 @@ impl<T: OperationOutput, E: OperationOutput> OperationOutput for Result<T, E> {
         T::describe(route, operation)?;
         E::describe(route, operation)
     }
+
+    fn is_raised(&self) -> bool {
+        self.as_ref().map_or(true, T::is_raised)
+    }
 }
 
 /// Implements `OperationOutput`, documenting nothing, for responses whose
@@ -407,6 +457,10 @@ impl OperationOutput for ValidationError {
         operation.answers_validation();
         Ok(())
     }
+
+    fn is_raised(&self) -> bool {
+        true
+    }
 }
 
 // `422` for values that do not convert; `500` with a text message for a
@@ -416,6 +470,10 @@ impl OperationOutput for PathRejection {
     fn describe(route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
         ValidationError::describe(route, operation)?;
         operation.add_response(500, ResponseDoc::content(TEXT_PLAIN, JsonSchema::String))
+    }
+
+    fn is_raised(&self) -> bool {
+        true
     }
 }
 
@@ -432,6 +490,10 @@ impl OperationOutput for JsonRejection {
             ResponseDoc::content("application/json", JsonSchema::Object(detail)),
         )?;
         ValidationError::describe(route, operation)
+    }
+
+    fn is_raised(&self) -> bool {
+        true
     }
 }
 

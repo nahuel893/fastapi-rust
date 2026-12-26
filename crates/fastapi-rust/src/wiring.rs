@@ -58,6 +58,10 @@ impl Wiring {
         self.uses_context
     }
 
+    pub(crate) fn use_context(&mut self) {
+        self.uses_context = true;
+    }
+
     fn current(&self) -> usize {
         self.path.last().copied().unwrap_or_default()
     }

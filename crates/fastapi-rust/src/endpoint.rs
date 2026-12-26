@@ -1,7 +1,6 @@
 //! The handlers fastapi-rust accepts: `axum` handlers whose arguments and return
 //! type all describe themselves.
 
-use std::convert::identity;
 use std::future::Future;
 use std::ops::ControlFlow;
 
@@ -10,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 
 use crate::collect::{Rejections, Slot};
 use crate::operation::{Operation, OperationError, OperationInput, RouteInfo};
-use crate::response::{OperationOutput, internal_server_error};
+use crate::response::{OperationOutput, internal_server_error, raised};
 
 /// A handler fastapi-rust can register and document.
 ///
@@ -130,6 +129,15 @@ pub trait Endpoint<T>: Clone + Send + Sync + Sized + 'static {
     fn call(self, request: Request) -> impl Future<Output = Response> + Send;
 }
 
+/// The response of what a handler gave.
+fn answer(output: impl OperationOutput + IntoResponse) -> Response {
+    if output.is_raised() {
+        raised(output.into_response())
+    } else {
+        output.into_response()
+    }
+}
+
 impl<F, Fut> Endpoint<((),)> for F
 where
     F: FnOnce() -> Fut + Clone + Send + Sync + 'static,
@@ -144,7 +152,7 @@ where
         // Dropped before the handler runs, as `axum` does: the future does
         // not hold the request.
         drop(request);
-        async move { self().await.into_response() }
+        async move { answer(self().await) }
     }
 }
 
@@ -176,21 +184,19 @@ macro_rules! impl_endpoint {
                 // `$ty` names both the type and the variable holding what
                 // the argument gave.
                 let (mut parts, body) = request.into_parts();
-                $(let mut $ty = keep!(rejections, first $ty, &mut parts, identity);)*
-                let mut $last = keep!(rejections, first $last, &mut parts, identity);
-                $(keep!(rejections, $ty = $ty::from_request_parts(&mut parts, &()), identity);)*
+                $(let mut $ty = keep!(rejections, first $ty, &mut parts, raised);)*
+                let mut $last = keep!(rejections, first $last, &mut parts, raised);
+                $(keep!(rejections, $ty = $ty::from_request_parts(&mut parts, &()), raised);)*
                 let request = Request::from_parts(parts, body);
-                keep!(rejections, $last = $last::from_request(request, &()), identity);
+                keep!(rejections, $last = $last::from_request(request, &()), raised);
                 // An argument has no value only after its error was kept, so
                 // there is an answer; the `500` is never sent.
                 let ($(Slot::Value($ty),)* Slot::Value($last),) = ($($ty,)* $last,) else {
-                    return rejections
-                        .finish()
-                        .unwrap_or_else(internal_server_error);
+                    return raised(rejections.finish().unwrap_or_else(internal_server_error));
                 };
                 // Not held by the future while the handler runs.
                 drop(rejections);
-                self($($ty,)* $last).await.into_response()
+                answer(self($($ty,)* $last).await)
             }
         }
     };

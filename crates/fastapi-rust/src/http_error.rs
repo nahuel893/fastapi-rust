@@ -253,6 +253,10 @@ impl OperationOutput for HttpError {
     fn describe(_: &RouteInfo<'_>, _: &mut Operation) -> Result<(), OperationError> {
         Ok(())
     }
+
+    fn is_raised(&self) -> bool {
+        true
+    }
 }
 
 /// `{"detail": <detail>}`, written in one buffer.
@@ -476,6 +480,10 @@ impl<const CODE: u16> OperationOutput for StatusError<CODE> {
         let () = Self::VALID;
         let schema = operation.schema_of::<DetailBody>();
         operation.add_response(CODE, ResponseDoc::content(APPLICATION_JSON, schema))
+    }
+
+    fn is_raised(&self) -> bool {
+        true
     }
 }
 
