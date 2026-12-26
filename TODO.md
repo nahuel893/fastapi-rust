@@ -47,6 +47,7 @@ config. La limpieza corre antes de enviar la respuesta.
 - [x] Reemplazar dependencias en tests (`dependency_overrides`)
 - [x] Pruebas en Lean de los algoritmos críticos de la resolución (orden, caché, limpieza)
 - [ ] Release `v0.2.0` en GitHub (espera el OK)
+- [ ] Junto con la release: pasar `site/index.html` a la 0.2.0 (tag, lista "Ready in", quitar `Depends` de lo que falta, 242 teoremas y 1040 tests). Hasta entonces muestra la 0.1.2, porque el tag no existe
 
 ## 3. Después de `Depends`
 
