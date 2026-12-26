@@ -1,7 +1,7 @@
 //! What a route needs from the app, collected while its handler is described
 //! and checked by `into_router`.
 
-use std::any::TypeId;
+use std::any::{TypeId, type_name};
 
 /// Whose arguments are being described: a dependency, or the handler.
 pub(crate) type Owner = Option<TypeId>;
@@ -20,8 +20,10 @@ pub(crate) struct Wiring {
 #[derive(Debug, Clone, PartialEq)]
 struct Node {
     owner: Owner,
-    /// In the order they are asked for, by index.
-    dependencies: Vec<usize>,
+    /// The name of the type of the dependency; empty for the handler.
+    name: &'static str,
+    /// In the order they are asked for.
+    dependencies: Vec<TypeId>,
     states: Vec<StateType>,
 }
 
@@ -32,10 +34,21 @@ pub(crate) struct StateType {
     pub(crate) name: &'static str,
 }
 
+/// What a route needs once the overrides are in place.
+#[derive(Debug, Default)]
+pub(crate) struct Needs {
+    /// Once each, in the order they are asked for.
+    pub(crate) states: Vec<StateType>,
+    /// The names of the first dependencies found to need each other: each
+    /// one asks for the next, and the last for the first.
+    pub(crate) cycle: Option<Vec<&'static str>>,
+}
+
 impl Node {
-    fn new(owner: Owner) -> Self {
+    fn new(owner: Owner, name: &'static str) -> Self {
         Self {
             owner,
+            name,
             dependencies: Vec::new(),
             states: Vec::new(),
         }
@@ -46,7 +59,7 @@ impl Default for Wiring {
     fn default() -> Self {
         Self {
             uses_context: false,
-            nodes: vec![Node::new(None)],
+            nodes: vec![Node::new(None, "")],
             path: Vec::new(),
         }
     }
@@ -66,6 +79,10 @@ impl Wiring {
         self.path.last().copied().unwrap_or_default()
     }
 
+    fn position(&self, owner: Owner) -> Option<usize> {
+        self.nodes.iter().position(|node| node.owner == owner)
+    }
+
     /// Whose arguments are being described now.
     pub(crate) fn owner(&self) -> Owner {
         self.nodes[self.current()].owner
@@ -76,17 +93,16 @@ impl Wiring {
     /// True when `D` is new: it is what is being described until
     /// [`leave`](Self::leave).
     pub(crate) fn enter<D: 'static>(&mut self) -> bool {
-        self.uses_context = true;
-        let owner = Some(TypeId::of::<D>());
-        let known = self.nodes.iter().position(|node| node.owner == owner);
-        let index = known.unwrap_or(self.nodes.len());
+        self.use_context();
+        let id = TypeId::of::<D>();
         let current = self.current();
-        self.nodes[current].dependencies.push(index);
-        if known.is_none() {
-            self.nodes.push(Node::new(owner));
-            self.path.push(index);
+        self.nodes[current].dependencies.push(id);
+        let new = self.position(Some(id)).is_none();
+        if new {
+            self.path.push(self.nodes.len());
+            self.nodes.push(Node::new(Some(id), type_name::<D>()));
         }
-        known.is_none()
+        new
     }
 
     pub(crate) fn leave(&mut self) {
@@ -94,23 +110,86 @@ impl Wiring {
     }
 
     pub(crate) fn require_state<T: 'static>(&mut self) {
-        self.uses_context = true;
+        self.use_context();
         let current = self.current();
         self.nodes[current].states.push(StateType {
             id: TypeId::of::<T>(),
-            name: std::any::type_name::<T>(),
+            name: type_name::<T>(),
         });
     }
 
-    /// The types of state the route needs, once each, in the order they are
-    /// asked for.
-    pub(crate) fn states(&self) -> Vec<StateType> {
-        let mut states: Vec<StateType> = Vec::new();
-        for state in self.nodes.iter().flat_map(|node| &node.states) {
-            if !states.contains(state) {
-                states.push(*state);
+    /// What the route needs when `replacement` gives the wiring of the
+    /// function that takes the place of a dependency, if any. It is asked at
+    /// most once for each dependency the route reaches.
+    ///
+    /// # Errors
+    ///
+    /// The first error of `replacement`.
+    pub(crate) fn needs<E>(
+        mut self,
+        mut replacement: impl FnMut(TypeId) -> Option<Result<Wiring, E>>,
+    ) -> Result<Needs, E> {
+        let mut needs = Needs::default();
+        // The nodes from the handler to the one being visited, each with how
+        // many of its dependencies were visited. Not recursive: the depth is
+        // up to the app.
+        let mut path: Vec<(usize, usize)> = Vec::new();
+        let mut visited = vec![false; self.nodes.len()];
+        self.visit(0, &mut path, &mut visited, &mut needs);
+        while let Some((node, next)) = path.last_mut() {
+            let Some(&id) = self.nodes[*node].dependencies.get(*next) else {
+                path.pop();
+                continue;
+            };
+            *next += 1;
+            let Some(found) = self.position(Some(id)) else {
+                continue;
+            };
+            if visited[found] {
+                let start = path.iter().position(|(node, _)| *node == found);
+                if let Some(start) = start {
+                    needs.cycle.get_or_insert_with(|| {
+                        let cycle = path[start..].iter();
+                        cycle.map(|(node, _)| self.nodes[*node].name).collect()
+                    });
+                }
+                continue;
+            }
+            if let Some(wiring) = replacement(id) {
+                self.replace(found, wiring?);
+                visited.resize(self.nodes.len(), false);
+            }
+            self.visit(found, &mut path, &mut visited, &mut needs);
+        }
+        Ok(needs)
+    }
+
+    fn visit(
+        &self,
+        index: usize,
+        path: &mut Vec<(usize, usize)>,
+        visited: &mut [bool],
+        needs: &mut Needs,
+    ) {
+        visited[index] = true;
+        path.push((index, 0));
+        for state in &self.nodes[index].states {
+            if !needs.states.contains(state) {
+                needs.states.push(*state);
             }
         }
-        states
+    }
+
+    /// Gives the node `index` what the handler of `wiring` needs, and adds
+    /// the dependencies this one does not know.
+    fn replace(&mut self, index: usize, wiring: Wiring) {
+        for node in wiring.nodes {
+            if node.owner.is_none() {
+                self.nodes[index].dependencies = node.dependencies;
+                self.nodes[index].states = node.states;
+            } else if self.position(node.owner).is_none() {
+                self.nodes.push(node);
+            }
+        }
     }
 }

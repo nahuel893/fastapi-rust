@@ -4,6 +4,7 @@
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::fmt;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use axum::extract::Request;
@@ -11,8 +12,10 @@ use axum::http::request::Parts;
 use axum::response::Response;
 
 use crate::cleanup::Pending;
-use crate::dependency::Dependency;
+use crate::dependency::{Dependency, DependencyFn};
 use crate::endpoint::Endpoint;
+use crate::operation::{Operation, OperationError, RouteInfo};
+use crate::wiring::Wiring;
 
 /// The context of an app, filled in once by `into_router`: its routes are
 /// registered before, and take what is added after them too.
@@ -23,12 +26,33 @@ pub(crate) type SharedContext = Arc<OnceLock<AppContext>>;
 pub(crate) struct AppContext {
     /// By the type of the value.
     state: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
+    /// By the type of the dependency.
+    overrides: HashMap<TypeId, Override>,
 }
+
+/// The function that takes the place of a dependency.
+struct Override {
+    describe: Describe,
+    /// The [`Resolve`] of the value of the dependency.
+    resolve: Box<dyn Any + Send + Sync>,
+}
+
+type Describe =
+    Box<dyn Fn(&RouteInfo<'_>, &mut Operation) -> Result<(), OperationError> + Send + Sync>;
+
+/// Boxed, unlike the call of a dependency: `into_router` refuses the cycles
+/// the compiler cannot see here.
+type Resolve<V> = Box<
+    dyn for<'a> Fn(&'a mut Parts) -> Pin<Box<dyn Future<Output = Result<V, Response>> + Send + 'a>>
+        + Send
+        + Sync,
+>;
 
 impl fmt::Debug for AppContext {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AppContext")
             .field("state", &self.state.len())
+            .field("overrides", &self.overrides.len())
             .finish()
     }
 }
@@ -40,6 +64,33 @@ impl AppContext {
 
     pub(crate) fn has_state(&self, id: TypeId) -> bool {
         self.state.contains_key(&id)
+    }
+
+    pub(crate) fn insert_override<D: Dependency, T: 'static>(
+        &mut self,
+        replacement: impl DependencyFn<T, Value = D::Value>,
+    ) {
+        let described = replacement.clone();
+        let resolve: Resolve<D::Value> =
+            Box::new(move |parts| Box::pin(replacement.clone().call(parts)));
+        let replacement = Override {
+            describe: Box::new(move |route, operation| described.describe(route, operation)),
+            resolve: Box::new(resolve),
+        };
+        self.overrides.insert(TypeId::of::<D>(), replacement);
+    }
+
+    /// What the function in place of the dependency `id` needs, if it has
+    /// one.
+    pub(crate) fn override_wiring(
+        &self,
+        id: TypeId,
+        route: &RouteInfo<'_>,
+    ) -> Option<Result<Wiring, OperationError>> {
+        let replacement = self.overrides.get(&id)?;
+        // Not the one that is documented: overrides do not change that.
+        let mut operation = Operation::default();
+        Some((replacement.describe)(route, &mut operation).map(|()| operation.take_wiring()))
     }
 
     fn state<T: Clone + 'static>(&self) -> Option<T> {
@@ -73,6 +124,16 @@ impl RequestContext {
 
     pub(crate) fn state<T: Clone + 'static>(&self) -> Option<T> {
         self.app.get()?.state()
+    }
+
+    /// Makes the value of `D` with the function in its place, if it has one.
+    pub(crate) async fn overridden<D: Dependency>(
+        &self,
+        parts: &mut Parts,
+    ) -> Option<Result<D::Value, Response>> {
+        let replacement = self.app.get()?.overrides.get(&TypeId::of::<D>())?;
+        let resolve = replacement.resolve.downcast_ref::<Resolve<D::Value>>()?;
+        Some(resolve(parts).await)
     }
 
     /// The value of `D`, if it ran already in this request.
