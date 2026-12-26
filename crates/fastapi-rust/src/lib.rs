@@ -37,6 +37,7 @@ mod collect;
 
 mod app;
 mod body_errors;
+mod cleanup;
 mod constraints;
 mod context;
 mod definitions;
@@ -66,6 +67,7 @@ mod wiring;
 pub mod cookie;
 
 pub use app::FastApi;
+pub use cleanup::{Cleanup, Outcome};
 pub use constraints::{At, Bound, Constrainable, ConstraintError, Constraints, Measure};
 pub use cookie::{Cookie, CookieSource};
 pub use definitions::{Definitions, SchemaError};

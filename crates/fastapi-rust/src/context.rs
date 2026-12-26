@@ -10,6 +10,7 @@ use axum::extract::Request;
 use axum::http::request::Parts;
 use axum::response::Response;
 
+use crate::cleanup::Pending;
 use crate::dependency::Dependency;
 use crate::endpoint::Endpoint;
 
@@ -53,11 +54,12 @@ pub(crate) struct RequestContext {
     /// The value of every dependency that ran, by the type of the
     /// dependency. A list, because a request uses a few.
     resolved: Mutex<Vec<(TypeId, Box<dyn Any + Send>)>>,
+    cleanups: Arc<Pending>,
 }
 
 /// The content of `mutex`. Nothing is left half done when a holder panics,
 /// so a poisoned one is as good.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -85,6 +87,18 @@ impl RequestContext {
     pub(crate) fn keep<D: Dependency>(&self, value: D::Value) {
         lock(&self.resolved).push((TypeId::of::<D>(), Box::new(value)));
     }
+
+    pub(crate) fn cleanups(&self) -> Arc<Pending> {
+        Arc::clone(&self.cleanups)
+    }
+
+    /// Drops the values of the dependencies: the cleanups come next, and may
+    /// need to be the only ones holding them.
+    fn forget(&self) {
+        // Dropped after the lock is released: they run code of the user.
+        let values = std::mem::take(&mut *lock(&self.resolved));
+        drop(values);
+    }
 }
 
 /// Answers `request` with `handler`, giving it a context.
@@ -96,7 +110,23 @@ pub(crate) async fn call<H: Endpoint<T>, T>(
     let context = Arc::new(RequestContext {
         app,
         resolved: Mutex::default(),
+        cleanups: Arc::default(),
     });
+    // Dropped after the future of the handler, whether it ended or not.
+    let running = Running(Arc::clone(&context));
     request.extensions_mut().insert(context);
-    handler.call(request).await
+    let response = handler.call(request).await;
+    running.0.forget();
+    running.0.cleanups.finish(response).await
+}
+
+/// A request being answered. If it is dropped before its cleanups were taken
+/// to be run (the client left, or something panicked), they run then.
+struct Running(Arc<RequestContext>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.forget();
+        self.0.cleanups.abandon();
+    }
 }
