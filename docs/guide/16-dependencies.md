@@ -104,7 +104,8 @@ was, so any `4xx` or `5xx` from it is a failure.
 
 **The cleanups run before the answer is sent.** FastAPI sends it first, so when
 the commit fails the client was already told `200`. Here the client gets the
-cleanup's error instead. A panic in a cleanup is a `500`.
+cleanup's error instead. A panic in a cleanup is a `500`, and so is an error
+whose own status is not a `4xx` or a `5xx`: `axum` answers `200` to a `String`.
 
 After a cleanup fails, the ones left get `Failure`. An error that no client can
 receive is dropped: one after another cleanup's, on top of an error answer, or
@@ -118,6 +119,9 @@ itself when it is dropped, as a `sqlx` transaction does.
 **Streamed bodies** are produced after the cleanups. A stream cannot use the
 transaction of the request; open what it needs inside the stream.
 
+A cleanup added by another cleanup, or by a task that outlives the handler, runs
+at once with `Failure`.
+
 ## Mistakes the compiler or the start finds
 
 | Mistake | Found |
@@ -125,7 +129,15 @@ transaction of the request; open what it needs inside the stream.
 | Reading the body in a dependency | at compile time |
 | A dependency that needs itself | at compile time, or by `into_router` when an override does it |
 | `State<T>` without `state(value)` | by `into_router` |
+| A `pub` dependency that gives a private type (`E0446`) | at compile time |
 | Two readers that describe one parameter differently | by `into_router` |
+
+One mistake nobody finds: a dependency that returns `Err(String)`. As in a
+handler, `axum` answers it with `200`, so a refused user would see a success.
+Return an `HttpError` or a `StatusError`.
+
+A chain of about 20 dependencies, each asking for the next, does not compile
+with the default limits (`E0275`); 12 do.
 
 ## A trap with `sqlx`
 

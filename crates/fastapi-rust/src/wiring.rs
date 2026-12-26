@@ -3,6 +3,8 @@
 
 use std::any::{TypeId, type_name};
 
+use crate::operation::OperationError;
+
 /// Whose arguments are being described: a dependency, or the handler.
 pub(crate) type Owner = Option<TypeId>;
 
@@ -25,6 +27,8 @@ struct Node {
     /// In the order they are asked for.
     dependencies: Vec<TypeId>,
     states: Vec<StateType>,
+    /// Why its arguments cannot be read, if they cannot.
+    error: Option<OperationError>,
 }
 
 /// A type of state and its name.
@@ -42,6 +46,8 @@ pub(crate) struct Needs {
     /// The names of the first dependencies found to need each other: each
     /// one asks for the next, and the last for the first.
     pub(crate) cycle: Option<Vec<&'static str>>,
+    /// The first error of a function that a request would run.
+    pub(crate) error: Option<OperationError>,
 }
 
 impl Node {
@@ -51,6 +57,7 @@ impl Node {
             name,
             dependencies: Vec::new(),
             states: Vec::new(),
+            error: None,
         }
     }
 }
@@ -105,6 +112,12 @@ impl Wiring {
         new
     }
 
+    /// Records why the arguments of what is being described cannot be read.
+    pub(crate) fn fail(&mut self, error: OperationError) {
+        let current = self.current();
+        self.nodes[current].error = Some(error);
+    }
+
     pub(crate) fn leave(&mut self) {
         self.path.pop();
     }
@@ -121,14 +134,7 @@ impl Wiring {
     /// What the route needs when `replacement` gives the wiring of the
     /// function that takes the place of a dependency, if any. It is asked at
     /// most once for each dependency the route reaches.
-    ///
-    /// # Errors
-    ///
-    /// The first error of `replacement`.
-    pub(crate) fn needs<E>(
-        mut self,
-        mut replacement: impl FnMut(TypeId) -> Option<Result<Wiring, E>>,
-    ) -> Result<Needs, E> {
+    pub(crate) fn needs(mut self, mut replacement: impl FnMut(TypeId) -> Option<Wiring>) -> Needs {
         let mut needs = Needs::default();
         // The nodes from the handler to the one being visited, each with how
         // many of its dependencies were visited. Not recursive: the depth is
@@ -156,12 +162,12 @@ impl Wiring {
                 continue;
             }
             if let Some(wiring) = replacement(id) {
-                self.replace(found, wiring?);
+                self.replace(found, wiring);
                 visited.resize(self.nodes.len(), false);
             }
             self.visit(found, &mut path, &mut visited, &mut needs);
         }
-        Ok(needs)
+        needs
     }
 
     fn visit(
@@ -173,6 +179,9 @@ impl Wiring {
     ) {
         visited[index] = true;
         path.push((index, 0));
+        if needs.error.is_none() {
+            needs.error.clone_from(&self.nodes[index].error);
+        }
         for state in &self.nodes[index].states {
             if !needs.states.contains(state) {
                 needs.states.push(*state);
@@ -187,6 +196,7 @@ impl Wiring {
             if node.owner.is_none() {
                 self.nodes[index].dependencies = node.dependencies;
                 self.nodes[index].states = node.states;
+                self.nodes[index].error = node.error;
             } else if self.position(node.owner).is_none() {
                 self.nodes.push(node);
             }

@@ -285,17 +285,33 @@ proptest! {
     }
 
     #[test]
-    fn stop_ignores_rest(graph in graph(true), own in 0..3_usize) {
+    fn stop_ignores_rest(graph in graph(true), changes in proptest::array::uniform5(0..3_usize)) {
         let before = request(&graph);
-        // The handler's own argument is read after its dependencies.
-        let mut changed = graph;
-        changed[0].own = [Own::Value, Own::Invalid, Own::Other][own];
-        let from_a_dependency =
-            matches!(&before.0, Answer::Stop(text) if text != "other 0");
-        if from_a_dependency {
+        if let Answer::Stop(_) = &before.0 {
+            // What was not read yet when the request ended can be anything.
+            let mut reached = Vec::new();
+            reaches_stop(&graph, 0, &mut reached);
+            let mut changed = graph;
+            for (id, own) in changes.into_iter().enumerate() {
+                if !reached.contains(&id) {
+                    changed[id].own = [Own::Value, Own::Invalid, Own::Other][own];
+                    changed[id].fails = !graph[id].fails;
+                }
+            }
             prop_assert_eq!(request(&changed), before);
         }
     }
+}
+
+/// Adds to `read` the functions whose own argument is read, until one ends
+/// the request: true when one did.
+fn reaches_stop(graph: &Graph, id: usize, read: &mut Vec<usize>) -> bool {
+    if direct(graph, id).any(|other| reaches_stop(graph, other, read)) {
+        return true;
+    }
+    read.push(id);
+    let runs = id != 0 && errors(graph, id).is_empty();
+    graph[id].own == Own::Other || (runs && graph[id].fails)
 }
 
 /// A cleanup: whether it fails after a success, and after a failure.

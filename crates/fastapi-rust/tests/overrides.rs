@@ -309,3 +309,107 @@ async fn an_unused_override_is_ignored() {
 
     assert_eq!(get(&router, "/").await.1, 1);
 }
+
+async fn simple() -> Outcome<u32> {
+    Ok(1)
+}
+dependency!(simple -> Outcome<u32>);
+
+async fn pathy(Path((a, b)): Path<(u32, u32)>) -> Outcome<u32> {
+    Ok(a + b)
+}
+dependency!(pathy -> Outcome<u32>);
+
+async fn use_simple(Depends(simple): Depends<simple>) -> Json<u32> {
+    Json(simple)
+}
+
+#[tokio::test]
+async fn what_a_replaced_dependency_reads_is_not_checked() {
+    let router = FastApi::new()
+        .get("/{id}", use_simple)
+        .override_dependency::<simple, _>(|Depends(pathy): Depends<pathy>| ok(pathy))
+        .override_dependency::<pathy, _>(|| ok(5))
+        .into_router()
+        .unwrap();
+
+    assert_eq!(get(&router, "/1").await, (StatusCode::OK, json!(5)));
+}
+
+#[test]
+fn what_a_replacement_reaches_is_checked() {
+    let app = FastApi::new()
+        .get("/{id}", use_simple)
+        .override_dependency::<simple, _>(|Depends(pathy): Depends<pathy>| ok(pathy));
+
+    let error = OperationError::PathParameterCount {
+        declared: 2,
+        template: 1,
+    };
+    let expected = RouteError::InvalidHandler {
+        method: Method::Get,
+        path: "/{id}".to_owned(),
+        error,
+    };
+    assert_eq!(errors(app), [expected]);
+}
+
+/// Documents the `401` in its own way.
+struct Refused;
+
+impl axum::response::IntoResponse for Refused {
+    fn into_response(self) -> axum::response::Response {
+        StatusCode::UNAUTHORIZED.into_response()
+    }
+}
+
+impl fastapi_rust::OperationOutput for Refused {
+    fn describe(_: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
+        operation.add_response(401, fastapi_rust::ResponseDoc::empty())
+    }
+}
+
+async fn token() -> Result<u32, fastapi_rust::StatusError<401>> {
+    Ok(3)
+}
+dependency!(token -> Result<u32, fastapi_rust::StatusError<401>>);
+
+async fn text_q(Query(q): Query<TextQ>) -> Outcome<u32> {
+    Ok(u32::try_from(q.0.len()).unwrap())
+}
+dependency!(text_q -> Outcome<u32>);
+
+struct TextQ(String);
+
+impl Params for TextQ {
+    type Values = (String,);
+
+    fn fields() -> <Self::Values as ParamValues>::Fields {
+        (Field::new("q"),)
+    }
+
+    fn from_values((q,): Self::Values) -> Self {
+        Self(q)
+    }
+}
+
+#[tokio::test]
+async fn a_replacement_is_not_documented_so_its_document_cannot_clash() {
+    let router = FastApi::new()
+        .get("/", use_simple)
+        .override_dependency::<simple, _>(
+            |Depends(token): Depends<token>,
+             Depends(text): Depends<text_q>,
+             Query(Q(q)): Query<Q>| async move {
+                if q == 0 {
+                    Err(Refused)
+                } else {
+                    Ok(token + text + q)
+                }
+            },
+        )
+        .into_router()
+        .unwrap();
+
+    assert_eq!(get(&router, "/?q=10").await, (StatusCode::OK, json!(15)));
+}

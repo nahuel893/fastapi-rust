@@ -361,11 +361,7 @@ pub struct Depends<D: Dependency>(pub D::Value);
 
 impl<D: Dependency> OperationInput for Depends<D> {
     fn describe(route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
-        if operation.wiring_mut().enter::<D>() {
-            D::describe(route, operation)?;
-            operation.wiring_mut().leave();
-        }
-        Ok(())
+        operation.describe_dependency::<D>(|operation| D::describe(route, operation))
     }
 
     async fn resolve_first(parts: &mut Parts) -> Option<Result<Self, Response>> {

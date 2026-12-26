@@ -528,3 +528,28 @@ async fn a_cleanup_is_not_documented() {
         serde_json::json!({"responses": {"200": {"description": "Successful Response"}}})
     );
 }
+
+#[tokio::test]
+async fn a_cleanup_error_that_answers_a_success_is_a_500() {
+    fn router<E: IntoResponse + Send + 'static>(error: fn() -> E) -> Router {
+        let handler = move |cleanup: Cleanup| async move {
+            cleanup.add(move |_| async move { Err::<(), _>(error()) });
+            "saved"
+        };
+        FastApi::new().get("/", handler).into_router().unwrap()
+    }
+    // The framework's own `500`, with nothing of what failed.
+    let expected = (StatusCode::INTERNAL_SERVER_ERROR, String::new());
+
+    // `axum` answers `200` to all of these, and `307` to the last.
+    let routers = [
+        router(|| "commit failed"),
+        router(|| "commit failed".to_owned()),
+        router(|| ()),
+        router(|| StatusCode::TEMPORARY_REDIRECT),
+    ];
+
+    for router in routers {
+        assert_eq!(send(&router, "GET", "/").await, expected);
+    }
+}

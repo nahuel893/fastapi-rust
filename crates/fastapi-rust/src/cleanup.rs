@@ -79,10 +79,11 @@ impl Cleanup {
     /// Adds `cleanup`, to run before those already added.
     ///
     /// Its error is any response: [`HttpError`](crate::HttpError) or an
-    /// error type of yours.
+    /// error type of yours. One whose status is not a `4xx` or a `5xx`, as
+    /// that of a `String`, is answered as a `500` without its content.
     ///
-    /// Added after the handler ended, by a task or a stream that kept the
-    /// `Cleanup`, it runs at once on a task of its own with
+    /// Added after the handler ended, by a task, a stream or another cleanup
+    /// that kept the `Cleanup`, it runs at once on a task of its own with
     /// [`Outcome::Failure`].
     pub fn add<F, Fut, E>(&self, cleanup: F)
     where
@@ -92,7 +93,7 @@ impl Cleanup {
     {
         let task: Task = Box::new(move |outcome| {
             let running = cleanup(outcome);
-            Box::pin(async move { running.await.err().map(IntoResponse::into_response) })
+            Box::pin(async move { running.await.err().map(failed) })
         });
         if let Some(late) = self.pending.add(task) {
             spawn(vec![late], Outcome::Failure);
@@ -121,6 +122,18 @@ impl FromRequestParts<()> for Cleanup {
                 })
                 .ok_or_else(internal_server_error),
         )
+    }
+}
+
+/// The answer for the error of a cleanup. One that would not say that
+/// something failed is a `500`: `axum` answers `200` to a `String`.
+fn failed(error: impl IntoResponse) -> Response {
+    let response = error.into_response();
+    let status = response.status();
+    if status.is_client_error() || status.is_server_error() {
+        response
+    } else {
+        internal_server_error()
     }
 }
 

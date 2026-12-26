@@ -82,15 +82,16 @@ impl AppContext {
 
     /// What the function in place of the dependency `id` needs, if it has
     /// one.
-    pub(crate) fn override_wiring(
-        &self,
-        id: TypeId,
-        route: &RouteInfo<'_>,
-    ) -> Option<Result<Wiring, OperationError>> {
+    pub(crate) fn override_wiring(&self, id: TypeId, route: &RouteInfo<'_>) -> Option<Wiring> {
         let replacement = self.overrides.get(&id)?;
         // Not the one that is documented: overrides do not change that.
-        let mut operation = Operation::default();
-        Some((replacement.describe)(route, &mut operation).map(|()| operation.take_wiring()))
+        let mut operation = Operation::undocumented();
+        let described = (replacement.describe)(route, &mut operation);
+        let mut wiring = operation.take_wiring();
+        if let Err(error) = described {
+            wiring.fail(error);
+        }
+        Some(wiring)
     }
 
     fn state<T: Clone + 'static>(&self) -> Option<T> {
