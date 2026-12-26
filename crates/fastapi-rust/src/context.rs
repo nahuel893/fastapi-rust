@@ -4,12 +4,13 @@
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use axum::extract::Request;
 use axum::http::request::Parts;
 use axum::response::Response;
 
+use crate::dependency::Dependency;
 use crate::endpoint::Endpoint;
 
 /// The context of an app, filled in once by `into_router`: its routes are
@@ -49,6 +50,15 @@ impl AppContext {
 /// extensions of the request, behind an `Arc` because they are `Clone`.
 pub(crate) struct RequestContext {
     app: SharedContext,
+    /// The value of every dependency that ran, by the type of the
+    /// dependency. A list, because a request uses a few.
+    resolved: Mutex<Vec<(TypeId, Box<dyn Any + Send>)>>,
+}
+
+/// The content of `mutex`. Nothing is left half done when a holder panics,
+/// so a poisoned one is as good.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl RequestContext {
@@ -62,6 +72,19 @@ impl RequestContext {
     pub(crate) fn state<T: Clone + 'static>(&self) -> Option<T> {
         self.app.get()?.state()
     }
+
+    /// The value of `D`, if it ran already in this request.
+    pub(crate) fn resolved<D: Dependency>(&self) -> Option<D::Value> {
+        lock(&self.resolved)
+            .iter()
+            .find(|(id, _)| *id == TypeId::of::<D>())
+            .and_then(|(_, value)| value.downcast_ref().cloned())
+    }
+
+    /// Keeps the value of `D` for the rest of the request.
+    pub(crate) fn keep<D: Dependency>(&self, value: D::Value) {
+        lock(&self.resolved).push((TypeId::of::<D>(), Box::new(value)));
+    }
 }
 
 /// Answers `request` with `handler`, giving it a context.
@@ -70,7 +93,10 @@ pub(crate) async fn call<H: Endpoint<T>, T>(
     mut request: Request,
     app: SharedContext,
 ) -> Response {
-    let context = Arc::new(RequestContext { app });
+    let context = Arc::new(RequestContext {
+        app,
+        resolved: Mutex::default(),
+    });
     request.extensions_mut().insert(context);
     handler.call(request).await
 }

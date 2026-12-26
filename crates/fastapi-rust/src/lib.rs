@@ -31,12 +31,16 @@
 //! }
 //! ```
 
+// First: the others use its macro.
+#[macro_use]
+mod collect;
+
 mod app;
 mod body_errors;
-mod collect;
 mod constraints;
 mod context;
 mod definitions;
+mod dependency;
 mod docs;
 mod endpoint;
 mod error;
@@ -65,6 +69,7 @@ pub use app::FastApi;
 pub use constraints::{At, Bound, Constrainable, ConstraintError, Constraints, Measure};
 pub use cookie::{Cookie, CookieSource};
 pub use definitions::{Definitions, SchemaError};
+pub use dependency::{Dependency, DependencyFn, DependencyResult, Depends};
 pub use endpoint::Endpoint;
 pub use error::{BuildError, RouteError, ServeError};
 pub use header::{Header, HeaderSource};

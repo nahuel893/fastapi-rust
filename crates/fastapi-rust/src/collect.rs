@@ -85,6 +85,57 @@ impl Rejections {
     }
 }
 
+/// An argument while the others are read.
+pub(crate) enum Slot<T> {
+    /// Not read yet.
+    Pending,
+    Value(T),
+    /// Its error is in the `Rejections`.
+    Rejected,
+}
+
+impl Rejections {
+    /// Keeps what an argument gave: its value, or its validation error.
+    ///
+    /// `Break` is the answer when the rejection is not a validation error.
+    pub(crate) fn keep<T>(
+        &mut self,
+        read: Result<T, impl IntoResponse>,
+    ) -> ControlFlow<Response, Slot<T>> {
+        match read {
+            Ok(value) => ControlFlow::Continue(Slot::Value(value)),
+            Err(rejection) => self
+                .reject(rejection.into_response())
+                .map_continue(|()| Slot::Rejected),
+        }
+    }
+}
+
+/// Reads one argument into its slot, or returns from the function with the
+/// answer, wrapped in `$wrap`.
+///
+/// `first` is the first of the two passes over the arguments: it reads the
+/// dependencies and leaves the others pending, for the second.
+macro_rules! keep {
+    ($rejections:ident, first $ty:ident, $parts:expr, $wrap:expr) => {
+        match $ty::resolve_first($parts).await {
+            None => Slot::Pending,
+            Some(read) => match $rejections.keep(read) {
+                ControlFlow::Continue(slot) => slot,
+                ControlFlow::Break(response) => return $wrap(response),
+            },
+        }
+    };
+    ($rejections:ident, $slot:ident = $read:expr, $wrap:expr) => {
+        if matches!($slot, Slot::Pending) {
+            $slot = match $rejections.keep($read.await) {
+                ControlFlow::Continue(slot) => slot,
+                ControlFlow::Break(response) => return $wrap(response),
+            };
+        }
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
