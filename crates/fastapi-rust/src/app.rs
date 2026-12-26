@@ -6,11 +6,13 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::Request;
+use axum::handler::Handler;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::{self, MethodRouter};
 use tokio::net::{TcpListener, ToSocketAddrs};
 
+use crate::context::{self, AppContext, SharedContext};
 use crate::definitions::{self, Definitions};
 use crate::docs::{self, DOCS_PATH};
 use crate::endpoint::Endpoint;
@@ -21,6 +23,7 @@ use crate::path_template::PathTemplate;
 use crate::redirect::Redirects;
 use crate::registry::{Method, RegistryError, RouteRegistry};
 use crate::route::Route;
+use crate::wiring::Wiring;
 
 /// How a handler describes its operation: [`Endpoint::describe`] of its type.
 type Describe = fn(&RouteInfo<'_>, &mut Operation) -> Result<(), OperationError>;
@@ -68,6 +71,13 @@ pub struct FastApi {
     version: String,
     /// The named schemas of every accepted route, merged.
     definitions: Definitions,
+    /// What every accepted route needs from the app, in the order they were
+    /// registered.
+    wirings: Vec<(Method, String, Wiring)>,
+    /// The state added so far.
+    context: AppContext,
+    /// The same once the app is a router, for the routes that use it.
+    shared: SharedContext,
 }
 
 impl Default for FastApi {
@@ -80,6 +90,9 @@ impl Default for FastApi {
             title: "fastapi-rust".to_owned(),
             version: "0.1.0".to_owned(),
             definitions: Definitions::new(),
+            wirings: Vec::new(),
+            context: AppContext::default(),
+            shared: SharedContext::default(),
         }
     }
 }
@@ -128,6 +141,33 @@ impl FastApi {
         self
     }
 
+    /// Shares `value` with every handler that has a
+    /// [`State<T>`](crate::State) argument: a connection pool, the
+    /// configuration.
+    ///
+    /// The app keeps one value per type: a second one of the same type
+    /// replaces the first. The routes that use it may be added before or
+    /// after.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fastapi_rust::{FastApi, State};
+    ///
+    /// #[derive(Clone)]
+    /// struct PageSize(u32);
+    ///
+    /// let router = FastApi::new()
+    ///     .state(PageSize(20))
+    ///     .get("/", |State(size): State<PageSize>| async move { size.0.to_string() })
+    ///     .into_router()?;
+    /// # Ok::<(), fastapi_rust::BuildError>(())
+    /// ```
+    pub fn state<T: Clone + Send + Sync + 'static>(mut self, value: T) -> Self {
+        self.context.insert_state(value);
+        self
+    }
+
     /// Registers a handler for `GET` requests to `path`.
     ///
     /// A path parameter is a whole segment written in braces, as in FastAPI:
@@ -155,12 +195,7 @@ impl FastApi {
         H: Endpoint<T>,
         T: 'static,
     {
-        self.route(
-            Method::Get,
-            path,
-            H::describe,
-            routing::get(move |request: Request| handler.call(request)),
-        )
+        self.route(Method::Get, path, handler)
     }
 
     /// Registers a handler for `POST` requests to `path`.
@@ -179,12 +214,7 @@ impl FastApi {
         H: Endpoint<T>,
         T: 'static,
     {
-        self.route(
-            Method::Post,
-            path,
-            H::describe,
-            routing::post(move |request: Request| handler.call(request)),
-        )
+        self.route(Method::Post, path, handler)
     }
 
     /// Registers a handler for `PUT` requests to `path`.
@@ -203,12 +233,7 @@ impl FastApi {
         H: Endpoint<T>,
         T: 'static,
     {
-        self.route(
-            Method::Put,
-            path,
-            H::describe,
-            routing::put(move |request: Request| handler.call(request)),
-        )
+        self.route(Method::Put, path, handler)
     }
 
     /// Registers a handler for `PATCH` requests to `path`.
@@ -227,12 +252,7 @@ impl FastApi {
         H: Endpoint<T>,
         T: 'static,
     {
-        self.route(
-            Method::Patch,
-            path,
-            H::describe,
-            routing::patch(move |request: Request| handler.call(request)),
-        )
+        self.route(Method::Patch, path, handler)
     }
 
     /// Registers a handler for `DELETE` requests to `path`.
@@ -251,12 +271,7 @@ impl FastApi {
         H: Endpoint<T>,
         T: 'static,
     {
-        self.route(
-            Method::Delete,
-            path,
-            H::describe,
-            routing::delete(move |request: Request| handler.call(request)),
-        )
+        self.route(Method::Delete, path, handler)
     }
 
     /// Registers a route declared on its handler with a route attribute:
@@ -316,10 +331,13 @@ impl FastApi {
     ///     .into_router()?;
     /// # Ok::<(), fastapi_rust::BuildError>(())
     /// ```
-    pub fn into_router(self) -> Result<Router, BuildError> {
+    pub fn into_router(mut self) -> Result<Router, BuildError> {
+        self.errors.extend(self.wiring_errors());
         if !self.errors.is_empty() {
             return Err(BuildError::new(self.errors));
         }
+        // Set once: `self` is consumed here.
+        let _ = self.shared.set(self.context);
         let document = openapi::document(
             &self.title,
             &self.version,
@@ -407,22 +425,50 @@ impl FastApi {
 
     /// Forwards the route to `axum` if fastapi-rust accepts it, otherwise records
     /// why not.
-    fn route(
-        mut self,
-        method: Method,
-        path: &str,
-        describe: Describe,
-        method_router: MethodRouter,
-    ) -> Self {
-        match self.accept(method, path, describe) {
-            Ok(()) => self.router = self.router.route(path, method_router),
+    fn route<H, T>(mut self, method: Method, path: &str, handler: H) -> Self
+    where
+        H: Endpoint<T>,
+        T: 'static,
+    {
+        match self.accept(method, path, H::describe) {
+            Ok(wiring) => {
+                // A route that needs nothing from the app pays nothing for it.
+                let method_router = if wiring.uses_context() {
+                    let app = Arc::clone(&self.shared);
+                    on(method, move |request: Request| {
+                        context::call(handler, request, app)
+                    })
+                } else {
+                    on(method, move |request: Request| handler.call(request))
+                };
+                self.router = self.router.route(path, method_router);
+                self.wirings.push((method, path.to_owned(), wiring));
+            }
             Err(errors) => self.errors.extend(errors),
         }
         self
     }
 
+    /// What the accepted routes need and the app does not have.
+    fn wiring_errors(&self) -> Vec<RouteError> {
+        self.wirings
+            .iter()
+            .flat_map(|(method, path, wiring)| {
+                wiring
+                    .states()
+                    .iter()
+                    .filter(|state| !self.context.has_state(state.id))
+                    .map(|state| RouteError::MissingState {
+                        method: *method,
+                        path: path.clone(),
+                        type_name: state.name,
+                    })
+            })
+            .collect()
+    }
+
     /// Parses `path`, describes the handler's operation and adds the route to
-    /// the registry, or says why it cannot be.
+    /// the registry, giving what the route needs, or says why it cannot be.
     ///
     /// The handler is described and its named schemas checked (alone and
     /// against those of the routes accepted before) before the route is
@@ -434,7 +480,7 @@ impl FastApi {
         method: Method,
         path: &str,
         describe: Describe,
-    ) -> Result<(), Vec<RouteError>> {
+    ) -> Result<Wiring, Vec<RouteError>> {
         self.accept_route(method, path, describe)
             .map_err(|error| vec![error])?
     }
@@ -446,7 +492,7 @@ impl FastApi {
         method: Method,
         path: &str,
         describe: Describe,
-    ) -> Result<Result<(), Vec<RouteError>>, RouteError> {
+    ) -> Result<Result<Wiring, Vec<RouteError>>, RouteError> {
         let template = PathTemplate::parse(path).map_err(|error| RouteError::InvalidPath {
             method,
             path: path.to_owned(),
@@ -503,8 +549,24 @@ impl FastApi {
                 }
             })?;
         self.definitions.absorb(operation.take_definitions());
+        let wiring = operation.take_wiring();
         self.operations.insert((text, method), operation);
-        Ok(Ok(()))
+        Ok(Ok(wiring))
+    }
+}
+
+/// `routing::get` and the others, by `method`.
+fn on<H, T>(method: Method, handler: H) -> MethodRouter
+where
+    H: Handler<T, ()>,
+    T: 'static,
+{
+    match method {
+        Method::Get => routing::get(handler),
+        Method::Post => routing::post(handler),
+        Method::Put => routing::put(handler),
+        Method::Patch => routing::patch(handler),
+        Method::Delete => routing::delete(handler),
     }
 }
 

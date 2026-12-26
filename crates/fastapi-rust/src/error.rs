@@ -90,9 +90,20 @@ pub enum RouteError {
         /// What is wrong with the schemas.
         error: SchemaError,
     },
+    /// The route asks for a [`State`](crate::State) the app was not given.
+    /// Add it with [`FastApi::state`](crate::FastApi::state).
+    MissingState {
+        /// The method of the route.
+        method: Method,
+        /// The path text.
+        path: String,
+        /// The type of the value, as `std::any::type_name` writes it.
+        type_name: &'static str,
+    },
 }
 
-/// Every route error of an app, in the order the routes were registered.
+/// Every route error of an app, in the order the routes were registered;
+/// then, in the same order, what the accepted routes need and do not have.
 ///
 /// Returned by [`FastApi::into_router`](crate::FastApi::into_router) and,
 /// inside [`ServeError::Build`], by [`FastApi::serve`](crate::FastApi::serve).
@@ -213,6 +224,14 @@ impl fmt::Display for RouteError {
                 path,
                 error,
             } => write!(f, "{method} `{path}`: {error}"),
+            Self::MissingState {
+                method,
+                path,
+                type_name,
+            } => write!(
+                f,
+                "{method} `{path}`: needs a `{type_name}`; add it with `FastApi::state`"
+            ),
         }
     }
 }
