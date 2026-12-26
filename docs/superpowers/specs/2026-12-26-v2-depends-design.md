@@ -1,6 +1,6 @@
 # fastapi-rust 0.2.0: dependencies (`Depends`)
 
-Status: draft, waiting for the user's approval.
+Status: approved by the user on 2026-12-26.
 
 ## Intent
 
@@ -210,12 +210,11 @@ New variants in public error enums make this **0.2.0**.
 
 ## The example
 
-`examples/database.rs`: notes with `sqlx` and in-memory SQLite, with a
+`examples/database/`: notes with `sqlx` and in-memory SQLite, with a
 transaction per request, a user looked up by token and a config. `Db` wraps
 `Arc<Mutex<Option<Transaction>>>`, because the handler and the cleanup share
-it and a commit consumes it. `sqlx` is a dev-dependency only. If it does not
-support Rust 1.85 in a current version, the example becomes a crate of its
-own outside the workspace.
+it and a commit consumes it. It is a crate of its own, outside the workspace:
+`sqlx` 0.9 needs Rust 1.94 and the library keeps 1.85. CI builds and tests it.
 
 ## Proofs and tests
 
