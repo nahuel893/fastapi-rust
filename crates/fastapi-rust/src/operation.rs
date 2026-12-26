@@ -596,11 +596,41 @@ pub struct Operation {
     owners: Vec<Vec<Owner>>,
     /// What the arguments need from the app; not documented.
     wiring: Wiring,
+    /// True when it is made for its wiring alone, and never documented.
+    undocumented: bool,
 }
 
 impl Operation {
     pub(crate) fn wiring_mut(&mut self) -> &mut Wiring {
         &mut self.wiring
+    }
+
+    /// An operation that is made for its wiring alone: what only matters to
+    /// a document is not checked, and an error is kept with the dependency
+    /// it comes from, which may turn out not to be used.
+    pub(crate) fn undocumented() -> Self {
+        Self {
+            undocumented: true,
+            ..Self::default()
+        }
+    }
+
+    /// Describes the dependency `D` with `describe`, unless it was already.
+    pub(crate) fn describe_dependency<D: 'static>(
+        &mut self,
+        describe: impl FnOnce(&mut Self) -> Result<(), OperationError>,
+    ) -> Result<(), OperationError> {
+        if !self.wiring.enter::<D>() {
+            return Ok(());
+        }
+        let mut described = describe(self);
+        if self.undocumented {
+            if let Err(error) = std::mem::replace(&mut described, Ok(())) {
+                self.wiring.fail(error);
+            }
+        }
+        self.wiring.leave();
+        described
     }
 
     pub(crate) fn take_wiring(&mut self) -> Wiring {
@@ -613,6 +643,9 @@ impl Operation {
         &mut self,
         describe: impl FnOnce(&mut Self) -> Result<(), OperationError>,
     ) -> Result<(), OperationError> {
+        if self.undocumented {
+            return Ok(());
+        }
         std::mem::swap(&mut self.responses, &mut self.dependency_responses);
         let answer = self.validation_answer;
         let described = describe(self);
@@ -700,7 +733,7 @@ impl Operation {
             .map(|(name, schema)| Parameter::new(ParameterLocation::Path, name, true, schema))
             .collect();
         match &self.path_parameters {
-            Some(existing) if *existing != parameters => {
+            Some(existing) if *existing != parameters && !self.undocumented => {
                 return Err(OperationError::ConflictingPathParameters);
             }
             Some(_) => {}
@@ -782,7 +815,7 @@ impl Operation {
             let same = existing.required == parameter.required
                 && existing.schema == parameter.schema
                 && existing.default == parameter.default;
-            if !same {
+            if !same && !self.undocumented {
                 return Err(OperationError::ConflictingParameter { location, name });
             }
             owners.push(owner);

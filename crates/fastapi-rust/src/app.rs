@@ -503,17 +503,15 @@ impl FastApi {
         for (method, template, wiring) in std::mem::take(&mut self.wirings) {
             let route = RouteInfo::new(method, &template);
             let path = template.to_string();
-            let needs = match wiring.needs(|id| self.context.override_wiring(id, &route)) {
-                Ok(needs) => needs,
-                Err(error) => {
-                    errors.push(RouteError::InvalidHandler {
-                        method,
-                        path,
-                        error,
-                    });
-                    continue;
-                }
-            };
+            let needs = wiring.needs(|id| self.context.override_wiring(id, &route));
+            if let Some(error) = needs.error {
+                errors.push(RouteError::InvalidHandler {
+                    method,
+                    path,
+                    error,
+                });
+                continue;
+            }
             if let Some(dependencies) = needs.cycle {
                 errors.push(RouteError::DependencyCycle {
                     method,

@@ -21,7 +21,15 @@ handoffs go straight to `main`.
 - Reliability run on the final code, with a 15 s soak: 20000 hostile requests, no 5xx, hang or leak. The published reports were not regenerated: they come from another machine, and this VPS is too noisy for throughput.
 - Adversarial verification by a Claude subagent, because `agy` is signed out on this VPS (`agy login`). It found a memory blow-up and several wrong errors, all fixed (the `/\` redirect guard has no test of its own); it did not run a second round after the fixes. Its lower findings are documented in the guide or in `TODO.md`.
 
-**Next: v2, `Depends`:** the user decided on 2026-12-26: all five parts (OpenAPI params with merged 422s, sub-dependencies, a per-request cache, cleanup, overrides), for a database first, then an authenticated user and config; `#[dependency]` on an async fn; cleanup runs before the response is sent. The design is `docs/superpowers/specs/2026-12-26-v2-depends-design.md`, approved by the user on 2026-12-26. The plan is `docs/superpowers/plans/2026-12-26-v2-depends.md`; approved on 2026-12-26, to run natively on the branch `feat/16-depends`, with parity with FastAPI as the condition. The 0.2.0 release waits for their OK.
+**0.2.0, `Depends`:** done on 2026-12-26 on `feat/16-depends`, merged by pull request; **not released yet: the tag waits for the user's OK**. All five parts (OpenAPI params with merged 422s, sub-dependencies, one run per request, cleanup, overrides), `State`, and `examples/database`. Spec: `docs/superpowers/specs/2026-12-26-v2-depends-design.md`; explanation: `docs/guide/16-dependencies.md`. The user's condition is parity with FastAPI; the exception they chose is that cleanup runs before the answer is sent.
+
+**Verified for 0.2.0, 2026-12-26:**
+- fmt, clippy and rustdoc clean; 1040 tests pass; the library checks on Rust 1.85; `lake build` passes with 242 theorems (C1-C12).
+- Conformance: 496 of 599 identical, as before. Dependencies: 34 of 34 identical (`benchmarks/conformance/dependencies.py`).
+- CPU time per request of the plain and validation routes, against 0.1.2, alternating builds: no loss beyond the noise of this VPS, which hides a few percent. The published benchmarks were not regenerated.
+- Adversarial review by a fresh Claude subagent: a cleanup that failed with a `String` was answered `200`, valid overrides were refused at startup, and `RouteError` was not `non_exhaustive`. All fixed, with tests for the first two.
+
+**Next:** release 0.2.0 when the user says so, then `TODO.md`, section 3.
 
 ## Outside git
 

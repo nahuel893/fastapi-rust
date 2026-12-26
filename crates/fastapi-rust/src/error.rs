@@ -32,6 +32,7 @@ use crate::registry::Method;
 ///     }]
 /// );
 /// ```
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RouteError {
     /// The path is not a valid template.
@@ -158,6 +159,7 @@ pub struct BuildError {
 /// assert!(matches!(result, Err(ServeError::Build(_))));
 /// # }
 /// ```
+#[non_exhaustive]
 #[derive(Debug)]
 pub enum ServeError {
     /// The app has invalid routes; nothing was bound.

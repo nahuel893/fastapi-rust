@@ -103,7 +103,8 @@ let app = app.override_dependency::<current_user, _>(|| async {
   and dependencies. A second value of the same type replaces the first. Large
   values go in an `Arc`.
 - **`Cleanup`**, an argument, with `add(f)`, where `f` is an async
-  `FnOnce(Outcome) -> Result<(), E>` and `E: Into<HttpError>`; and
+  `FnOnce(Outcome) -> Result<(), E>` and `E: IntoResponse`,
+  answered as a `500` when its status is not a `4xx` or `5xx`; and
   **`enum Outcome { Success, Failure }`**.
 - **`FastApi::override_dependency::<D, _>(f)`**, where `f` is a `DependencyFn`
   whose value is `D::Value`. The last override of `D` wins.
