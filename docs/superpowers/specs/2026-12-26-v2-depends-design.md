@@ -15,7 +15,8 @@ The user decided (2026-12-22 and 2026-12-26):
   sub-dependencies, one run per request, cleanup, and overrides for tests;
 - a database is the first use; the authenticated user and config come with it;
 - approach A below, `#[dependency]` on an `async fn`;
-- cleanup runs **before** the response is sent.
+- cleanup runs **before** the response is sent;
+- everything else keeps parity with FastAPI, unless Rust makes it impossible.
 
 Goals: the three uses work end to end in one example; mistakes in the wiring
 are found at compile time or at startup, not by a request.
@@ -114,13 +115,12 @@ take effect in `into_router`.
 
 ### Resolution
 
-Arguments are read in order, as today, and a dependency reads its own
-arguments the same way when its turn comes, depth first. FastAPI resolves
-dependencies before the other arguments; the order can only be seen in side
-effects and in the order of the errors.
+As in FastAPI, the dependencies of a function are resolved first, in order and
+depth first, and then its other arguments are read, in order, the body last. A
+function without dependencies is read as today.
 
 - **A dependency with a rejected argument does not run.** Its validation
-  errors join the handler's, in argument order, in one `422`. The rest is
+  errors join the handler's, in the order they are read, in one `422`. The rest is
   still read, dependencies included.
 - **Any other rejection ends the request there**: an error a dependency
   returns, or a `401` from an extractor. It wins over the validation errors
@@ -145,15 +145,16 @@ Cleanups run once the handler's response is built, before any of it is sent.
 
 - **Order:** the last added runs first, one at a time, each exactly once. The
   values the framework kept for the request are dropped before.
-- **Outcome:** `Failure` when the response's status is 4xx or 5xx (a `422`,
-  or a dependency that failed after adding its cleanup, included), when the
-  client left before the response was ready, or when the handler panicked.
-  `Success` otherwise. In FastAPI an error response that is *returned*, not
-  raised, counts as a success; here they cannot be told apart, so both fail.
+- **Outcome:** as in FastAPI, `Failure` when an error was *raised* and
+  `Success` otherwise. Raising is: the handler or a dependency returned `Err`,
+  whatever the status; an argument was rejected (`401`, `422`); the handler
+  panicked. A handler that returns `Ok` with a `404` response is a `Success`:
+  that is how to answer an error and still commit. A client that leaves before
+  the response is ready is a `Failure` too.
 - **A cleanup that fails** (an error, or a panic, which is a `500`) turns the
-  outcome of the remaining ones into `Failure`. If the response was a success,
-  the client gets the first cleanup error instead of it; if it was already an
-  error, that error stays. FastAPI sends the `200` first and loses this error.
+  outcome of the remaining ones into `Failure`. If the outcome was a success,
+  the client gets the first cleanup error instead of the response; if it was
+  already a failure, that error stays. FastAPI sends the `200` first and loses this error.
 - **A client that leaves** does not stop them: cleanups run on a task of their
   own, so a commit that has started also finishes. At shutdown of the runtime
   they may not run: a resource should also release itself when dropped, as a
@@ -178,6 +179,12 @@ Cleanups run once the handler's response is built, before any of it is sent.
 - `Path` keeps its rule: it takes every parameter of the template. A
   dependency and the handler may both use it, with the same schemas.
 - An override never changes the document.
+
+The differences from FastAPI that stay: when a cleanup runs and what its
+failure answers (the user's decision); a dependency returns a `Result`;
+invalid JSON is found when the body is read, after the dependencies, so a
+missing token wins over it; two different descriptions of one parameter are an
+error; the order of the parameters in the document.
 
 ### Wiring errors
 
