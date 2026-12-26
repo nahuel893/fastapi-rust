@@ -13,7 +13,8 @@
 //! the responses it produces through [`OperationOutput`], and [`Status`]
 //! sets their status code. Errors are answered in FastAPI's
 //! `{"detail": ...}` format with [`HttpError`] or, documented,
-//! [`StatusError`]. See the design document in
+//! [`StatusError`]. Handlers ask for a database or a user with [`Depends`],
+//! and for shared values with [`State`]. See the design document in
 //! `docs/superpowers/specs/` for the roadmap.
 //!
 //! # Examples

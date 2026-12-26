@@ -65,7 +65,7 @@ Open <http://127.0.0.1:8000/docs> for the Swagger UI page.
   error when the app is built, never a panic.
 - **Tough.** 20,000 hostile requests, not one 5xx. FastAPI answered 383 of them
   with a 500.
-- **Proved.** 944 tests, and 217 Lean 4 theorems about models of the critical
+- **Proved.** 944 tests, and 242 Lean 4 theorems about models of the critical
   algorithms.
 
 ## Performance
@@ -140,16 +140,46 @@ uv run --project benchmarks/fastapi python benchmarks/run.py
 | Route attributes: `#[get]`, `#[post]`, `#[put]`, `#[patch]`, `#[delete]` | `macros` | [step 13](docs/guide/13-route-macros.md) |
 | One `422` reporting every argument that failed | any of the above | [step 14](docs/guide/14-error-collection.md) |
 | Every error of a JSON body in one `422`, with Pydantic's names; `307` for a trailing slash | `json_body` | [step 15](docs/guide/15-v1-gaps.md) |
+| Dependencies (`Depends`): sub-dependencies, one run per request, cleanup, overrides for tests; shared `State` | [`examples/database`](examples/database) | [step 16](docs/guide/16-dependencies.md) |
 
-Run an example with `cargo run -p fastapi-rust --example <name>`.
+Run an example with `cargo run -p fastapi-rust --example <name>`; the database
+one with `cargo run` in its directory.
+
+### Dependencies
+
+A transaction per request, committed before the answer is sent:
+
+```rust
+#[dependency]
+async fn db(State(pool): State<SqlitePool>, cleanup: Cleanup) -> Result<Db, HttpError> {
+    let db = Db::begin(&pool).await?;
+    let used = db.clone();
+    cleanup.add(|outcome| async move {
+        match outcome {
+            Outcome::Success => used.commit().await,
+            Outcome::Failure => used.rollback().await,
+        }
+    });
+    Ok(db)
+}
+
+#[get("/notes")]
+async fn notes(
+    Depends(user): Depends<current_user>,
+    Depends(db): Depends<db>,
+) -> Result<Json<Vec<Note>>, HttpError> {
+    db.notes_of(user).await
+}
+```
+
+If the commit fails, the client gets the error and not a `200`.
 
 ## Status
 
-Version 0.1.2: the v1 roadmap is complete, and so are the gaps it left. It is
+Version 0.2.0: the v1 roadmap is complete, and dependencies are in. It is
 not published on crates.io: use the crates from this repository.
 
-Not there yet: dependencies (`Depends`, next), route options (`tags`,
-`summary`), routers with a prefix, middleware helpers, constraints as derive
+Not there yet: route options (`tags`, `summary`), routers with a prefix, middleware helpers, constraints as derive
 attributes, enums and generic structs in `#[derive(Schema)]`.
 
 ## Reliability

@@ -58,7 +58,8 @@ but the last, `FromRequest` for the last, a `Send` future).
 
 The rule `call` follows:
 
-1. Arguments are read in order, the body last.
+1. Arguments are read in order, the body last. Since version 0.2.0 the
+   dependencies are read before the others ([step 16](16-dependencies.md)).
 2. A rejection that is **not** a validation error is the answer, at once. The
    arguments after it are not read. A `401` from an authentication extractor
    or the `415` of `Json` says the request should not be looked at further.
@@ -147,8 +148,8 @@ real responses.
 
 | Case | FastAPI | fastapi-rust |
 |------|---------|---------|
-| Order of the errors | by kind: path, query, header, cookie, then body | by the order of the handler's arguments |
-| A dependency that raises (`401`) while parameters are invalid | the exception is the answer | the same, and the arguments after it are not read; the ones before it were read and their errors are dropped |
+| Order of the errors | by kind: path, query, header, cookie, then body | dependencies first, as FastAPI, then by the order of the handler's arguments |
+| A dependency that raises (`401`) while parameters are invalid | the exception is the answer | the same: what comes after it is not read, and the errors found before it are dropped |
 | One argument rejected | a `422` built by FastAPI | the response the extractor built, untouched (extra headers survive) |
 | Several rejected | one `422` | one `422` built from the joined errors; headers an extractor added to its own `422` are not carried over |
 

@@ -40,12 +40,13 @@ config. La limpieza corre antes de enviar la respuesta.
 - [x] Elegir el enfoque
 - [x] Escribir el diseño: `docs/superpowers/specs/2026-12-26-v2-depends-design.md`
 - [x] Aprobado (2026-12-26). Plan: `docs/superpowers/plans/2026-12-26-v2-depends.md`
-- [ ] Los parámetros de una dependencia aparecen en OpenAPI y sus 422 se juntan con los del handler
-- [ ] Sub-dependencias: una dependencia puede depender de otras
-- [ ] Una sola ejecución por request cuando dos argumentos usan la misma dependencia
-- [ ] Dependencias con limpieza, antes de enviar la respuesta (el `yield` de FastAPI)
-- [ ] Reemplazar dependencias en tests (`dependency_overrides`)
-- [ ] Pruebas en Lean de los algoritmos críticos de la resolución (orden, caché, limpieza)
+- [x] Los parámetros de una dependencia aparecen en OpenAPI y sus 422 se juntan con los del handler
+- [x] Sub-dependencias: una dependencia puede depender de otras
+- [x] Una sola ejecución por request cuando dos argumentos usan la misma dependencia
+- [x] Dependencias con limpieza, antes de enviar la respuesta (el `yield` de FastAPI)
+- [x] Reemplazar dependencias en tests (`dependency_overrides`)
+- [x] Pruebas en Lean de los algoritmos críticos de la resolución (orden, caché, limpieza)
+- [ ] Release `v0.2.0` en GitHub (espera el OK)
 
 ## 3. Después de `Depends`
 
