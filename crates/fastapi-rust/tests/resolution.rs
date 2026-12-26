@@ -7,6 +7,7 @@
 // `axum`'s extractor traits are async; these need no `.await`.
 #![allow(clippy::unused_async_trait_impl)]
 
+use std::future::{Ready, ready};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -112,13 +113,13 @@ impl fastapi_rust::OperationOutput for Returned {
     }
 }
 
-async fn run<const I: usize>(Check(plan): Check<I>) -> Result<(), Returned> {
+fn run<const I: usize>(Check(plan): Check<I>) -> Ready<Result<(), Returned>> {
     plan.ran.lock().unwrap().push(I);
-    if plan.graph[I].fails {
+    ready(if plan.graph[I].fails {
         Err(Returned(I))
     } else {
         Ok(())
-    }
+    })
 }
 
 /// Registers function `$i` with a `Depends` for every bit of `$mask`: one

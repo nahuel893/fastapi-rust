@@ -65,7 +65,7 @@ Open <http://127.0.0.1:8000/docs> for the Swagger UI page.
   error when the app is built, never a panic.
 - **Tough.** 20,000 hostile requests, not one 5xx. FastAPI answered 383 of them
   with a 500.
-- **Proved.** 944 tests, and 242 Lean 4 theorems about models of the critical
+- **Proved.** 1036 tests, and 242 Lean 4 theorems about models of the critical
   algorithms.
 
 ## Performance
@@ -215,7 +215,7 @@ design. The ones you are most likely to meet:
 
 ## Tests and proofs
 
-`cargo test --workspace` runs 944 tests. Clippy runs in pedantic mode with
+`cargo test --workspace` runs 1036 tests. Clippy runs in pedantic mode with
 `unwrap`, `expect` and `panic` denied, and `unsafe` is forbidden. The critical
 algorithms are also modelled in [Lean 4](https://lean-lang.org/), with 217
 theorems that build with no `sorry` and no axioms of our own.
