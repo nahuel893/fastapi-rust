@@ -100,6 +100,18 @@ pub enum RouteError {
         /// The type of the value, as `std::any::type_name` writes it.
         type_name: &'static str,
     },
+    /// Dependencies of the route need each other, because of an
+    /// [override](crate::FastApi::override_dependency): without one, a cycle
+    /// does not compile.
+    DependencyCycle {
+        /// The method of the route.
+        method: Method,
+        /// The path text.
+        path: String,
+        /// The dependencies, as `std::any::type_name` writes them: each one
+        /// asks for the next, and the last for the first.
+        dependencies: Vec<&'static str>,
+    },
 }
 
 /// Every route error of an app, in the order the routes were registered;
@@ -232,6 +244,17 @@ impl fmt::Display for RouteError {
                 f,
                 "{method} `{path}`: needs a `{type_name}`; add it with `FastApi::state`"
             ),
+            Self::DependencyCycle {
+                method,
+                path,
+                dependencies,
+            } => {
+                write!(f, "{method} `{path}`: these dependencies need each other: ")?;
+                for name in dependencies {
+                    write!(f, "`{name}` -> ")?;
+                }
+                write!(f, "`{}`", dependencies.first().copied().unwrap_or_default())
+            }
         }
     }
 }

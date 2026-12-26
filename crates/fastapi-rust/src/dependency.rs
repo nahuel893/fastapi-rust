@@ -289,38 +289,73 @@ impl_dependency_fn!(
 /// Two dependencies that need each other do not compile:
 ///
 /// ```compile_fail
-/// use axum::{http::request::Parts, response::Response};
+/// use fastapi_rust::{Depends, HttpError, dependency};
+///
+/// #[dependency]
+/// async fn first(_: Depends<second>) -> Result<u32, HttpError> {
+///     Ok(1)
+/// }
+///
+/// #[dependency]
+/// async fn second(_: Depends<first>) -> Result<u32, HttpError> {
+///     Ok(2)
+/// }
+/// ```
+///
+/// # Examples
+///
+/// A user found by a header, and a route that needs one:
+///
+/// ```
 /// use fastapi_rust::{
-///     Dependency, DependencyFn, Depends, HttpError, Operation, OperationError, RouteInfo,
+///     Depends, FastApi, Field, Header, HttpError, ParamValues, Params, State, StatusError,
+///     dependency, get,
 /// };
 ///
-/// struct A;
-/// struct B;
-/// async fn a(_: Depends<B>) -> Result<u32, HttpError> {
-///     Ok(1)
-/// }
-/// async fn b(_: Depends<A>) -> Result<u32, HttpError> {
-///     Ok(1)
+/// struct Token(String);
+///
+/// impl Params for Token {
+///     type Values = (String,);
+///
+///     fn fields() -> <Self::Values as ParamValues>::Fields {
+///         (Field::new("x-token"),)
+///     }
+///
+///     fn from_values((token,): Self::Values) -> Self {
+///         Self(token)
+///     }
 /// }
 ///
-/// impl Dependency for A {
-///     type Value = u32;
-///     fn describe(route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
-///         DependencyFn::describe(&a, route, operation)
-///     }
-///     async fn resolve(parts: &mut Parts) -> Result<u32, Response> {
-///         DependencyFn::call(a, parts).await
-///     }
-/// }
-/// impl Dependency for B {
-///     type Value = u32;
-///     fn describe(route: &RouteInfo<'_>, operation: &mut Operation) -> Result<(), OperationError> {
-///         DependencyFn::describe(&b, route, operation)
-///     }
-///     async fn resolve(parts: &mut Parts) -> Result<u32, Response> {
-///         DependencyFn::call(b, parts).await
+/// #[derive(Clone)]
+/// struct Secret(&'static str);
+///
+/// #[dependency]
+/// async fn current_user(
+///     Header(token): Header<Token>,
+///     State(secret): State<Secret>,
+/// ) -> Result<String, StatusError<401>> {
+///     if token.0 == secret.0 {
+///         Ok("ada".to_owned())
+///     } else {
+///         Err(StatusError::new("Invalid token"))
 ///     }
 /// }
+///
+/// #[get("/me")]
+/// async fn me(Depends(user): Depends<current_user>) -> String {
+///     user
+/// }
+///
+/// let app = FastApi::new().state(Secret("s3cret")).add_route::<me>();
+///
+/// // In a test, without a token or a secret:
+/// let router = FastApi::new()
+///     .add_route::<me>()
+///     .override_dependency::<current_user, _>(|| async {
+///         Ok::<_, HttpError>("test".to_owned())
+///     })
+///     .into_router()?;
+/// # Ok::<(), fastapi_rust::BuildError>(())
 /// ```
 pub struct Depends<D: Dependency>(pub D::Value);
 
@@ -349,7 +384,10 @@ impl<D: Dependency> FromRequestParts<()> for Depends<D> {
             return Ok(Self(value));
         }
         // Not boxed: that is why a cycle of dependencies does not compile.
-        let value = D::resolve(parts).await?;
+        let value = match context.overridden::<D>(parts).await {
+            Some(value) => value?,
+            None => D::resolve(parts).await?,
+        };
         context.keep::<D>(value.clone());
         Ok(Self(value))
     }

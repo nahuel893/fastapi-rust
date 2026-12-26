@@ -5,7 +5,9 @@
 //! `fastapi_rust::Schema` and `fastapi_rust::get`, never from this crate
 //! directly.
 
+mod dependency;
 mod derive_schema;
+mod function;
 // The path grammar of the app, compiled here too, so that the route
 // attributes check a path by the very rules the app applies when the route
 // is registered. A proc-macro crate cannot use items of `fastapi-rust` (that
@@ -290,6 +292,62 @@ pub fn get(
     item: proc_macro::TokenStream,
 ) -> proc_macro::TokenStream {
     route::expand(Method::Get, args.into(), item.into()).into()
+}
+
+/// Declares a dependency: what handlers and other dependencies ask for with
+/// `Depends`, FastAPI's `Depends`.
+///
+/// It goes on an `async fn` that returns a `Result` with the value, whose
+/// arguments are extractors that do not read the body: `State`, `Header`,
+/// `Query`, `Path`, `Cookie`, `Cleanup` and other `Depends`. The function
+/// stays as it is, and a type of the same name implements
+/// `fastapi_rust::Dependency` by calling it.
+///
+/// The function is free, not generic, and names its return type.
+///
+/// # Examples
+///
+/// ```
+/// use fastapi_rust::{Depends, FastApi, HttpError, Json, State, dependency, get};
+///
+/// #[derive(Clone)]
+/// struct Config {
+///     page_size: u32,
+/// }
+///
+/// #[dependency]
+/// async fn page_size(State(config): State<Config>) -> Result<u32, HttpError> {
+///     Ok(config.page_size)
+/// }
+///
+/// #[get("/")]
+/// async fn root(Depends(size): Depends<page_size>) -> Json<u32> {
+///     Json(size)
+/// }
+///
+/// let router = FastApi::new()
+///     .state(Config { page_size: 20 })
+///     .add_route::<root>()
+///     .into_router()?;
+/// # Ok::<(), fastapi_rust::BuildError>(())
+/// ```
+///
+/// A value that is not in a `Result` does not compile:
+///
+/// ```compile_fail
+/// use fastapi_rust::dependency;
+///
+/// #[dependency]
+/// async fn page_size() -> u32 {
+///     20
+/// }
+/// ```
+#[proc_macro_attribute]
+pub fn dependency(
+    args: proc_macro::TokenStream,
+    item: proc_macro::TokenStream,
+) -> proc_macro::TokenStream {
+    dependency::expand(&args.into(), item.into()).into()
 }
 
 /// Declares the handler of `POST` requests to a path: `#[post("/items")]`,

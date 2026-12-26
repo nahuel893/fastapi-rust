@@ -253,3 +253,105 @@ async fn a_handler_with_a_where_clause_is_the_hand_written_route() {
         (StatusCode::OK, "bounded 3".to_owned())
     );
 }
+
+// Dependencies.
+
+mod dependencies {
+    use std::sync::{Arc, Mutex};
+
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use fastapi_rust::{
+        Cleanup, Depends, FastApi, HttpError, Json, Outcome, Path, State, StatusError, dependency,
+        get,
+    };
+    use serde_json::json;
+
+    #[derive(Clone, Default)]
+    pub(crate) struct Pool(Arc<Mutex<Vec<&'static str>>>);
+
+    #[derive(Clone)]
+    struct Config {
+        admin: u32,
+    }
+
+    pub(crate) type DbResult = Result<Pool, HttpError>;
+
+    /// The database, through an alias of `Result`.
+    #[dependency]
+    pub(crate) async fn db(State(pool): State<Pool>, cleanup: Cleanup) -> DbResult {
+        let used = pool.clone();
+        cleanup.add(|outcome| async move {
+            used.0.lock().unwrap().push(match outcome {
+                Outcome::Success => "commit",
+                Outcome::Failure => "rollback",
+            });
+            Ok::<_, HttpError>(())
+        });
+        Ok(pool)
+    }
+
+    pub(super) mod users {
+        use super::{Depends, Path, StatusError, db, dependency};
+
+        #[dependency]
+        pub(crate) async fn current_user(
+            Path(id): Path<u32>,
+            Depends(db): Depends<db>,
+        ) -> Result<u32, StatusError<401>> {
+            db.0.lock().unwrap().push("user");
+            if id == 0 {
+                Err(StatusError::new("nobody"))
+            } else {
+                Ok(id)
+            }
+        }
+    }
+
+    use users::current_user;
+
+    #[get("/users/{id}")]
+    async fn read_user(
+        Depends(user): Depends<current_user>,
+        Depends(db): Depends<db>,
+        State(config): State<Config>,
+    ) -> Json<bool> {
+        db.0.lock().unwrap().push("handler");
+        Json(user == config.admin)
+    }
+
+    fn app() -> FastApi {
+        FastApi::new()
+            .state(Config { admin: 1 })
+            .add_route::<read_user>()
+    }
+
+    async fn get(app: FastApi, path: &str) -> (StatusCode, String) {
+        let request = Request::get(path).body(Body::empty()).unwrap();
+        super::send(app.into_router().unwrap(), request).await
+    }
+
+    #[tokio::test]
+    async fn a_route_uses_a_database_a_user_and_a_config() {
+        let pool = Pool::default();
+        let log = || std::mem::take(&mut *pool.0.lock().unwrap());
+
+        let answer = get(app().state(pool.clone()), "/users/1").await;
+        assert_eq!(answer, (StatusCode::OK, "true".to_owned()));
+        assert_eq!(log(), ["user", "handler", "commit"]);
+
+        let answer = get(app().state(pool.clone()), "/users/0").await;
+        assert_eq!(answer.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(answer.1, json!({"detail": "nobody"}).to_string());
+        assert_eq!(log(), ["user", "rollback"]);
+    }
+
+    #[tokio::test]
+    async fn a_dependency_is_overridden_by_its_name() {
+        let app = app()
+            .override_dependency::<current_user, _>(|| async { Ok::<_, HttpError>(1) })
+            .override_dependency::<db, _>(|| async { Ok::<_, HttpError>(Pool::default()) });
+
+        assert_eq!(get(app, "/users/0").await.1, "true");
+    }
+}

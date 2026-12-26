@@ -14,6 +14,7 @@ use tokio::net::{TcpListener, ToSocketAddrs};
 
 use crate::context::{self, AppContext, SharedContext};
 use crate::definitions::{self, Definitions};
+use crate::dependency::{Dependency, DependencyFn};
 use crate::docs::{self, DOCS_PATH};
 use crate::endpoint::Endpoint;
 use crate::error::{BuildError, RouteError, ServeError};
@@ -73,7 +74,7 @@ pub struct FastApi {
     definitions: Definitions,
     /// What every accepted route needs from the app, in the order they were
     /// registered.
-    wirings: Vec<(Method, String, Wiring)>,
+    wirings: Vec<(Method, PathTemplate, Wiring)>,
     /// The state added so far.
     context: AppContext,
     /// The same once the app is a router, for the routes that use it.
@@ -165,6 +166,50 @@ impl FastApi {
     /// ```
     pub fn state<T: Clone + Send + Sync + 'static>(mut self, value: T) -> Self {
         self.context.insert_state(value);
+        self
+    }
+
+    /// Puts `replacement` in the place of the dependency `D`, for every route
+    /// and every dependency that uses it: FastAPI's `dependency_overrides`,
+    /// for tests.
+    ///
+    /// `replacement` is any function that could be a dependency and gives the
+    /// same type of value; `_` stands for the types of its arguments. The
+    /// last one given for `D` is used, and the routes may be added before or
+    /// after.
+    ///
+    /// `D` does not run, so the app does not need the
+    /// [`State`](crate::State) it asks for. The OpenAPI document does not
+    /// change. A replacement that needs `D` itself, or a dependency that
+    /// needs `D`, is a startup error,
+    /// [`RouteError::DependencyCycle`](crate::RouteError::DependencyCycle).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fastapi_rust::{Depends, FastApi, HttpError, State, dependency};
+    ///
+    /// #[derive(Clone)]
+    /// struct Database;
+    ///
+    /// #[dependency]
+    /// async fn user(_: State<Database>) -> Result<String, HttpError> {
+    ///     Ok("from the database".to_owned())
+    /// }
+    ///
+    /// let app = FastApi::new().get("/me", |Depends(user): Depends<user>| async move { user });
+    ///
+    /// // In a test, without a database:
+    /// let router = app
+    ///     .override_dependency::<user, _>(|| async { Ok::<_, HttpError>("ada".to_owned()) })
+    ///     .into_router()?;
+    /// # Ok::<(), fastapi_rust::BuildError>(())
+    /// ```
+    pub fn override_dependency<D: Dependency, T: 'static>(
+        mut self,
+        replacement: impl DependencyFn<T, Value = D::Value>,
+    ) -> Self {
+        self.context.insert_override::<D, T>(replacement);
         self
     }
 
@@ -319,7 +364,8 @@ impl FastApi {
     /// # Errors
     ///
     /// Returns a [`BuildError`] holding every [`RouteError`] recorded while
-    /// routes were registered.
+    /// routes were registered, then those of the state and the dependencies
+    /// the accepted routes need.
     ///
     /// # Examples
     ///
@@ -332,7 +378,8 @@ impl FastApi {
     /// # Ok::<(), fastapi_rust::BuildError>(())
     /// ```
     pub fn into_router(mut self) -> Result<Router, BuildError> {
-        self.errors.extend(self.wiring_errors());
+        let wiring_errors = self.wiring_errors();
+        self.errors.extend(wiring_errors);
         if !self.errors.is_empty() {
             return Err(BuildError::new(self.errors));
         }
@@ -431,7 +478,7 @@ impl FastApi {
         T: 'static,
     {
         match self.accept(method, path, H::describe) {
-            Ok(wiring) => {
+            Ok((template, wiring)) => {
                 // A route that needs nothing from the app pays nothing for it.
                 let method_router = if wiring.uses_context() {
                     let app = Arc::clone(&self.shared);
@@ -442,29 +489,47 @@ impl FastApi {
                     on(method, move |request: Request| handler.call(request))
                 };
                 self.router = self.router.route(path, method_router);
-                self.wirings.push((method, path.to_owned(), wiring));
+                self.wirings.push((method, template, wiring));
             }
             Err(errors) => self.errors.extend(errors),
         }
         self
     }
 
-    /// What the accepted routes need and the app does not have.
-    fn wiring_errors(&self) -> Vec<RouteError> {
-        self.wirings
-            .iter()
-            .flat_map(|(method, path, wiring)| {
-                wiring
-                    .states()
-                    .into_iter()
-                    .filter(|state| !self.context.has_state(state.id))
-                    .map(|state| RouteError::MissingState {
-                        method: *method,
-                        path: path.clone(),
-                        type_name: state.name,
-                    })
-            })
-            .collect()
+    /// What is wrong with what the accepted routes need, once the overrides
+    /// are in place.
+    fn wiring_errors(&mut self) -> Vec<RouteError> {
+        let mut errors = Vec::new();
+        for (method, template, wiring) in std::mem::take(&mut self.wirings) {
+            let route = RouteInfo::new(method, &template);
+            let path = template.to_string();
+            let needs = match wiring.needs(|id| self.context.override_wiring(id, &route)) {
+                Ok(needs) => needs,
+                Err(error) => {
+                    errors.push(RouteError::InvalidHandler {
+                        method,
+                        path,
+                        error,
+                    });
+                    continue;
+                }
+            };
+            if let Some(dependencies) = needs.cycle {
+                errors.push(RouteError::DependencyCycle {
+                    method,
+                    path: path.clone(),
+                    dependencies,
+                });
+            }
+            let missing = needs.states.into_iter();
+            let missing = missing.filter(|state| !self.context.has_state(state.id));
+            errors.extend(missing.map(|state| RouteError::MissingState {
+                method,
+                path: path.clone(),
+                type_name: state.name,
+            }));
+        }
+        errors
     }
 
     /// Parses `path`, describes the handler's operation and adds the route to
@@ -480,7 +545,7 @@ impl FastApi {
         method: Method,
         path: &str,
         describe: Describe,
-    ) -> Result<Wiring, Vec<RouteError>> {
+    ) -> Result<(PathTemplate, Wiring), Vec<RouteError>> {
         self.accept_route(method, path, describe)
             .map_err(|error| vec![error])?
     }
@@ -492,7 +557,7 @@ impl FastApi {
         method: Method,
         path: &str,
         describe: Describe,
-    ) -> Result<Result<Wiring, Vec<RouteError>>, RouteError> {
+    ) -> Result<Result<(PathTemplate, Wiring), Vec<RouteError>>, RouteError> {
         let template = PathTemplate::parse(path).map_err(|error| RouteError::InvalidPath {
             method,
             path: path.to_owned(),
@@ -535,6 +600,7 @@ impl FastApi {
         }
         operation.complete(&route);
         let text = template.to_string();
+        let accepted = template.clone();
         self.registry
             .register(method, template)
             .map_err(|error| match error {
@@ -553,7 +619,7 @@ impl FastApi {
         self.definitions.absorb(operation.take_definitions());
         let wiring = operation.take_wiring();
         self.operations.insert((text, method), operation);
-        Ok(Ok(wiring))
+        Ok(Ok((accepted, wiring)))
     }
 }
 

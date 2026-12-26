@@ -98,4 +98,13 @@ pub use state::State;
 pub use validation::{ErrorDetail, Loc, LocSegment, ValidationError};
 // The route attributes, `#[get("/...")]` and the others: sugar over the
 // methods of `FastApi` named after them.
+pub use fastapi_rust_macros::dependency;
 pub use fastapi_rust_macros::{delete, get, patch, post, put};
+
+/// Names the code of the macros needs, so that it does not depend on which
+/// version of `axum` the application has. Not part of the API.
+#[doc(hidden)]
+pub mod __private {
+    pub use axum::http::request::Parts;
+    pub use axum::response::Response;
+}
