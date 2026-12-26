@@ -21,7 +21,7 @@ handoffs go straight to `main`.
 - Reliability run on the final code, with a 15 s soak: 20000 hostile requests, no 5xx, hang or leak. The published reports were not regenerated: they come from another machine, and this VPS is too noisy for throughput.
 - Adversarial verification by a Claude subagent, because `agy` is signed out on this VPS (`agy login`). It found a memory blow-up and several wrong errors, all fixed (the `/\` redirect guard has no test of its own); it did not run a second round after the fixes. Its lower findings are documented in the guide or in `TODO.md`.
 
-**Next: v2, `Depends`:** the user decided on 2026-12-26: all five parts (OpenAPI params with merged 422s, sub-dependencies, a per-request cache, cleanup, overrides), for a database first, then an authenticated user and config; `#[dependency]` on an async fn; cleanup runs before the response is sent. The design document comes next, and needs their approval before any code.
+**Next: v2, `Depends`:** the user decided on 2026-12-26: all five parts (OpenAPI params with merged 422s, sub-dependencies, a per-request cache, cleanup, overrides), for a database first, then an authenticated user and config; `#[dependency]` on an async fn; cleanup runs before the response is sent. The design is `docs/superpowers/specs/2026-12-26-v2-depends-design.md`, checked by a fresh reader; it waits for their approval, then the implementation plan. No code before that.
 
 ## Outside git
 
