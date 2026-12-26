@@ -28,6 +28,27 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
+  # Its own workspace: `sqlx` needs a newer Rust than the library.
+  database-example:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: examples/database
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: examples/database
+      - name: Format
+        run: cargo fmt --check
+      - name: Lint
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Test
+        run: cargo test
+
   proofs:
     runs-on: ubuntu-latest
     steps:
