@@ -21,7 +21,7 @@ handoffs go straight to `main`.
 - Reliability run on the final code, with a 15 s soak: 20000 hostile requests, no 5xx, hang or leak. The published reports were not regenerated: they come from another machine, and this VPS is too noisy for throughput.
 - Adversarial verification by a Claude subagent, because `agy` is signed out on this VPS (`agy login`). It found a memory blow-up and several wrong errors, all fixed (the `/\` redirect guard has no test of its own); it did not run a second round after the fixes. Its lower findings are documented in the guide or in `TODO.md`.
 
-**0.2.0, `Depends`:** done on 2026-12-26 on `feat/16-depends`, merged by pull request; **not released yet: the tag waits for the user's OK**. All five parts (OpenAPI params with merged 422s, sub-dependencies, one run per request, cleanup, overrides), `State`, and `examples/database`. Spec: `docs/superpowers/specs/2026-12-26-v2-depends-design.md`; explanation: `docs/guide/16-dependencies.md`. The user's condition is parity with FastAPI; the exception they chose is that cleanup runs before the answer is sent.
+**0.2.0, `Depends`:** done on 2026-12-26 on `feat/16-depends`, merged by pull request (#18) and released as v0.2.0 on 2026-12-29. All five parts (OpenAPI params with merged 422s, sub-dependencies, one run per request, cleanup, overrides), `State`, and `examples/database`. Spec: `docs/superpowers/specs/2026-12-26-v2-depends-design.md`; explanation: `docs/guide/16-dependencies.md`. The user's condition is parity with FastAPI; the exception they chose is that cleanup runs before the answer is sent.
 
 **Verified for 0.2.0, 2026-12-26:**
 - fmt, clippy and rustdoc clean; 1040 tests pass; the library checks on Rust 1.85; `lake build` passes with 242 theorems (C1-C12).
@@ -29,7 +29,7 @@ handoffs go straight to `main`.
 - CPU time per request of the plain and validation routes, against 0.1.2, alternating builds: no loss beyond the noise of this VPS, which hides a few percent. The published benchmarks were not regenerated.
 - Adversarial review by a fresh Claude subagent: a cleanup that failed with a `String` was answered `200`, valid overrides were refused at startup, and `RouteError` was not `non_exhaustive`. All fixed, with tests for the first two.
 
-**Next:** release 0.2.0 when the user says so, and move `site/index.html` to it in the same step (it still shows 0.1.2: a page that names a missing tag cannot be installed from), then `TODO.md`, section 3.
+**Next:** 0.2.1 (packaging for crates.io and the `f32` bug), then `TODO.md`, section 3. The name `fastapi-rust` is taken on crates.io by another project, so publishing there needs a new name, which the user has to choose.
 
 ## Outside git
 
