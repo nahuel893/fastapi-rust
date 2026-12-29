@@ -176,7 +176,7 @@ If the commit fails, the client gets the error and not a `200`.
 
 ## Status
 
-Version 0.2.0: the v1 roadmap is complete, and dependencies are in. It is
+Version 0.2.1: the v1 roadmap is complete, and dependencies are in. It is
 not published on crates.io: use the crates from this repository.
 
 Not there yet: route options (`tags`, `summary`), routers with a prefix, middleware helpers, constraints as derive

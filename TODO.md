@@ -65,5 +65,6 @@ Del diseño de la v1 ("After v1"), en orden aproximado de valor:
 
 ## 4. Deuda pendiente
 
-- [ ] Publicar en crates.io: `fastapi-rust-macros` incluye `path_template.rs` con `#[path]` desde fuera de su crate, así que `cargo package` no lo empaqueta. Hace falta un tercer crate compartido o una copia
-- [ ] Un `f32` acepta `1e39` y lo guarda como infinito, aunque el schema publica un máximo (viene de la v1; lo encontró la verificación de la 0.1.1)
+- [x] Empaquetado para crates.io (0.2.1): la macro lleva una copia de `path_template.rs`, un test exige que sea idéntica y CI corre `cargo package`
+- [ ] Publicar en crates.io: el nombre `fastapi-rust` ya es de otro proyecto (0.6.0), así que el usuario tiene que elegir otro. El `use fastapi_rust::...` se puede conservar con `[lib] name`
+- [x] Un `f32` del body aceptaba `1e39` y lo guardaba como infinito (0.2.1)
