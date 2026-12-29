@@ -1,7 +1,7 @@
 //! The FastAPI tutorial's items, with each route declared on its handler by
 //! a route attribute: `#[get("/items/{id}")]` is the `@app.get` of FastAPI.
 //!
-//! Run it with `cargo run -p fastapi-rust --example macros`, then try:
+//! Run it with `cargo run -p fastapi-axum --example macros`, then try:
 //!
 //! ```text
 //! curl http://127.0.0.1:8000/items/3

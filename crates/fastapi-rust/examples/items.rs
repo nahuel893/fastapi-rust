@@ -1,6 +1,6 @@
 //! The FastAPI "path parameters" app, in fastapi-rust.
 //!
-//! Run it with `cargo run -p fastapi-rust --example items`, then try
+//! Run it with `cargo run -p fastapi-axum --example items`, then try
 //! <http://127.0.0.1:8000/items/42>, <http://127.0.0.1:8000/items/abc> (a
 //! `422` answer) and the OpenAPI document at
 //! <http://127.0.0.1:8000/openapi.json>.

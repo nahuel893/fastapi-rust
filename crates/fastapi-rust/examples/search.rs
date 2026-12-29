@@ -1,6 +1,6 @@
 //! The FastAPI "query parameters" app, in fastapi-rust.
 //!
-//! Run it with `cargo run -p fastapi-rust --example search`, then try
+//! Run it with `cargo run -p fastapi-axum --example search`, then try
 //! <http://127.0.0.1:8000/search?q=rust&limit=25>,
 //! <http://127.0.0.1:8000/search?q=rust&tags=web&tags=async&sort=name>,
 //! <http://127.0.0.1:8000/search?limit=ten> (a `422` answer listing both

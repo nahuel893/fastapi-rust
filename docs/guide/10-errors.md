@@ -401,7 +401,7 @@ added under `proofs/`.
 ## Running it
 
 ```bash
-cargo run -p fastapi-rust --example errors
+cargo run -p fastapi-axum --example errors
 curl -i http://127.0.0.1:8000/items/foo
 curl -i http://127.0.0.1:8000/items/bar
 curl -i http://127.0.0.1:8000/prices/2

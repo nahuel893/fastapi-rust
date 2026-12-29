@@ -116,11 +116,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "fastapi-rust"
+name = "fastapi-axum"
 version = "0.2.1"
 dependencies = [
  "axum",
- "fastapi-rust-macros",
+ "fastapi-axum-macros",
  "form_urlencoded",
  "http-body-util",
  "proptest",
@@ -132,10 +132,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "fastapi-rust-macros"
+name = "fastapi-axum-macros"
 version = "0.2.1"
 dependencies = [
- "fastapi-rust",
+ "fastapi-axum",
  "proc-macro2",
  "quote",
  "serde",

@@ -127,6 +127,6 @@ redirected to such a path.
 ## Running it
 
 ```bash
-cargo test -p fastapi-rust --test body_errors --test redirect
+cargo test -p fastapi-axum --test body_errors --test redirect
 cd proofs && lake build
 ```

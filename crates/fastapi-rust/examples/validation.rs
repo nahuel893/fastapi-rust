@@ -1,7 +1,7 @@
 //! Value constraints (`gt`, `ge`, `lt`, `le`, `min_length`, `max_length`) on
 //! query parameters and on a JSON body, in fastapi-rust.
 //!
-//! Run it with `cargo run -p fastapi-rust --example validation`, then try:
+//! Run it with `cargo run -p fastapi-axum --example validation`, then try:
 //!
 //! - <http://127.0.0.1:8000/items?limit=0&q=a>: a `422` listing both
 //!   parameters;

@@ -328,7 +328,7 @@ reading and validating one parameter. The numbers are in
 ## Running it
 
 ```bash
-cargo run -p fastapi-rust --example items
+cargo run -p fastapi-axum --example items
 curl http://127.0.0.1:8000/items/42
 curl http://127.0.0.1:8000/items/abc
 curl http://127.0.0.1:8000/openapi.json

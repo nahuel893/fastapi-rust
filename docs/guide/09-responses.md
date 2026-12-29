@@ -439,7 +439,7 @@ once the full measurement is run.
 ## Running it
 
 ```bash
-cargo run -p fastapi-rust --example responses
+cargo run -p fastapi-axum --example responses
 curl -i -X POST http://127.0.0.1:8000/items
 curl -i http://127.0.0.1:8000/items/2
 curl -i -X DELETE http://127.0.0.1:8000/items/1

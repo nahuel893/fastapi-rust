@@ -194,7 +194,7 @@ ran, cleanups included, and then the parameters of the 8 documented routes. All
 ## Running it
 
 ```bash
-cargo test -p fastapi-rust --test state --test depends --test cleanup \
+cargo test -p fastapi-axum --test state --test depends --test cleanup \
   --test overrides --test resolution
 cd benchmarks && cargo build --release --bin dependencies
 fastapi/.venv/bin/python conformance/dependencies.py

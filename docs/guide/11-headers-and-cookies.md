@@ -267,7 +267,7 @@ once the full measurement is run.
 ## Running it
 
 ```bash
-cargo run -p fastapi-rust --example headers_cookies
+cargo run -p fastapi-axum --example headers_cookies
 curl -H 'X-Token: secret' -H 'User-Agent: curl' \
      -H 'Cookie: session=abc123; theme=dark' -H 'Cookie: recent=a; recent=b' \
      http://127.0.0.1:8000/me

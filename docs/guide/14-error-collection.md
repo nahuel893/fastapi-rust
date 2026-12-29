@@ -73,7 +73,7 @@ With the `headers_cookies` example, whose handler reads a `Header` argument
 and then a `Cookie` argument, both with a required field:
 
 ```bash
-cargo run -p fastapi-rust --example headers_cookies
+cargo run -p fastapi-axum --example headers_cookies
 curl -H 'Cookie: theme=dark' http://127.0.0.1:8000/me
 # {"detail":[{"type":"missing","loc":["header","x-token"],"msg":"Field required","input":null},
 #            {"type":"missing","loc":["cookie","session"],"msg":"Field required","input":null}]}
@@ -156,6 +156,6 @@ real responses.
 ## Running it
 
 ```bash
-cargo test -p fastapi-rust --test collect
+cargo test -p fastapi-axum --test collect
 cd proofs && lake build
 ```

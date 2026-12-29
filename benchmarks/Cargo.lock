@@ -73,11 +73,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
-name = "fastapi-rust"
+name = "fastapi-axum"
 version = "0.2.1"
 dependencies = [
  "axum",
- "fastapi-rust-macros",
+ "fastapi-axum-macros",
  "form_urlencoded",
  "serde",
  "serde_json",
@@ -86,23 +86,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "fastapi-rust-bench"
-version = "0.1.0"
-dependencies = [
- "axum",
- "fastapi-rust",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "fastapi-rust-macros"
+name = "fastapi-axum-macros"
 version = "0.2.1"
 dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "fastapi-rust-bench"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "fastapi-axum",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

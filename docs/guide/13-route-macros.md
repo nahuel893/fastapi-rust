@@ -236,8 +236,8 @@ whole function needs `syn`'s `full` feature, which the derive did not.
 ## Running it
 
 ```bash
-cargo run -p fastapi-rust --example macros
+cargo run -p fastapi-axum --example macros
 curl http://127.0.0.1:8000/items/3
-cargo test -p fastapi-rust --test macros
+cargo test -p fastapi-axum --test macros
 cargo test -p fastapi-rust-macros
 ```

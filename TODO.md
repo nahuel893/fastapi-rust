@@ -67,5 +67,7 @@ Del diseño de la v1 ("After v1"), en orden aproximado de valor:
 ## 4. Deuda pendiente
 
 - [x] Empaquetado para crates.io (0.2.1): la macro lleva una copia de `path_template.rs`, un test exige que sea idéntica y CI corre `cargo package`
-- [ ] Publicar en crates.io: el nombre `fastapi-rust` ya es de otro proyecto (0.6.0), así que el usuario tiene que elegir otro. El `use fastapi_rust::...` se puede conservar con `[lib] name`
+- [x] Paquetes renombrados a `fastapi-axum` y `fastapi-axum-macros` (elegido el 2026-12-29); el código sigue con `use fastapi_rust::...`
+- [ ] Publicar en crates.io como `fastapi-axum`: falta la cuenta del usuario (`cargo login`) y su OK
+- [ ] En la próxima release, pasar el `Cargo.toml` de `site/index.html` a `fastapi-axum` (el tag `v0.2.1` todavía tiene el nombre viejo)
 - [x] Un `f32` del body aceptaba `1e39` y lo guardaba como infinito (0.2.1)

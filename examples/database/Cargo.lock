@@ -177,7 +177,7 @@ name = "database-example"
 version = "0.1.0"
 dependencies = [
  "axum",
- "fastapi-rust",
+ "fastapi-axum",
  "http-body-util",
  "serde",
  "serde_json",
@@ -239,11 +239,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "fastapi-rust"
+name = "fastapi-axum"
 version = "0.2.1"
 dependencies = [
  "axum",
- "fastapi-rust-macros",
+ "fastapi-axum-macros",
  "form_urlencoded",
  "serde",
  "serde_json",
@@ -252,7 +252,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "fastapi-rust-macros"
+name = "fastapi-axum-macros"
 version = "0.2.1"
 dependencies = [
  "proc-macro2",

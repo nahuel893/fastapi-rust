@@ -472,9 +472,9 @@ Changes code written against step 7 may notice:
 ## Running it
 
 ```bash
-cargo test -p fastapi-rust --test constraints
-cargo test -p fastapi-rust --lib constraints
-cargo run -p fastapi-rust --example validation
+cargo test -p fastapi-axum --test constraints
+cargo test -p fastapi-axum --lib constraints
+cargo run -p fastapi-axum --example validation
 cd proofs && ~/.elan/bin/lake build
 ```
 

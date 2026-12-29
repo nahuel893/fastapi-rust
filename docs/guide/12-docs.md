@@ -5,7 +5,7 @@ documentation at `/docs`. Every app now serves it, next to `/openapi.json`,
 with no code to write:
 
 ```bash
-cargo run -p fastapi-rust --example hello
+cargo run -p fastapi-axum --example hello
 # open http://127.0.0.1:8000/docs in a browser
 ```
 
@@ -142,7 +142,7 @@ with the same CDN URLs, the same options and the title
 ## Running it
 
 ```bash
-cargo run -p fastapi-rust --example hello
+cargo run -p fastapi-axum --example hello
 curl -i http://127.0.0.1:8000/docs
 ```
 
