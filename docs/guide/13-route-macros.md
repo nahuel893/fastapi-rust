@@ -174,13 +174,14 @@ error: invalid route path: unbalanced or misplaced brace in segment `{id`
 ```
 
 The path is checked by the grammar the app applies when the route is
-registered (step 2, critical algorithm C1), not by a copy of it: the macro
-crate compiles `crates/fastapi-rust/src/path_template.rs` itself, as a
-`#[path]` module. It cannot simply call `fastapi_rust::PathTemplate::parse`:
+registered (step 2, critical algorithm C1): the macro crate has an identical
+copy of `crates/fastapi-rust/src/path_template.rs`, and a test fails while the
+two differ. It cannot simply call `fastapi_rust::PathTemplate::parse`:
 `fastapi-rust` depends on `fastapi-rust-macros` (to re-export the macros),
 so the macro crate cannot depend back on it, and a proc-macro crate can
-only export macros, so the parser cannot move there either. Sharing the
-file keeps one grammar, the one the Lean model of C1 follows; a unit test
+only export macros, so the parser cannot move there either. Until version
+0.2.0 it compiled the other crate's file with `#[path]`, which `cargo package`
+cannot pack. Identical files keep one grammar, the one the Lean model of C1 follows; a unit test
 runs a table of valid and invalid templates through the macro and checks
 that each error is the one `PathTemplate::parse` reports.
 

@@ -11,10 +11,10 @@ mod function;
 // The path grammar of the app, compiled here too, so that the route
 // attributes check a path by the very rules the app applies when the route
 // is registered. A proc-macro crate cannot use items of `fastapi-rust` (that
-// crate depends on this one), so the file is shared instead. Only `parse`
-// and the error's `Display` are used here.
+// crate depends on this one), and `cargo package` takes no file from outside
+// the crate, so this is a copy, which `tests/path_template_copy.rs` keeps
+// identical. Only `parse` and the error's `Display` are used here.
 #[allow(dead_code)]
-#[path = "../../fastapi-rust/src/path_template.rs"]
 mod path_template;
 mod route;
 
