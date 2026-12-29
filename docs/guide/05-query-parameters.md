@@ -249,7 +249,7 @@ and reading three parameters, one of them from its default. The numbers are in
 ## Running it
 
 ```bash
-cargo run -p fastapi-rust --example search
+cargo run -p fastapi-axum --example search
 curl 'http://127.0.0.1:8000/search?q=rust&limit=25'
 # {"q":"rust","skip":0,"limit":25,"tags":[],"sort":null}
 curl 'http://127.0.0.1:8000/search?q=rust&tags=web&tags=async&sort=name'

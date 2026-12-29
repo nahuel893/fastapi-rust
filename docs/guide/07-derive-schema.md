@@ -320,8 +320,8 @@ Observed against FastAPI 0.165.0 with Pydantic 2.14.4.
 ## Running it
 
 ```bash
-cargo run -p fastapi-rust --example json_body
+cargo run -p fastapi-axum --example json_body
 curl http://127.0.0.1:8000/openapi.json
-cargo test -p fastapi-rust --test derive
+cargo test -p fastapi-axum --test derive
 cargo test -p fastapi-rust-macros
 ```

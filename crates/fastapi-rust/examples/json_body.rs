@@ -1,6 +1,6 @@
 //! The FastAPI "request body" app, in fastapi-rust.
 //!
-//! Run it with `cargo run -p fastapi-rust --example json_body`, then send a body:
+//! Run it with `cargo run -p fastapi-axum --example json_body`, then send a body:
 //!
 //! ```text
 //! curl -X POST http://127.0.0.1:8000/items \

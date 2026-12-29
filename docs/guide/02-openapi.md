@@ -322,7 +322,7 @@ close. That is the whole value of the exercise: the checker does not accept
 ## Running it
 
 ```bash
-cargo run -p fastapi-rust --example hello
+cargo run -p fastapi-axum --example hello
 curl http://127.0.0.1:8000/openapi.json
 
 cd proofs && lake build

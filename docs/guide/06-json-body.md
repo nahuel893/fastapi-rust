@@ -362,7 +362,7 @@ there:
 ## Running it
 
 ```bash
-cargo run -p fastapi-rust --example json_body
+cargo run -p fastapi-axum --example json_body
 curl -X POST http://127.0.0.1:8000/items -H 'content-type: application/json' \
   -d '{"name": "Widget", "price": 9.99}'
 curl http://127.0.0.1:8000/openapi.json

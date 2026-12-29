@@ -31,7 +31,9 @@ handoffs go straight to `main`.
 
 **0.2.1:** merged (#19) and released as v0.2.1 on 2026-12-29. A number beyond `f32` in a JSON body is a `422`; both crates pass `cargo package`. Verified: fmt, clippy and rustdoc clean, 1047 tests, Rust 1.85, conformance 496 of 599, `examples/database`.
 
-**Next:** the user chooses a name for crates.io, because another project has `fastapi-rust` there (`fastapi-rs` and `fastapi-axum` were free on 2026-12-29; `rastapi` was not). It does not block `TODO.md`, section 3, which starts with routers.
+**Crate name:** the packages are `fastapi-axum` and `fastapi-axum-macros` since 2026-12-29, because another project has `fastapi-rust` on crates.io. The library is still `fastapi_rust`, and the directories, the repository and the page keep their names. The tag v0.2.1 has the old package name, so `site/index.html` changes with the next release. Publishing to crates.io needs the user's account and OK.
+
+**Next:** 0.3.0, routers with a prefix and tags, route options and enums (`TODO.md`, section 3). Design first.
 
 ## Outside git
 

@@ -1,6 +1,6 @@
 //! Return types that document their response and its status code.
 //!
-//! Run it with `cargo run -p fastapi-rust --example responses`, then try
+//! Run it with `cargo run -p fastapi-axum --example responses`, then try
 //! `curl -i -X POST http://127.0.0.1:8000/items` (a `201`),
 //! <http://127.0.0.1:8000/items/1>, <http://127.0.0.1:8000/items/2> (a `404`),
 //! `curl -i -X DELETE http://127.0.0.1:8000/items/1` (a `204`) and the OpenAPI

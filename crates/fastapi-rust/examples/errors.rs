@@ -1,7 +1,7 @@
 //! Errors in FastAPI's `{"detail": ...}` format: `HttpError` and
 //! `StatusError<CODE>`, FastAPI's `HTTPException`.
 //!
-//! Run it with `cargo run -p fastapi-rust --example errors`, then try
+//! Run it with `cargo run -p fastapi-axum --example errors`, then try
 //! `curl -i http://127.0.0.1:8000/items/foo` (`200`),
 //! `curl -i http://127.0.0.1:8000/items/bar` (a `404` with an `x-error`
 //! header), `curl -i http://127.0.0.1:8000/prices/2` (a `503` with

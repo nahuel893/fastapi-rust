@@ -142,7 +142,7 @@ uv run --project benchmarks/fastapi python benchmarks/run.py
 | Every error of a JSON body in one `422`, with Pydantic's names; `307` for a trailing slash | `json_body` | [step 15](docs/guide/15-v1-gaps.md) |
 | Dependencies (`Depends`): sub-dependencies, one run per request, cleanup, overrides for tests; shared `State` | [`examples/database`](examples/database) | [step 16](docs/guide/16-dependencies.md) |
 
-Run an example with `cargo run -p fastapi-rust --example <name>`; the database
+Run an example with `cargo run -p fastapi-axum --example <name>`; the database
 one with `cargo run` in its directory.
 
 ### Dependencies
@@ -177,7 +177,9 @@ If the commit fails, the client gets the error and not a `200`.
 ## Status
 
 Version 0.2.1: the v1 roadmap is complete, and dependencies are in. It is
-not published on crates.io: use the crates from this repository.
+not published on crates.io: use the crates from this repository. The crate
+named `fastapi-rust` there is another project, so after 0.2.1 the package of
+this one is `fastapi-axum`; the code still says `use fastapi_rust::...`.
 
 Not there yet: route options (`tags`, `summary`), routers with a prefix, middleware helpers, constraints as derive
 attributes, enums and generic structs in `#[derive(Schema)]`.

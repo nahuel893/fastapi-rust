@@ -1,6 +1,6 @@
 //! The FastAPI "header parameters" and "cookie parameters" apps, in fastapi-rust.
 //!
-//! Run it with `cargo run -p fastapi-rust --example headers_cookies`, then try
+//! Run it with `cargo run -p fastapi-axum --example headers_cookies`, then try
 //! `curl -H 'X-Token: secret' -H 'Cookie: session=abc123; theme=dark' http://127.0.0.1:8000/me`,
 //! the same without `X-Token` (a `422` answer locating it at
 //! `["header","x-token"]`) and the OpenAPI document at

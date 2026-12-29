@@ -1,5 +1,5 @@
 [package]
-name = "fastapi-rust-macros"
+name = "fastapi-axum-macros"
 description = "Procedural macros for fastapi-rust."
 version.workspace = true
 edition.workspace = true
@@ -11,6 +11,7 @@ homepage.workspace = true
 exclude = ["tests/path_template_copy.rs"]
 
 [lib]
+name = "fastapi_rust_macros"
 proc-macro = true
 
 [lints]
@@ -25,7 +26,7 @@ syn = { version = "2", features = ["full"] }
 [dev-dependencies]
 # The examples in the documentation use the macro through `fastapi_rust`,
 # which re-exports it, as users do.
-fastapi-rust = { path = "../fastapi-rust" }
+fastapi-axum = { path = "../fastapi-rust" }
 serde = { version = "1", features = ["derive"] }
 # Gives spans a position outside a compiler run, so the unit tests can check
 # where an error points.
