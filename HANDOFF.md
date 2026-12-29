@@ -29,9 +29,9 @@ handoffs go straight to `main`.
 - CPU time per request of the plain and validation routes, against 0.1.2, alternating builds: no loss beyond the noise of this VPS, which hides a few percent. The published benchmarks were not regenerated.
 - Adversarial review by a fresh Claude subagent: a cleanup that failed with a `String` was answered `200`, valid overrides were refused at startup, and `RouteError` was not `non_exhaustive`. All fixed, with tests for the first two.
 
-**0.2.1:** merged on 2026-12-29 (#19), **not tagged yet**. A number beyond `f32` in a JSON body is a `422`; both crates pass `cargo package`. Verified: fmt, clippy and rustdoc clean, 1047 tests, Rust 1.85, conformance 496 of 599, `examples/database`. `site/index.html` stays on 0.2.0 until the tag exists.
+**0.2.1:** merged (#19) and released as v0.2.1 on 2026-12-29. A number beyond `f32` in a JSON body is a `422`; both crates pass `cargo package`. Verified: fmt, clippy and rustdoc clean, 1047 tests, Rust 1.85, conformance 496 of 599, `examples/database`.
 
-**Next:** the user chooses a name for crates.io, because another project has `fastapi-rust` there (`fastapi-rs` and `fastapi-axum` were free on 2026-12-29; `rastapi` was not). Then release 0.2.1, then `TODO.md`, section 3, starting with routers.
+**Next:** the user chooses a name for crates.io, because another project has `fastapi-rust` there (`fastapi-rs` and `fastapi-axum` were free on 2026-12-29; `rastapi` was not). It does not block `TODO.md`, section 3, which starts with routers.
 
 ## Outside git
 

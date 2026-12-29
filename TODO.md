@@ -48,6 +48,7 @@ config. La limpieza corre antes de enviar la respuesta.
 - [x] Pruebas en Lean de los algoritmos críticos de la resolución (orden, caché, limpieza)
 - [x] Release `v0.2.0` en GitHub (2026-12-29)
 - [x] `site/index.html` pasada a la 0.2.0 junto con la release
+- [x] Release `v0.2.1` en GitHub (2026-12-29)
 
 ## 3. Después de `Depends`
 
