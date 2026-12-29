@@ -457,6 +457,20 @@ pub(crate) fn float_range_error(
     None
 }
 
+/// The error for an infinite `value`: a number of a JSON body beyond the range
+/// of `f32`, which `serde` reads as an infinity. JSON itself has none, and a
+/// number beyond `f64` is refused before it gets here.
+pub(crate) fn f32_range_error(value: f32) -> Option<ParamError> {
+    if !value.is_infinite() {
+        return None;
+    }
+    float_range_error(
+        f64::from(value),
+        Some(f64::from(f32::MIN)),
+        Some(f64::from(f32::MAX)),
+    )
+}
+
 /// Parses float text as `T` once it passed `check_float`.
 ///
 /// `T` is parsed directly from the text, so an `f32` is rounded once, not

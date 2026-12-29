@@ -287,6 +287,10 @@ reported in the error's `msg` and `ctx`, and judged when the app is built.
   refused when the app is built (`NotInteger`).
 - A float bound that becomes infinite in the field's type (`lt(1e39)` on an
   `f32`) is refused, as NaN and infinite bounds are (`NotFinite`).
+- A number of a JSON body beyond the range of `f32` (`1e39`) is out of range,
+  as in a parameter, with or without constraints. Up to version 0.2.0 it was
+  accepted and stored as an infinity. An infinite `#[serde(default)]` of a
+  field the body leaves out is still accepted, as FastAPI accepts a default.
 
 The check made when the app is built works on these values: `ge(0.1).le(0.1)`
 on an `f32` is one value and builds, a default of `0.1_f32` meets `le(0.1)`,

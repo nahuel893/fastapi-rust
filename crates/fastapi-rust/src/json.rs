@@ -269,9 +269,17 @@ impl<T: DeserializeOwned + Schema> Json<T> {
         let mut located: Vec<ErrorDetail> = Vec::with_capacity(errors.len());
         for mut detail in errors {
             locate(&mut detail, &body);
+            // An infinite default of a field the body leaves out: no number
+            // was sent, and `serde` accepted it.
+            if is_f32_range(&detail) && !detail.input().is_number() {
+                continue;
+            }
             if !located.contains(&detail) {
                 located.push(detail);
             }
+        }
+        if located.is_empty() {
+            return Ok(Json(value));
         }
         // `located` is not empty: the fallback is never taken.
         Err(ValidationError::from_details(located).unwrap_or_else(|| {
@@ -283,6 +291,12 @@ impl<T: DeserializeOwned + Schema> Json<T> {
             ))
         }))
     }
+}
+
+/// True for the error of a number beyond the range of `f32`.
+fn is_f32_range(detail: &ErrorDetail) -> bool {
+    let bound = |key| detail.ctx().and_then(|ctx| ctx.get(key)?.as_f64());
+    bound("le") == Some(f64::from(f32::MAX)) || bound("ge") == Some(f64::from(f32::MIN))
 }
 
 /// Points `detail`, located under `["body"]`, at the value `body` has

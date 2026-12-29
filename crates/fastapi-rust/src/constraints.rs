@@ -48,7 +48,7 @@ use std::fmt;
 
 use serde_json::{Map, Number, Value};
 
-use crate::param::ParamError;
+use crate::param::{ParamError, f32_range_error};
 use crate::schema::JsonSchema;
 use crate::validation::{ErrorDetail, Loc};
 
@@ -851,6 +851,16 @@ impl Constraints {
     ) {
         let measure = value.measure();
         let constraints = self.for_measure(measure);
+        if let Measure::Float32(number) = measure {
+            // Beyond the type's own range, unless a constraint as tight or
+            // tighter replaced that bound in the schema.
+            let replaced = constraints
+                .violations(measure)
+                .any(|kind| matches!(kind, Kind::Le | Kind::Ge));
+            if let Some(error) = f32_range_error(number).filter(|_| !replaced) {
+                errors.push(ErrorDetail::of_value(at.to_loc(), &error));
+            }
+        }
         for kind in constraints.violations(measure) {
             errors.push(constraints.detail(kind, measure, at.to_loc(), measure.to_input()));
         }
