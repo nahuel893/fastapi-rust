@@ -14,6 +14,7 @@ use serde_json::{Map, Number, Value, json};
 
 use crate::constraints::{At, Constraints};
 use crate::definitions::Definitions;
+use crate::param::f32_range_error;
 use crate::validation::ErrorDetail;
 
 /// A JSON Schema fragment in the OpenAPI 3.1 dialect.
@@ -626,6 +627,13 @@ impl Schema for f32 {
             format: Some("float"),
             minimum: Some(f64::from(f32::MIN)),
             maximum: Some(f64::from(f32::MAX)),
+        }
+    }
+
+    // `serde` reads a number beyond the range, such as `1e39`, as an infinity.
+    fn validate(&self, at: At<'_>, errors: &mut Vec<ErrorDetail>) {
+        if let Some(error) = f32_range_error(*self) {
+            errors.push(ErrorDetail::of_value(at.to_loc(), &error));
         }
     }
 }

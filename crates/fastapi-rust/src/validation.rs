@@ -383,6 +383,13 @@ impl ErrorDetail {
         }
     }
 
+    /// The error for a value already read, at `loc`. Its `input` is `null`
+    /// until it is located in what the request sent.
+    pub(crate) fn of_value(loc: Loc, error: &ParamError) -> Self {
+        let ctx = error.context().cloned().unwrap_or_default();
+        Self::new(error.kind(), loc, error.message(), Value::Null).with_ctx(ctx)
+    }
+
     /// The same error about the value at `loc` of a whole `body`, shared and
     /// not copied. `loc` starts with `"body"`; when its last step is a key
     /// the body lacks (`missing`), the `input` is the object without it.
