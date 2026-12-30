@@ -370,6 +370,19 @@ pub enum OperationError {
     /// The handler and a dependency, or two dependencies, declare the path
     /// parameters with different schemas.
     ConflictingPathParameters,
+    /// A [`NamedPath`](crate::NamedPath) reads a path parameter the route
+    /// does not have.
+    UnknownPathParameter {
+        /// The name.
+        name: String,
+    },
+    /// A [`NamedPath`](crate::NamedPath) reads a path parameter as an
+    /// optional or repeated value, or with a default. A path parameter is
+    /// always there, once.
+    PathParameterNotRequired {
+        /// The name.
+        name: String,
+    },
     /// Two arguments declare a request body.
     DuplicateRequestBody,
     /// [`Operation::add_parameter`] was called with
@@ -484,6 +497,14 @@ impl fmt::Display for OperationError {
             Self::ConflictingPathParameters => f.write_str(
                 "the path parameters are declared in two different ways, by the handler and its dependencies",
             ),
+            Self::UnknownPathParameter { name } => write!(
+                f,
+                "the path has no parameter `{name}`, which `NamedPath` reads"
+            ),
+            Self::PathParameterNotRequired { name } => write!(
+                f,
+                "the path parameter `{name}` cannot be optional, repeated or have a default: it is always there, once"
+            ),
             Self::DuplicateRequestBody => {
                 f.write_str("the handler reads the request body more than once")
             }
@@ -575,8 +596,11 @@ impl std::error::Error for OperationError {}
 /// ```
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Operation {
-    /// Set once, in template order.
-    path_parameters: Option<Vec<Parameter>>,
+    /// By position in the template: what is known of each path parameter,
+    /// and who reads it.
+    path_parameters: BTreeMap<usize, (Parameter, Vec<Owner>)>,
+    /// The names of the template, while a `NamedPath` is described.
+    path_names: Option<Vec<String>>,
     /// Every other parameter, in the order added.
     parameters: Vec<Parameter>,
     request_body: Option<RequestBody>,
@@ -591,13 +615,57 @@ pub struct Operation {
     /// The responses the errors of its dependencies document, by status.
     /// Apart, because they do not say what the handler answers.
     dependency_responses: BTreeMap<u16, ResponseDoc>,
-    /// Who declares the path parameters, and each of `parameters`.
+    /// Who declares all the path parameters at once, and who each of
+    /// `parameters`.
     path_owners: Vec<Owner>,
     owners: Vec<Vec<Owner>>,
     /// What the arguments need from the app; not documented.
     wiring: Wiring,
     /// True when it is made for its wiring alone, and never documented.
     undocumented: bool,
+    /// What the route says about itself.
+    documentation: Documentation,
+}
+
+/// True for the schema of a value that takes several texts or none.
+fn takes_many(schema: &JsonSchema) -> bool {
+    match schema {
+        JsonSchema::Array { .. } | JsonSchema::Nullable(_) => true,
+        JsonSchema::Constrained { schema, .. } => takes_many(schema),
+        _ => false,
+    }
+}
+
+/// What a route says about itself in the document, beside what its handler
+/// describes.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Documentation {
+    pub(crate) tags: Vec<String>,
+    pub(crate) summary: Option<String>,
+    pub(crate) description: Option<String>,
+    pub(crate) operation_id: Option<String>,
+    pub(crate) deprecated: bool,
+}
+
+impl Documentation {
+    /// Adds the fields that say something to `operation`, in FastAPI's order.
+    fn render(&self, operation: &mut Map<String, Value>) {
+        if !self.tags.is_empty() {
+            operation.insert("tags".to_owned(), Value::from(self.tags.clone()));
+        }
+        for (field, text) in [
+            ("summary", &self.summary),
+            ("description", &self.description),
+            ("operationId", &self.operation_id),
+        ] {
+            if let Some(text) = text {
+                operation.insert(field.to_owned(), Value::from(text.as_str()));
+            }
+        }
+        if self.deprecated {
+            operation.insert("deprecated".to_owned(), Value::from(true));
+        }
+    }
 }
 
 impl Operation {
@@ -631,6 +699,10 @@ impl Operation {
         }
         self.wiring.leave();
         described
+    }
+
+    pub(crate) fn document(&mut self, documentation: Documentation) {
+        self.documentation = documentation;
     }
 
     pub(crate) fn take_wiring(&mut self) -> Wiring {
@@ -707,7 +779,8 @@ impl Operation {
         schemas: Vec<JsonSchema>,
     ) -> Result<(), OperationError> {
         let owner = self.wiring.owner();
-        if self.path_owners.contains(&owner) {
+        let mut readers = self.path_parameters.values().flat_map(|(_, by)| by);
+        if self.path_owners.contains(&owner) || readers.any(|reader| *reader == owner) {
             return Err(OperationError::DuplicatePathExtractor);
         }
         let template = route.template().param_names().count();
@@ -732,14 +805,60 @@ impl Operation {
             .zip(schemas)
             .map(|(name, schema)| Parameter::new(ParameterLocation::Path, name, true, schema))
             .collect();
-        match &self.path_parameters {
-            Some(existing) if *existing != parameters && !self.undocumented => {
-                return Err(OperationError::ConflictingPathParameters);
-            }
-            Some(_) => {}
-            None => self.path_parameters = Some(parameters),
+        let differs = parameters.iter().enumerate().any(|(index, parameter)| {
+            let existing = self.path_parameters.get(&index);
+            existing.is_some_and(|(existing, _)| existing != parameter)
+        });
+        if differs && !self.undocumented {
+            return Err(OperationError::ConflictingPathParameters);
+        }
+        for (index, parameter) in parameters.into_iter().enumerate() {
+            let entry = self.path_parameters.entry(index);
+            let (_, readers) = entry.or_insert_with(|| (parameter, Vec::new()));
+            readers.push(owner);
         }
         self.path_owners.push(owner);
+        Ok(())
+    }
+
+    /// Runs `describe`, during which path parameters may be added one by one,
+    /// by the names `route` gives them.
+    pub(crate) fn with_path_names<R>(
+        &mut self,
+        route: &RouteInfo<'_>,
+        describe: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let names = route.template().param_names().map(str::to_owned).collect();
+        self.path_names = Some(names);
+        let described = describe(self);
+        self.path_names = None;
+        described
+    }
+
+    /// Adds one path parameter, already checked as any other.
+    fn add_path_parameter(
+        &mut self,
+        names: &[String],
+        parameter: Parameter,
+    ) -> Result<(), OperationError> {
+        let name = parameter.name.clone();
+        let Some(index) = names.iter().position(|known| *known == name) else {
+            return Err(OperationError::UnknownPathParameter { name });
+        };
+        if !parameter.required || parameter.default.is_some() || takes_many(&parameter.schema) {
+            return Err(OperationError::PathParameterNotRequired { name });
+        }
+        let location = ParameterLocation::Path;
+        let owner = self.wiring.owner();
+        let entry = self.path_parameters.entry(index);
+        let (existing, readers) = entry.or_insert_with(|| (parameter.clone(), Vec::new()));
+        if readers.contains(&owner) {
+            return Err(OperationError::DuplicateParameter { location, name });
+        }
+        if *existing != parameter && !self.undocumented {
+            return Err(OperationError::ConflictingParameter { location, name });
+        }
+        readers.push(owner);
         Ok(())
     }
 
@@ -778,9 +897,13 @@ impl Operation {
     /// }
     /// ```
     pub fn add_parameter(&mut self, parameter: Parameter) -> Result<(), OperationError> {
-        if parameter.location == ParameterLocation::Path {
-            return Err(OperationError::PathParameterNotAllowed);
-        }
+        let path_names = match parameter.location {
+            ParameterLocation::Path => match self.path_names.clone() {
+                None => return Err(OperationError::PathParameterNotAllowed),
+                names => names,
+            },
+            _ => None,
+        };
         if parameter.name.is_empty() {
             return Err(OperationError::EmptyParameterName);
         }
@@ -800,6 +923,9 @@ impl Operation {
                 name: parameter.name,
                 error,
             });
+        }
+        if let Some(names) = path_names {
+            return self.add_path_parameter(&names, parameter);
         }
         let owner = self.wiring.owner();
         let existing = self
@@ -903,16 +1029,12 @@ impl Operation {
     /// Documents the template parameters nobody declared as required
     /// strings: an OpenAPI operation must list every parameter of its path.
     pub(crate) fn complete(&mut self, route: &RouteInfo<'_>) {
-        if self.path_parameters.is_none() {
-            self.path_parameters = Some(
-                route
-                    .template()
-                    .param_names()
-                    .map(|name| {
-                        Parameter::new(ParameterLocation::Path, name, true, JsonSchema::String)
-                    })
-                    .collect(),
-            );
+        for (index, name) in route.template().param_names().enumerate() {
+            self.path_parameters.entry(index).or_insert_with(|| {
+                let string = JsonSchema::String;
+                let parameter = Parameter::new(ParameterLocation::Path, name, true, string);
+                (parameter, Vec::new())
+            });
         }
     }
 
@@ -944,10 +1066,11 @@ impl Operation {
     #[must_use]
     pub fn to_value(&self) -> Value {
         let mut object = Map::new();
+        self.documentation.render(&mut object);
         let parameters: Vec<Value> = self
             .path_parameters
-            .iter()
-            .flatten()
+            .values()
+            .map(|(parameter, _)| parameter)
             .chain(&self.parameters)
             .map(Parameter::to_value)
             .collect();

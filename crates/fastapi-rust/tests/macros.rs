@@ -102,6 +102,22 @@ fn request(method: &str, uri: &str, body: Option<&str>) -> Request<Body> {
     }
 }
 
+/// The operations of a document without what comes from the name and the
+/// comments of the function, which a route by hand does not have.
+fn unnamed(document: &str) -> Value {
+    let mut document: Value = serde_json::from_str(document).unwrap();
+    let paths = document["paths"].as_object_mut().unwrap();
+    for operation in paths
+        .values_mut()
+        .flat_map(|path| path.as_object_mut().unwrap().values_mut())
+    {
+        for field in ["summary", "description", "operationId"] {
+            operation.as_object_mut().unwrap().remove(field);
+        }
+    }
+    document
+}
+
 #[tokio::test]
 async fn a_declared_route_publishes_the_document_of_the_hand_written_route() {
     let by_macro = send(
@@ -115,7 +131,7 @@ async fn a_declared_route_publishes_the_document_of_the_hand_written_route() {
     )
     .await;
 
-    assert_eq!(by_macro, by_hand);
+    assert_eq!(unnamed(&by_macro.1), unnamed(&by_hand.1));
     let document: Value = serde_json::from_str(&by_macro.1).unwrap();
     let methods = |path: &str| -> Vec<String> {
         document["paths"][path]
@@ -241,7 +257,12 @@ async fn a_handler_with_a_where_clause_is_the_hand_written_route() {
             .unwrap()
     };
 
-    for uri in ["/openapi.json", "/bounded/3", "/bounded/abc"] {
+    let document = |router| send(router, request("GET", "/openapi.json", None));
+    assert_eq!(
+        unnamed(&document(by_macro()).await.1),
+        unnamed(&document(by_hand()).await.1)
+    );
+    for uri in ["/bounded/3", "/bounded/abc"] {
         assert_eq!(
             send(by_macro(), request("GET", uri, None)).await,
             send(by_hand(), request("GET", uri, None)).await,

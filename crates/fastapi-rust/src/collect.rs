@@ -126,6 +126,14 @@ macro_rules! keep {
             },
         }
     };
+    // The second pass when no value is wanted, only its error.
+    ($rejections:ident, drop $slot:ident = $read:expr, $wrap:expr) => {
+        if matches!($slot, Slot::Pending) {
+            if let ControlFlow::Break(response) = $rejections.keep($read.await) {
+                return $wrap(response);
+            }
+        }
+    };
     ($rejections:ident, $slot:ident = $read:expr, $wrap:expr) => {
         if matches!($slot, Slot::Pending) {
             $slot = match $rejections.keep($read.await) {

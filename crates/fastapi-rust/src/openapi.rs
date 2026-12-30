@@ -56,11 +56,11 @@ fn paths(
     for (template, method) in registry.routes() {
         let text = template.to_string();
         let key = operation_key(method).to_owned();
-        // Every accepted route has an operation; the default is only a
-        // fallback that keeps the document valid.
-        let operation = operations
-            .get(&(text.clone(), method))
-            .map_or_else(|| Operation::default().to_value(), Operation::to_value);
+        // A route left out of the document has no operation.
+        let Some(operation) = operations.get(&(text.clone(), method)) else {
+            continue;
+        };
+        let operation = operation.to_value();
         match grouped.last_mut() {
             Some((last, items)) if *last == text => {
                 items.insert(key, operation);

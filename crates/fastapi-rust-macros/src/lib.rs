@@ -8,6 +8,7 @@
 mod dependency;
 mod derive_schema;
 mod function;
+mod options;
 // The path grammar of the app, compiled here too, so that the route
 // attributes check a path by the very rules the app applies when the route
 // is registered. A proc-macro crate cannot use items of `fastapi-rust` (that
@@ -174,9 +175,23 @@ pub fn derive_schema(input: proc_macro::TokenStream) -> proc_macro::TokenStream 
 /// generates a type with the same name (types and functions live in
 /// separate namespaces, so the two do not clash) implementing
 /// `fastapi_rust::Route`, so that `app.add_route::<read_item>()` registers
-/// the route. Registering it calls `FastApi::get(app, "/items/{id}",
-/// read_item)`, the call written by hand: the route is checked, documented
-/// and served exactly like a hand-registered one.
+/// the route. It works in an `ApiRouter` too.
+///
+/// # Options
+///
+/// After the path, in any order, as in FastAPI:
+///
+/// - `tags = ["items"]`: the groups of the route in `/docs`.
+/// - `summary = "..."`: its title. Without it, the name of the function:
+///   `read_item` is "Read Item".
+/// - `description = "..."`: its text, in Markdown. Without it, **the doc
+///   comment of the function**, which is therefore public.
+/// - `operation_id = "..."`: its name in generated clients.
+/// - `deprecated = true`: marks it in the document. Rust's own
+///   `#[deprecated]` is for callers of the function and does not.
+/// - `include_in_schema = false`: leaves it out of the document.
+/// - `dependencies = [current_user]`: `#[dependency]` functions that run
+///   before the handler, for their effect.
 ///
 /// For `#[get("/items/{id}")]` on `read_item`, the generated code is:
 ///
@@ -186,8 +201,14 @@ pub fn derive_schema(input: proc_macro::TokenStream) -> proc_macro::TokenStream 
 /// struct read_item {}
 ///
 /// impl ::fastapi_rust::Route for read_item {
-///     fn register(app: ::fastapi_rust::FastApi) -> ::fastapi_rust::FastApi {
-///         ::fastapi_rust::FastApi::get(app, "/items/{id}", read_item)
+///     fn register(router: ::fastapi_rust::ApiRouter) -> ::fastapi_rust::ApiRouter {
+///         ::fastapi_rust::ApiRouter::route(
+///             router,
+///             ::fastapi_rust::Method::Get,
+///             "/items/{id}",
+///             ::fastapi_rust::RouteOptions::named("read_item"),
+///             read_item,
+///         )
 ///     }
 /// }
 /// ```
@@ -200,10 +221,10 @@ pub fn derive_schema(input: proc_macro::TokenStream) -> proc_macro::TokenStream 
 ///
 /// # Compile-time checks
 ///
-/// The attribute takes one string literal, the path, and nothing else. The
-/// path is checked by the grammar the app applies at run time (see
-/// `fastapi_rust::PathTemplate`), so an invalid path is a compile error at
-/// the literal. The function must be a free `async fn`: not `const`,
+/// The path is a string literal, checked by the grammar the app applies at
+/// run time (see `fastapi_rust::PathTemplate`), so an invalid path is a
+/// compile error at the literal. It may be empty, for a route that is the
+/// prefix of its `ApiRouter`. An unknown option is a compile error too. The function must be a free `async fn`: not `const`,
 /// `unsafe` or `extern`, not a method taking `self`, and not generic (no
 /// type or lifetime parameter, no `impl Trait` argument; a `where` clause
 /// alone is accepted). What
@@ -236,6 +257,23 @@ pub fn derive_schema(input: proc_macro::TokenStream) -> proc_macro::TokenStream 
 ///
 /// let router = FastApi::new().add_route::<read_item>().into_router()?;
 /// # Ok::<(), fastapi_rust::BuildError>(())
+/// ```
+///
+/// With options:
+///
+/// ```
+/// use fastapi_rust::{HttpError, dependency, get};
+///
+/// #[dependency]
+/// async fn signed_in() -> Result<(), HttpError> {
+///     Ok(())
+/// }
+///
+/// /// The *newest* first.
+/// #[get("/items", tags = ["items"], summary = "Every item", dependencies = [signed_in])]
+/// async fn list_items() -> &'static str {
+///     "everything"
+/// }
 /// ```
 ///
 /// An invalid path does not compile:

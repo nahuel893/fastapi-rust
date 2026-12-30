@@ -12,6 +12,7 @@ use std::str::FromStr;
 use proc_macro2::TokenStream;
 
 use super::{Method, expand, parse};
+use crate::options::documentation;
 use crate::path_template::PathTemplate;
 
 fn tokens(source: &str) -> TokenStream {
@@ -67,8 +68,14 @@ fn the_expansion_is_the_function_and_a_route_that_calls_the_engine() {
         struct read_item {}
 
         impl ::fastapi_rust::Route for read_item {
-            fn register(app: ::fastapi_rust::FastApi) -> ::fastapi_rust::FastApi {
-                ::fastapi_rust::FastApi::get(app, "/items/{id}", read_item)
+            fn register(router: ::fastapi_rust::ApiRouter) -> ::fastapi_rust::ApiRouter {
+                ::fastapi_rust::ApiRouter::route(
+                    router,
+                    ::fastapi_rust::Method::Get,
+                    "/items/{id}",
+                    ::fastapi_rust::RouteOptions::named("read_item"),
+                    read_item,
+                )
             }
         }
         "#,
@@ -77,13 +84,13 @@ fn the_expansion_is_the_function_and_a_route_that_calls_the_engine() {
 }
 
 #[test]
-fn each_attribute_calls_the_engine_method_of_its_name() {
+fn each_attribute_registers_its_method() {
     for (method, call, http) in [
-        (Method::Get, "FastApi::get(", "GET"),
-        (Method::Post, "FastApi::post(", "POST"),
-        (Method::Put, "FastApi::put(", "PUT"),
-        (Method::Patch, "FastApi::patch(", "PATCH"),
-        (Method::Delete, "FastApi::delete(", "DELETE"),
+        (Method::Get, "Method::Get,", "GET"),
+        (Method::Post, "Method::Post,", "POST"),
+        (Method::Put, "Method::Put,", "PUT"),
+        (Method::Patch, "Method::Patch,", "PATCH"),
+        (Method::Delete, "Method::Delete,", "DELETE"),
     ] {
         let expanded = compact(&expand(method, tokens(r#""/items""#), tokens(HANDLER)));
 
@@ -211,19 +218,114 @@ fn an_argument_that_is_not_a_string_literal_is_rejected_at_it() {
     }
 }
 
+const OPTIONS: &str = "`tags`, `summary`, `description`, `operation_id`, `deprecated`, `include_in_schema` and `dependencies`";
+
 #[test]
-fn anything_after_the_path_is_rejected_at_its_first_token() {
-    let message = "`#[get]` takes the route path only: remove what follows it".to_owned();
-    for (args, text) in [
-        (r#""/a", "/b""#, ","),
-        (r#""/a","#, ","),
-        (r#""/a" tags"#, "tags"),
+fn what_is_not_an_option_is_rejected_at_its_first_token() {
+    let comma = "expected `,` and an option, as in `, tags = [\"items\"]`".to_owned();
+    let option =
+        format!("expected an option, as in `tags = [\"items\"]`: the options are {OPTIONS}");
+    for (args, message, text) in [
+        (r#""/a" tags"#, comma, "tags"),
+        (r#""/a", "/b""#, option.clone(), r#""/b""#),
+        (r#""/a", tags = [], = 3"#, option, "="),
+        (
+            r#""/a", tags"#,
+            "expected a value: `tags = ...`".to_owned(),
+            "tags",
+        ),
+        (
+            r#""/a", tags("b")"#,
+            "expected a value: `tags = ...`".to_owned(),
+            "tags",
+        ),
     ] {
-        assert_eq!(
-            error(args, HANDLER),
-            (message.clone(), text.to_owned()),
-            "{args}"
-        );
+        assert_eq!(error(args, HANDLER), (message, text.to_owned()), "{args}");
+    }
+}
+
+#[test]
+fn every_wrong_option_is_reported_at_it() {
+    let tags = "`tags` is a list of string literals: `tags = [\"items\"]`";
+    let dependencies =
+        "`dependencies` is a list of `#[dependency]` functions: `dependencies = [current_user]`";
+    let args = r#""/a b", tags = "x", tags = [X], summary = 3, deprecated = "yes",
+        dependencies = [f()], status_code = 201, response_model = Item, nope = 1,
+        include_in_schema = true, include_in_schema = true"#;
+
+    let found = errors(args, "fn read_item() {}");
+
+    let said = |name: &str| {
+        format!(
+            "`{name}` is not an option: the return type of the function says it, as in `-> Created<Json<Item>>`"
+        )
+    };
+    let unknown = format!("unknown option `nope`: the options are {OPTIONS}");
+    let (status_code, response_model) = (said("status_code"), said("response_model"));
+    let expected = [
+        (tags, r#""x""#),
+        (tags, "X"),
+        ("`summary` is a string literal: `summary = \"...\"`", "3"),
+        ("`deprecated` is `true` or `false`", r#""yes""#),
+        (dependencies, "f()"),
+        (&status_code, "status_code"),
+        (&response_model, "response_model"),
+        (&unknown, "nope"),
+        ("`include_in_schema` is given twice", "include_in_schema"),
+    ];
+    assert_eq!(found.len(), expected.len() + 2, "{found:?}");
+    assert_eq!(found[0].1, r#""/a b""#);
+    assert_eq!(found[found.len() - 1].1, "fn");
+    for (found, (message, text)) in found[1..].iter().zip(expected) {
+        assert_eq!((found.0.as_str(), found.1.as_str()), (message, text));
+    }
+}
+
+#[test]
+fn the_options_go_to_the_route() {
+    let expanded = compact(&expand(
+        Method::Get,
+        tokens(
+            r#""/a", tags = ["x", "y",], summary = "S", description = "D", operation_id = "o",
+            deprecated = true, include_in_schema = false, dependencies = [user, auth::admin],"#,
+        ),
+        tokens(&format!("/// Not used.\n{HANDLER}")),
+    ));
+
+    let options = compact(&tokens(
+        r#"::fastapi_rust::RouteOptions::named("read_item")
+            .tag("x").tag("y").summary("S").description("D").operation_id("o")
+            .deprecated(true).include_in_schema(false)
+            .depends::<user>().depends::<auth::admin>(),"#,
+    ));
+    assert!(expanded.contains(&options), "{expanded}");
+}
+
+#[test]
+fn a_doc_comment_is_the_description() {
+    for (doc, description) in [
+        ("/// One.", "One."),
+        ("///\n/// One.\n///\n///   - two  \n///", "One.\n\n  - two"),
+        ("///One.\n/// Two.", "One.\n Two."),
+        (
+            "/** One.\n   * Two.\n   *\n   *  Three.\n */",
+            "One.\nTwo.\n\n Three.",
+        ),
+        ("/** One.\n\n    * a\n    b\n */", "One.\n\n* a\nb"),
+        (
+            "/// One.\n#[doc = include_str!(\"x\")]\n#[doc(hidden)]",
+            "One.",
+        ),
+        (
+            "#[doc = \"One.\"]\n#[must_use]\n#[doc = \"Two.\"]",
+            "One.\nTwo.",
+        ),
+        ("///   \n///", ""),
+        ("", ""),
+    ] {
+        let item = tokens(&format!("{doc}\n{HANDLER}"));
+        let function: syn::ItemFn = syn::parse2(item).unwrap();
+        assert_eq!(documentation(&function.attrs), description, "{doc}");
     }
 }
 
@@ -276,6 +378,8 @@ fn the_path_is_checked_by_the_grammar_the_app_checks_at_build_time() {
         let found = errors(&literal, HANDLER);
 
         match PathTemplate::parse(template) {
+            // The path of a route that is the prefix of its router.
+            _ if template.is_empty() => assert_eq!(found, []),
             Ok(_) => assert_eq!(found, [], "{template}"),
             Err(runtime) => assert_eq!(
                 found,

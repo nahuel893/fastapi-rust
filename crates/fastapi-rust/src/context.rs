@@ -4,6 +4,7 @@
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::fmt;
+use std::ops::ControlFlow;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
@@ -12,9 +13,12 @@ use axum::http::request::Parts;
 use axum::response::Response;
 
 use crate::cleanup::Pending;
+use crate::collect::Rejections;
 use crate::dependency::{Dependency, DependencyFn};
 use crate::endpoint::Endpoint;
 use crate::operation::{Operation, OperationError, RouteInfo};
+use crate::response::raised;
+use crate::router::RouteDependency;
 use crate::wiring::Wiring;
 
 /// The context of an app, filled in once by `into_router`: its routes are
@@ -168,6 +172,7 @@ pub(crate) async fn call<H: Endpoint<T>, T>(
     handler: H,
     mut request: Request,
     app: SharedContext,
+    dependencies: Arc<[RouteDependency]>,
 ) -> Response {
     let context = Arc::new(RequestContext {
         app,
@@ -177,9 +182,37 @@ pub(crate) async fn call<H: Endpoint<T>, T>(
     // Dropped after the future of the handler, whether it ended or not.
     let running = Running(Arc::clone(&context));
     request.extensions_mut().insert(context);
-    let response = handler.call(request).await;
+    let response = if dependencies.is_empty() {
+        handler.call(request).await
+    } else {
+        call_after(&dependencies, handler, request).await
+    };
     running.0.forget();
     running.0.cleanups.finish(response).await
+}
+
+/// Calls `handler` once the dependencies of its app, its routers and its
+/// route ran, in that order. An error one of them returns is the answer, and
+/// what they reject is reported with what the arguments of the handler do.
+async fn call_after<H: Endpoint<T>, T>(
+    dependencies: &[RouteDependency],
+    handler: H,
+    request: Request,
+) -> Response {
+    let mut rejections = Rejections::default();
+    let (mut parts, body) = request.into_parts();
+    for dependency in dependencies {
+        if let Err(response) = (dependency.resolve)(&mut parts).await {
+            if let ControlFlow::Break(response) = rejections.reject(response) {
+                return raised(response);
+            }
+        }
+    }
+    let request = Request::from_parts(parts, body);
+    match rejections.finish() {
+        None => handler.call(request).await,
+        Some(rejected) => raised(handler.call_rejected(request, rejected).await),
+    }
 }
 
 /// A request being answered. If it is dropped before its cleanups were taken

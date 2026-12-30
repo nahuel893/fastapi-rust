@@ -1,7 +1,7 @@
 //! Routes declared on their handler with `#[get("/...")]` and the other route
-//! attributes, registered with [`FastApi::add_route`].
+//! attributes, registered with [`FastApi::add_route`](crate::FastApi::add_route).
 
-use crate::FastApi;
+use crate::router::ApiRouter;
 
 /// A route declared on its handler: a method, a path and the handler, ready
 /// to be registered.
@@ -9,17 +9,18 @@ use crate::FastApi;
 /// The route attributes ([`get`](crate::get), [`post`](crate::post),
 /// [`put`](crate::put), [`patch`](crate::patch), [`delete`](crate::delete))
 /// implement it on a type named like the handler, and
-/// [`FastApi::add_route`] registers it. The implementation calls the method
-/// of [`FastApi`] named after the HTTP method, the same call one would write
-/// by hand, so a declared route is checked, documented and served exactly
-/// like a hand-registered one.
+/// [`FastApi::add_route`](crate::FastApi::add_route) and
+/// [`ApiRouter::add_route`] register it. The implementation calls
+/// [`ApiRouter::route`], the same call one would write by hand, so a declared
+/// route is checked, documented and served exactly like a hand-registered
+/// one.
 ///
 /// # Examples
 ///
 /// What `#[get("/")]` on `async fn root()` generates, written by hand:
 ///
 /// ```
-/// use fastapi_rust::{FastApi, Route};
+/// use fastapi_rust::{ApiRouter, FastApi, Method, Route, RouteOptions};
 ///
 /// async fn root() -> &'static str {
 ///     "Hello World"
@@ -29,8 +30,8 @@ use crate::FastApi;
 /// struct root {}
 ///
 /// impl Route for root {
-///     fn register(app: FastApi) -> FastApi {
-///         FastApi::get(app, "/", root)
+///     fn register(router: ApiRouter) -> ApiRouter {
+///         router.route(Method::Get, "/", RouteOptions::named("root"), root)
 ///     }
 /// }
 ///
@@ -43,20 +44,20 @@ use crate::FastApi;
     note = "annotate the handler with a route attribute, as in `#[get(\"/items/{{id}}\")]`, then register it by its name: `app.add_route::<read_item>()`"
 )]
 pub trait Route {
-    /// Registers the route on `app` and returns the app.
+    /// Adds the route to `router` and returns it.
     ///
     /// # Examples
     ///
     /// ```
-    /// use fastapi_rust::{FastApi, Route, get};
+    /// use fastapi_rust::{ApiRouter, Route, get};
     ///
     /// #[get("/")]
     /// async fn root() -> &'static str {
     ///     "Hello World"
     /// }
     ///
-    /// // What `app.add_route::<root>()` does.
-    /// let app = <root as Route>::register(FastApi::new());
+    /// // What `router.add_route::<root>()` does.
+    /// let router = <root as Route>::register(ApiRouter::new());
     /// ```
-    fn register(app: FastApi) -> FastApi;
+    fn register(router: ApiRouter) -> ApiRouter;
 }
