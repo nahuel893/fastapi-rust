@@ -32,6 +32,7 @@ use crate::path::{PathRejection, decoded_segments};
 /// # Examples
 ///
 /// ```
+/// use axum::http::StatusCode;
 /// use fastapi_rust::{ApiRouter, FastApi, Field, HttpError, NamedPath, ParamValues, Params, Path};
 /// use fastapi_rust::dependency;
 ///
@@ -54,7 +55,7 @@ use crate::path::{PathRejection, decoded_segments};
 ///     if org == "acme" {
 ///         Ok(())
 ///     } else {
-///         Err(HttpError::new(403, "Not a member"))
+///         Err(HttpError::new(StatusCode::FORBIDDEN, "Not a member"))
 ///     }
 /// }
 ///

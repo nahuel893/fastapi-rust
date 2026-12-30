@@ -468,11 +468,12 @@ impl ApiRouter {
     /// # Examples
     ///
     /// ```
+    /// use axum::http::StatusCode;
     /// use fastapi_rust::{ApiRouter, HttpError, dependency};
     ///
     /// #[dependency]
     /// async fn signed_in() -> Result<(), HttpError> {
-    ///     Err(HttpError::new(401, "Not authenticated"))
+    ///     Err(HttpError::new(StatusCode::UNAUTHORIZED, "Not authenticated"))
     /// }
     ///
     /// let router = ApiRouter::new().depends::<signed_in>();
@@ -812,4 +813,227 @@ fn operation_id(name: &str, path: &str, method: Method) -> String {
     id.push('_');
     id.push_str(&method.to_string().to_lowercase());
     id
+}
+
+/// The mirrored property tests of the theorems of
+/// `proofs/FastapiRustProofs/Routers.lean`, under their names.
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+    use crate::operation::{Parameter, ParameterLocation};
+    use crate::path_template::Segment;
+    use crate::schema::JsonSchema;
+
+    #[derive(Debug, Clone)]
+    struct Settings {
+        prefix: String,
+        tags: Vec<String>,
+        /// Dependencies, by the parameter each one reads.
+        dependencies: Vec<bool>,
+        deprecated: bool,
+        hidden: bool,
+    }
+
+    #[derive(Debug, Clone)]
+    enum Node {
+        Route(Settings),
+        Router(Settings, Vec<Node>),
+    }
+
+    fn dependency(second: bool) -> RouteDependency {
+        fn add(name: &str, operation: &mut Operation) -> Result<(), OperationError> {
+            operation.add_parameter(Parameter::new(
+                ParameterLocation::Query,
+                name,
+                true,
+                JsonSchema::String,
+            ))
+        }
+        RouteDependency {
+            describe: if second {
+                |_, operation| add("second", operation)
+            } else {
+                |_, operation| add("first", operation)
+            },
+            resolve: |_| Box::pin(std::future::ready(Ok(()))),
+        }
+    }
+
+    /// Which `dependency` it is.
+    fn is_second(dependency: &RouteDependency) -> bool {
+        let template = PathTemplate::parse("/").unwrap();
+        let mut operation = Operation::default();
+        (dependency.describe)(&RouteInfo::new(Method::Get, &template), &mut operation).unwrap();
+        operation.to_value()["parameters"][0]["name"] == "second"
+    }
+
+    fn settings(prefix: impl Strategy<Value = String>) -> impl Strategy<Value = Settings> {
+        let tags = prop::collection::vec("[xyz]", 0..3);
+        let dependencies = prop::collection::vec(any::<bool>(), 0..3);
+        let flag = || prop::bool::weighted(0.2);
+        (prefix, tags, dependencies, flag(), flag()).prop_map(
+            |(prefix, tags, dependencies, deprecated, hidden)| Settings {
+                prefix,
+                tags,
+                dependencies,
+                deprecated,
+                hidden,
+            },
+        )
+    }
+
+    fn nodes() -> impl Strategy<Value = Vec<Node>> {
+        let path = prop::sample::select(vec!["", "/", "/r", "/{id}"]).prop_map(str::to_owned);
+        // The last three are refused.
+        let prefix = prop::sample::select(vec!["", "", "/a", "/b", "/{org}", "c", "/d/", "/{"])
+            .prop_map(str::to_owned);
+        let route = settings(path).prop_map(Node::Route).boxed();
+        let prefix = prefix.boxed();
+        let node = route.prop_recursive(3, 24, 4, move |inner| {
+            (settings(prefix.clone()), prop::collection::vec(inner, 0..4))
+                .prop_map(|(settings, items)| Node::Router(settings, items))
+        });
+        prop::collection::vec(node, 0..4)
+    }
+
+    /// `router` with `settings`, given after its routes.
+    fn with(mut router: ApiRouter, settings: &Settings) -> ApiRouter {
+        for tag in &settings.tags {
+            router = router.tag(tag);
+        }
+        let dependencies = settings.dependencies.iter().copied().map(dependency);
+        router.shared.dependencies.extend(dependencies);
+        router
+            .prefix(&settings.prefix)
+            .deprecated(settings.deprecated)
+            .include_in_schema(!settings.hidden)
+    }
+
+    fn build(nodes: &[Node]) -> ApiRouter {
+        nodes
+            .iter()
+            .fold(ApiRouter::new(), |router, node| match node {
+                Node::Router(settings, items) => {
+                    router.include_router(with(build(items), settings))
+                }
+                Node::Route(own) => {
+                    let mut options = RouteOptions::new()
+                        .deprecated(own.deprecated)
+                        .include_in_schema(!own.hidden);
+                    options.tags.clone_from(&own.tags);
+                    options.dependencies =
+                        own.dependencies.iter().copied().map(dependency).collect();
+                    router.route(Method::Get, &own.prefix, options, || async { "" })
+                }
+            })
+    }
+
+    /// What is seen of a flat route or an error.
+    type Seen = Result<(String, Vec<String>, Vec<bool>, bool, bool), String>;
+
+    /// Lean: `(met around router).filterMap (outcome ok)`.
+    fn expected<'n>(nodes: &'n [Node], around: &mut Vec<&'n Settings>, out: &mut Vec<Seen>) {
+        let valid = |settings: &Settings| !["c", "/d/", "/{"].contains(&&*settings.prefix);
+        for node in nodes {
+            match node {
+                Node::Router(settings, items) => {
+                    if !valid(settings) {
+                        out.push(Err(settings.prefix.clone()));
+                    }
+                    around.push(settings);
+                    expected(items, around, out);
+                    around.pop();
+                }
+                Node::Route(own) => {
+                    if around.iter().all(|settings| valid(settings)) {
+                        let all = || around.iter().copied().chain([own]);
+                        out.push(Ok((
+                            all().map(|s| s.prefix.as_str()).collect(),
+                            all().flat_map(|s| s.tags.clone()).collect(),
+                            all().flat_map(|s| s.dependencies.clone()).collect(),
+                            all().any(|s| s.deprecated),
+                            all().any(|s| s.hidden),
+                        )));
+                    }
+                }
+            }
+        }
+    }
+
+    fn template() -> impl Strategy<Value = String> {
+        prop::collection::vec(
+            prop::sample::select(vec!["", "a", "b.c", "{x}", "{y}", "{z}", "{x_1}"]),
+            1..5,
+        )
+        .prop_map(|segments| format!("/{}", segments.join("/")))
+    }
+
+    fn names(template: &PathTemplate) -> Vec<String> {
+        template.param_names().map(str::to_owned).collect()
+    }
+
+    proptest! {
+        #[test]
+        fn flatten_eq(nodes in nodes()) {
+            let found: Vec<Seen> = build(&nodes)
+                .flatten()
+                .into_iter()
+                .map(|flat| match flat {
+                    Ok(route) => Ok((
+                        route.path,
+                        route.documentation.tags,
+                        route.dependencies.iter().map(is_second).collect(),
+                        route.documentation.deprecated,
+                        route.hidden,
+                    )),
+                    Err(RouteError::InvalidPrefix { prefix, .. }) => Err(prefix),
+                    Err(other) => Err(other.to_string()),
+                })
+                .collect();
+
+            let mut out = Vec::new();
+            expected(&nodes, &mut Vec::new(), &mut out);
+            prop_assert_eq!(found, out);
+        }
+
+        #[test]
+        fn join_parse(prefix in template(), path in template()) {
+            let (Ok(first), Ok(second)) =
+                (PathTemplate::parse(&prefix), PathTemplate::parse(&path))
+            else {
+                return Ok(());
+            };
+            let repeated = names(&first).iter().any(|name| names(&second).contains(name));
+
+            match PathTemplate::parse(&format!("{prefix}{path}")) {
+                Ok(whole) => {
+                    let both = first.segments().iter().chain(second.segments());
+                    prop_assert!(!repeated);
+                    prop_assert_eq!(
+                        whole.segments().iter().collect::<Vec<&Segment>>(),
+                        both.collect::<Vec<_>>()
+                    );
+                }
+                Err(error) => {
+                    prop_assert!(repeated);
+                    let twice = matches!(error, PathTemplateError::DuplicateParamName { .. });
+                    prop_assert!(twice);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn join_parse_counts_the_parameters_of_both() {
+        let many = |from: usize, count: usize| -> String {
+            (from..from + count).map(|n| format!("/{{p{n}}}")).collect()
+        };
+        let max = PathTemplate::MAX_PARAMS;
+        let fits = many(0, 13) + &many(13, max - 13);
+        assert!(PathTemplate::parse(&fits).is_ok());
+        let over = many(0, 13) + &many(13, max - 12);
+        assert!(PathTemplate::parse(&over).is_err());
+    }
 }

@@ -357,11 +357,12 @@ impl FastApi {
     /// # Examples
     ///
     /// ```
+    /// use axum::http::StatusCode;
     /// use fastapi_rust::{FastApi, HttpError, dependency};
     ///
     /// #[dependency]
     /// async fn signed_in() -> Result<(), HttpError> {
-    ///     Err(HttpError::new(401, "Not authenticated"))
+    ///     Err(HttpError::new(StatusCode::UNAUTHORIZED, "Not authenticated"))
     /// }
     ///
     /// let app = FastApi::new().depends::<signed_in>();
