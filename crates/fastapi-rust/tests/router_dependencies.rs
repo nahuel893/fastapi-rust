@@ -1,7 +1,7 @@
 //! Dependencies of the app, of routers and of routes: the order, the errors
 //! and what they document. The answers were measured on FastAPI 0.165.
 
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::similar_names)]
 
 use std::sync::{Arc, Mutex};
 

@@ -6,7 +6,7 @@
 //! for the same mistake. The parsers here are pure functions: text in, value
 //! or [`ParamError`] out.
 
-use std::fmt;
+use std::fmt::{self, Write};
 
 use serde_json::{Map, Number, Value};
 
@@ -178,11 +178,12 @@ fn python_text(text: &str) -> String {
             }
             ' ' => written.push(' '),
             _ if character.is_control() || character.is_whitespace() => {
-                written.push_str(&if code < 0x100 {
-                    format!("\\x{code:02x}")
+                // Writing to a `String` does not fail.
+                let _ = if code < 0x100 {
+                    write!(written, "\\x{code:02x}")
                 } else {
-                    format!("\\u{code:04x}")
-                });
+                    write!(written, "\\u{code:04x}")
+                };
             }
             _ => written.push(character),
         }

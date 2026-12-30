@@ -1,7 +1,7 @@
 //! `NamedPath`: path parameters by name, in handlers and in the dependencies
 //! of routers.
 
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 use axum::body::Body;
 use axum::extract::Request;

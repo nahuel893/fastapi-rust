@@ -26,8 +26,6 @@ use crate::route::Route;
 use crate::router::{self, ApiRouter, FlatRoute, Mount};
 use crate::wiring::Wiring;
 
-/// How a handler describes its operation: [`Endpoint::describe`] of its type.
-
 /// A fastapi-rust application: a set of routes that can be served over HTTP.
 ///
 /// Build one with [`FastApi::new`], add routes with the method named after the

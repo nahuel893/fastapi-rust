@@ -151,7 +151,8 @@ points at its cause:
 |---------|-----------|
 | `#[get]` | `` `#[get]` needs the route path, as in `#[get("/items/{id}")]` ``, the attribute |
 | `#[get(PATH)]`, `#[get(42)]` | `the route path must be a string literal, ...`, the argument |
-| `#[get("/a", "/b")]` | `` `#[get]` takes the route path only: remove what follows it ``, the `,` |
+| `#[get("/a", "/b")]` | ``expected an option, as in `tags = ["items"]`: the options are ...``, the second argument |
+| `#[get("/a", nope = 1)]` | ``unknown option `nope`: the options are ...``, the name |
 | `#[get("/items/{id")]` | `` invalid route path: unbalanced or misplaced brace in segment `{id` ``, the literal |
 | `fn` without `async` | `` a route handler must be an `async fn`: write `async fn root(..)` ``, the `fn` |
 | `const`, `unsafe`, `extern "C"` | what to remove, the keyword |
@@ -219,10 +220,9 @@ whole function needs `syn`'s `full` feature, which the derive did not.
 - **A type named like the handler** in the same module clashes with the
   generated one. Handler names are `snake_case` and type names
   `CamelCase`, so this does not happen by accident.
-- **No options.** FastAPI's decorator also takes `status_code`, `tags`,
-  `summary`, `response_model` and more. The engine has none of these as
-  route settings (the status code is the return type's, step 9), so the
-  attribute takes the path only.
+- **Options.** Since 0.3.0 the attribute also takes `tags`, `summary` and
+  others, and publishes the doc comment: see [step 17](17-routers.md). The
+  status code and the model are the return type's (step 9).
 
 ## Known differences from FastAPI
 
@@ -230,7 +230,7 @@ whole function needs `syn`'s `full` feature, which the derive did not.
 |------|---------|--------------|
 | When the route is registered | when the decorator runs, on the `app` it names | when `add_route::<handler>()` is called, on any app |
 | One handler on several apps | decorate it again, or call `app.add_api_route` | `add_route::<handler>()` on each |
-| Decorator options (`status_code=201`, `tags=[...]`) | accepted | none: the path only |
+| Decorator options | many | [the ones of step 17](17-routers.md#options-of-a-route); `status_code` and `response_model` are the return type |
 | An invalid path | an error when the app starts | a compile error |
 
 ## Running it
@@ -239,5 +239,5 @@ whole function needs `syn`'s `full` feature, which the derive did not.
 cargo run -p fastapi-axum --example macros
 curl http://127.0.0.1:8000/items/3
 cargo test -p fastapi-axum --test macros
-cargo test -p fastapi-rust-macros
+cargo test -p fastapi-axum-macros
 ```

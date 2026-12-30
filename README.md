@@ -140,6 +140,7 @@ uv run --project benchmarks/fastapi python benchmarks/run.py
 | Route attributes: `#[get]`, `#[post]`, `#[put]`, `#[patch]`, `#[delete]` | `macros` | [step 13](docs/guide/13-route-macros.md) |
 | One `422` reporting every argument that failed | any of the above | [step 14](docs/guide/14-error-collection.md) |
 | Every error of a JSON body in one `422`, with Pydantic's names; `307` for a trailing slash | `json_body` | [step 15](docs/guide/15-v1-gaps.md) |
+| Routers with a prefix, tags and dependencies; route options; enums | `routers` | [step 17](docs/guide/17-routers.md) |
 | Dependencies (`Depends`): sub-dependencies, one run per request, cleanup, overrides for tests; shared `State` | [`examples/database`](examples/database) | [step 16](docs/guide/16-dependencies.md) |
 
 Run an example with `cargo run -p fastapi-axum --example <name>`; the database
@@ -174,15 +175,33 @@ async fn notes(
 
 If the commit fails, the client gets the error and not a `200`.
 
+### Routers
+
+```rust
+/// Lists the users.
+#[get("", summary = "Everybody")]
+async fn list_users() -> Json<Vec<User>> { /* ... */ }
+
+fn users() -> ApiRouter {
+    ApiRouter::new()
+        .prefix("/users")
+        .tag("users")
+        .depends::<current_user>()
+        .add_route::<list_users>()
+}
+
+FastApi::new().include_router(ApiRouter::new().prefix("/v1").include_router(users()))
+```
+
 ## Status
 
-Version 0.2.1: the v1 roadmap is complete, and dependencies are in. It is
-not published on crates.io: use the crates from this repository. The crate
-named `fastapi-rust` there is another project, so after 0.2.1 the package of
-this one is `fastapi-axum`; the code still says `use fastapi_rust::...`.
+Version 0.3.0: the v1 roadmap is complete, and dependencies and routers are
+in. It is not published on crates.io: use the crates from this repository. The
+crate named `fastapi-rust` there is another project, so the package of this one
+is `fastapi-axum`; the code still says `use fastapi_rust::...`.
 
-Not there yet: route options (`tags`, `summary`), routers with a prefix, middleware helpers, constraints as derive
-attributes, enums and generic structs in `#[derive(Schema)]`.
+Not there yet: security helpers, middleware helpers, constraints as derive
+attributes, generic structs and enums with data in `#[derive(Schema)]`.
 
 ## Reliability
 
@@ -237,6 +256,10 @@ theorems that build with no `sorry` and no axioms of our own.
 | C8 | Collection of argument rejections | The handler runs exactly when every argument was read; otherwise every validation error is reported, in argument order | `Collect.lean` |
 | C9 | Errors of a JSON body | An error is reported exactly when the body does not conform to the schema, at a real location | `BodyErrors.lean` |
 | C10 | Trailing slash redirect | The target always has a route, so a redirect never leads to another | `Redirect.lean` |
+| C11 | Dependency resolution | No dependency runs twice in a request, and each runs after the ones it needs | `Dependencies.lean` |
+| C12 | Cleanup | Every cleanup runs once, the last added first; a success is answered only if all succeed | `Cleanup.lean` |
+| C13 | Joining a prefix and a path | The whole path has the segments of both; it is refused only for a repeated name or too many parameters | `Routers.lean` |
+| C14 | Router inheritance | Every route comes out once, with what exactly the routers around it set, from the outside in | `Routers.lean` |
 
 The files are in `proofs/FastapiRustProofs/`. A proof is about the Lean model;
 property tests tie each model to the Rust code. C4 and C5 are proved for

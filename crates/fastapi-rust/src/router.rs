@@ -1027,8 +1027,9 @@ mod tests {
 
     #[test]
     fn join_parse_counts_the_parameters_of_both() {
-        let many = |from: usize, count: usize| -> String {
-            (from..from + count).map(|n| format!("/{{p{n}}}")).collect()
+        let many = |from: usize, count: usize| {
+            let segments = (from..from + count).map(|n| format!("/{{p{n}}}"));
+            segments.collect::<Vec<_>>().concat()
         };
         let max = PathTemplate::MAX_PARAMS;
         let fits = many(0, 13) + &many(13, max - 13);

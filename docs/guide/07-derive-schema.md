@@ -263,7 +263,8 @@ object cannot have a key twice; and a field's doc comment is not read, since
 | struct with named fields | supported | the required scope |
 | tuple struct, newtype (`struct Id(u32)`) | rejected | serde writes them as an array, or as the inner value; write the impl by hand (step 3's `Username` example) |
 | unit struct | rejected | serde writes it as `null` |
-| enum, including enums of unit variants | rejected | `JsonSchema` has no `enum` keyword, so a string enum cannot be described without changing its public API |
+| enum without data | supported since 0.3.0 | a string with a list of values: see [step 17](17-routers.md#enums) |
+| enum with data | rejected | serde has four ways to write one; write the impl by hand |
 | union | rejected | serde does not support unions |
 | generic struct (`Page<T>`), lifetimes, const parameters | rejected | every instance (`Page<Item>`, `Page<User>`) would claim the same component name and clash; a name per instance needs a naming scheme the API does not have. Write the impl by hand, with a name per instance |
 
@@ -308,7 +309,7 @@ Observed against FastAPI 0.165.0 with Pydantic 2.14.4.
 |------|---------|---------|
 | Two models of one name in two modules | distinct names from the qualified name (`billing__Address`, `shipping__Address`) | an error when the app is built; rename one with `#[serde(rename = "...")]` |
 | Generic models (`Page[Item]`) | one component per instance (`Page_Item_`) | rejected; write the impl by hand |
-| Enums | `{"type":"string","enum":[...]}` | rejected |
+| Enums | `{"type":"string","enum":[...]}` | the same, for enums without data |
 | `extra="forbid"` | `"additionalProperties": false` | `deny_unknown_fields` is rejected |
 | Field aliases | the alias is the property name | `alias` is rejected; `rename` sets the one name |
 | A nullable field that must be sent (`note: str \| None`) | required, nullable | not expressible: serde reads a missing `Option` as `None`, so an `Option` field is always optional |

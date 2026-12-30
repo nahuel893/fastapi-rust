@@ -1,7 +1,7 @@
 //! `#[derive(Schema)]` on enums without data, in every place a value comes
 //! from. The errors were measured on FastAPI 0.165.
 
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::needless_pass_by_value)]
 
 use axum::Router;
 use axum::body::Body;

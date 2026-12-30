@@ -9,6 +9,7 @@
 //! the crate has to change.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::fmt;
 
 use axum::http::StatusCode;
@@ -851,13 +852,19 @@ impl Operation {
         let location = ParameterLocation::Path;
         let owner = self.wiring.owner();
         let entry = self.path_parameters.entry(index);
-        let (existing, readers) = entry.or_insert_with(|| (parameter.clone(), Vec::new()));
-        if readers.contains(&owner) {
-            return Err(OperationError::DuplicateParameter { location, name });
-        }
-        if *existing != parameter && !self.undocumented {
-            return Err(OperationError::ConflictingParameter { location, name });
-        }
+        let (_, readers) = match entry {
+            Entry::Vacant(entry) => entry.insert((parameter, Vec::new())),
+            Entry::Occupied(entry) => {
+                let known = entry.into_mut();
+                if known.1.contains(&owner) {
+                    return Err(OperationError::DuplicateParameter { location, name });
+                }
+                if known.0 != parameter && !self.undocumented {
+                    return Err(OperationError::ConflictingParameter { location, name });
+                }
+                known
+            }
+        };
         readers.push(owner);
         Ok(())
     }

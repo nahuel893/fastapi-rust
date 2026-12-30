@@ -3,7 +3,7 @@
 
 // The helpers below are not `#[test]` functions, so clippy's test exemption
 // does not reach them. A failed `unwrap` there is a failed test.
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::used_underscore_items)]
 
 use axum::Router;
 use axum::body::Body;
