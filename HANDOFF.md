@@ -31,9 +31,9 @@ handoffs go straight to `main`.
 
 **0.2.1:** merged (#19) and released as v0.2.1 on 2026-12-29. A number beyond `f32` in a JSON body is a `422`; both crates pass `cargo package`. Verified: fmt, clippy and rustdoc clean, 1047 tests, Rust 1.85, conformance 496 of 599, `examples/database`.
 
-**Crate name:** the packages are `fastapi-axum` and `fastapi-axum-macros` since 2026-12-29, because another project has `fastapi-rust` on crates.io. The library is still `fastapi_rust`, and the directories, the repository and the page keep their names. The tag v0.2.1 has the old package name, so `site/index.html` changes with the next release. Publishing to crates.io needs the user's account and OK.
+**Crate name:** the packages are `fastapi-axum` and `fastapi-axum-macros` since 2026-12-29, because another project has `fastapi-rust` on crates.io. The library is still `fastapi_rust`, and the directories, the repository and the page keep their names. The tags up to v0.2.1 have the old package name. Publishing to crates.io needs the user's account and OK.
 
-**0.3.0, routers, route options and enums:** done on 2026-12-30 on `feat/19-routers`, merged by pull request (#21); not released yet, which needs the user's OK. Spec: `docs/superpowers/specs/2026-12-30-v0.3.0-routers-design.md`; explanation: `docs/guide/17-routers.md`. The release notes must say first that the doc comments of declared handlers are now public, in `/openapi.json`.
+**0.3.0, routers, route options and enums:** done on 2026-12-30 on `feat/19-routers`, merged by pull request (#21) and released as v0.3.0 on 2026-12-30. Spec: `docs/superpowers/specs/2026-12-30-v0.3.0-routers-design.md`; explanation: `docs/guide/17-routers.md`. The doc comments of declared handlers are public since then, in `/openapi.json`.
 
 **Verified for 0.3.0, 2026-12-30:**
 - fmt, clippy and rustdoc clean; 1135 tests pass; Rust 1.85; `cargo package`; `examples/database`; `lake build` with 254 theorems (C1-C14).
@@ -43,7 +43,7 @@ handoffs go straight to `main`.
 
 **Disk:** `target/debug` grows past 25 GB and fills this VPS, which shows as a linker "Bus error". `rm -rf target/debug/incremental` frees half of it.
 
-**Next:** release 0.3.0, then security (`TODO.md`, section 3). Design first.
+**Next:** migrate Spoolman, a real FastAPI project, in a repository of its own (`TODO.md`, section 5). What it needs orders the rest of section 3.
 
 ## Outside git
 

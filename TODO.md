@@ -55,7 +55,7 @@ config. La limpieza corre antes de enviar la respuesta.
 Del diseño de la v1 ("After v1"), en orden aproximado de valor:
 
 - [x] Routers con prefijo y tags (`APIRouter`), opciones por ruta y enums: 0.3.0, aprobado e implementado el 2026-12-30. Diseño: `docs/superpowers/specs/2026-12-30-v0.3.0-routers-design.md`; explicación: `docs/guide/17-routers.md`
-- [ ] Release `v0.3.0` en GitHub, con `site/index.html` al día: falta el OK del usuario
+- [x] Release `v0.3.0` en GitHub, con `site/index.html` al día (2026-12-30)
 - [ ] Seguridad: OAuth2, API keys, JWT
 - [ ] Middleware y CORS
 - [ ] Parámetros `Form` y `File`
@@ -70,7 +70,7 @@ Del diseño de la v1 ("After v1"), en orden aproximado de valor:
 - [x] Empaquetado para crates.io (0.2.1): la macro lleva una copia de `path_template.rs`, un test exige que sea idéntica y CI corre `cargo package`
 - [x] Paquetes renombrados a `fastapi-axum` y `fastapi-axum-macros` (elegido el 2026-12-29); el código sigue con `use fastapi_rust::...`
 - [ ] Publicar en crates.io como `fastapi-axum`: falta la cuenta del usuario (`cargo login`) y su OK
-- [ ] En la próxima release, pasar el `Cargo.toml` de `site/index.html` a `fastapi-axum` (el tag `v0.2.1` todavía tiene el nombre viejo)
+- [x] En la próxima release, pasar el `Cargo.toml` de `site/index.html` a `fastapi-axum` (el tag `v0.2.1` todavía tiene el nombre viejo)
 - [x] Un `f32` del body aceptaba `1e39` y lo guardaba como infinito (0.2.1)
 - [ ] Un `static` o `const` en minúsculas llamado `text` o `value`, visible desde un enum, rompe `derive(Schema)`: falta `Span::mixed_site()` en `derive_schema/enums.rs`
 - [ ] `description` no recorta los espacios de los bordes, ni la doc se corta en un salto de página, como hace FastAPI
@@ -82,7 +82,7 @@ Pedido el 2026-12-30. Una copia de un proyecto abierto que usa FastAPI, migrada
 a fastapi-rust: prueba que las respuestas sean iguales y muestra un caso real.
 
 - [x] Investigar proyectos abiertos (2026-12-30). Finalistas, los dos MIT: [Spoolman](https://github.com/Donkie/Spoolman) (producto real, 13.000 líneas, 420 tests por HTTP) y [RealWorld](https://github.com/DataDog/fastapi-realworld-example-app) (2.200 líneas, 157 requests en los tests oficiales)
-- [ ] Elegir uno con el usuario
+- [x] Elegir uno con el usuario: Spoolman, empezando por `vendor`, en un repo aparte (2026-12-30)
 - [ ] Diseño: qué se migra, qué queda afuera y dónde vive la copia (con la licencia y el crédito del original)
 - [ ] Correr el original y grabar sus respuestas: estado, headers y body
 - [ ] Migrarlo
