@@ -22,12 +22,15 @@ let app = FastApi::new()
 ```
 
 There is one attribute per method the app has: `get`, `post`, `put`, `patch`
-and `delete`. They are pure sugar. The design chose to build the engine
-first, as traits and method calls, and to add the macros last, so that they
-"only generate calls into that engine": `#[get("/items/{id}")]` on
-`read_item` ends in `FastApi::get(app, "/items/{id}", read_item)`, the call
-written by hand. A test (`a_declared_route_publishes_the_document_of_the_hand_written_route`
-in `tests/macros.rs`) builds one app each way and compares the two
+and `delete`. The design chose to build the engine first, as traits and
+method calls, and to add the macros last, so that they "only generate calls
+into that engine": `#[get("/items/{id}")]` on `read_item` ends in a call to
+`ApiRouter::route`, which anyone can write by hand. The route answers exactly
+as `app.get("/items/{id}", read_item)` does. Since 0.3.0 it documents more: a
+summary, an operation id and a description, which `app.get` cannot know
+([step 17](17-routers.md#options-of-a-route)). A test
+(`a_declared_route_publishes_the_document_of_the_hand_written_route` in
+`tests/macros.rs`) builds one app each way and compares the rest of the two
 `/openapi.json` documents, and another compares their answers, `200`s and
 `422`s.
 
@@ -84,13 +87,19 @@ async fn read_item(Path(id): Path<u32>) -> String {
 struct read_item {}
 
 impl ::fastapi_rust::Route for read_item {
-    fn register(app: ::fastapi_rust::FastApi) -> ::fastapi_rust::FastApi {
-        ::fastapi_rust::FastApi::get(app, "/items/{id}", read_item)
+    fn register(router: ::fastapi_rust::ApiRouter) -> ::fastapi_rust::ApiRouter {
+        ::fastapi_rust::ApiRouter::route(
+            router,
+            ::fastapi_rust::Method::Get,
+            "/items/{id}",
+            ::fastapi_rust::RouteOptions::named("read_item"),
+            read_item,
+        )
     }
 }
 ```
 
-and `FastApi::add_route` is one line:
+and `ApiRouter::add_route`, which `FastApi::add_route` calls, is one line:
 
 ```rust
 pub fn add_route<R: Route>(self) -> Self {
@@ -114,13 +123,12 @@ What this buys:
 - **The function stays a function.** It can be called directly in a unit
   test, `read_item(Path(3)).await`, and registered by hand,
   `app.get("/items/{id}", read_item)`.
-- **No second registration path.** `register` calls the method a user calls.
+- **No second registration path.** `register` calls a method a user can call.
   Everything the app checks when a route is registered (a duplicate route, a
   reserved path, a `Path<T>` that does not match the template, schemas that
   clash) is checked the same way and reported by `into_router`.
 - **Zero cost.** The struct has no fields and is never built: `add_route`
-  takes it as a type parameter only. After inlining, `add_route::<read_item>()`
-  is the hand-written call.
+  takes it as a type parameter only.
 - **Forgetting a route warns.** A handler that is declared but never
   registered nor called gets the compiler's usual `function is never used`
   warning.
@@ -131,8 +139,8 @@ handler compiled out takes its route with it. It takes the function's
 `#[deprecated]` attribute too, so `add_route::<old>()` warns exactly as
 `app.get(path, old)` does; the generated `impl Route` carries
 `#[allow(deprecated)]`, so declaring a deprecated handler warns about
-nothing. The parameter `app` of `register` is hygienic
-(`Span::mixed_site()`), so a handler named `app` is still the one
+nothing. The parameter `router` of `register` is hygienic
+(`Span::mixed_site()`), so a handler named `router` is still the one
 registered. A raw identifier keeps its `r#` in the generated documentation,
 so the snippet it shows, `add_route::<r#type>()`, compiles.
 

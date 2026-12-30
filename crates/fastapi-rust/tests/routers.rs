@@ -478,3 +478,58 @@ mod options {
         assert_eq!(paths["/a_b"]["get"]["operationId"], "list_users_a_b_get");
     }
 }
+
+mod stamped {
+    //! Routes written by a `macro_rules!`, whose fragments reach the
+    //! attribute inside invisible delimiters.
+    use fastapi_rust::{dependency, get};
+
+    #[dependency]
+    pub async fn guard() -> Result<(), fastapi_rust::HttpError> {
+        Ok(())
+    }
+
+    macro_rules! route {
+        ($name:ident, $path:literal, $tag:literal, $summary:expr, $deprecated:literal, $guard:path, $all:expr) => {
+            #[get($path, tags = [$tag], summary = $summary, deprecated = $deprecated, dependencies = [$guard])]
+            pub async fn $name() {}
+
+            pub mod listed {
+                #[fastapi_rust::get("/listed", tags = $all)]
+                pub async fn $name() {}
+            }
+        };
+    }
+    route!(stamped, "/stamped", "t", "S", true, guard, ["x", "y"]);
+}
+
+#[tokio::test]
+async fn options_take_the_fragments_of_a_macro() {
+    let app = FastApi::new()
+        .add_route::<stamped::stamped>()
+        .add_route::<stamped::listed::stamped>();
+    let router = app.into_router().unwrap();
+    let document: Value = serde_json::from_str(&text(&router, "/openapi.json").await).unwrap();
+    let route = &document["paths"]["/stamped"]["get"];
+    assert_eq!(route["tags"], json!(["t"]));
+    assert_eq!(route["summary"], "S");
+    assert_eq!(route["deprecated"], true);
+    let listed = &document["paths"]["/listed"]["get"];
+    assert_eq!(listed["tags"], json!(["x", "y"]));
+}
+
+#[tokio::test]
+async fn a_doc_line_with_an_unusual_space_is_published() {
+    #[doc = " one space"]
+    #[doc = "\u{a0}no-break"]
+    #[doc = "\u{3000}ideographic"]
+    #[get("/spaces")]
+    async fn spaces() {}
+
+    let router = FastApi::new().add_route::<spaces>().into_router().unwrap();
+    let document: Value = serde_json::from_str(&text(&router, "/openapi.json").await).unwrap();
+    assert_eq!(
+        document["paths"]["/spaces"]["get"]["description"],
+        "one space\nno-break\nideographic"
+    );
+}

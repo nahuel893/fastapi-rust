@@ -307,10 +307,11 @@ impl FastApi {
     /// [`get`](crate::get), [`post`](crate::post), [`put`](crate::put),
     /// [`patch`](crate::patch) or [`delete`](crate::delete).
     ///
-    /// Name the route by its handler's name. It is registered by the same
-    /// call written by hand (`#[get("/items/{id}")]` on `read_item` calls
-    /// `get("/items/{id}", read_item)`), so the same rules apply and the
-    /// same errors are recorded; see [`Route`].
+    /// Name the route by its handler's name. It answers as the call written by
+    /// hand does (`get("/items/{id}", read_item)`), under the same rules and
+    /// with the same errors. It also documents what a closure cannot say: a
+    /// summary and an operation id from the function's name, its doc comment
+    /// as the description, and the options of the attribute; see [`Route`].
     ///
     /// # Examples
     ///

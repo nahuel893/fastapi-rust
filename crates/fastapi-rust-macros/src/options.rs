@@ -113,7 +113,7 @@ impl Options {
                 let message = "`dependencies` is a list of `#[dependency]` functions: `dependencies = [current_user]`";
                 let dependencies = list(value, message)?.into_iter();
                 self.dependencies = dependencies
-                    .map(|dependency| match dependency {
+                    .map(|dependency| match ungrouped(dependency) {
                         Expr::Path(path) if path.qself.is_none() && path.attrs.is_empty() => {
                             Ok(path.path)
                         }
@@ -176,15 +176,24 @@ impl Options {
     }
 }
 
+/// `value` without the invisible delimiters a `macro_rules!` puts around a
+/// fragment such as `$tag:literal`.
+fn ungrouped(mut value: Expr) -> Expr {
+    while let Expr::Group(group) = value {
+        value = *group.expr;
+    }
+    value
+}
+
 fn list(value: Expr, message: &str) -> syn::Result<Vec<Expr>> {
-    match value {
+    match ungrouped(value) {
         Expr::Array(array) => Ok(array.elems.into_iter().collect()),
         other => Err(syn::Error::new_spanned(other, message)),
     }
 }
 
 fn string(value: Expr, message: &str) -> syn::Result<LitStr> {
-    match value {
+    match ungrouped(value) {
         Expr::Lit(ExprLit {
             lit: Lit::Str(text),
             ..
@@ -201,7 +210,7 @@ fn text(name: &Ident, value: Expr) -> syn::Result<LitStr> {
 }
 
 fn boolean(name: &Ident, value: Expr) -> syn::Result<LitBool> {
-    match value {
+    match ungrouped(value) {
         Expr::Lit(ExprLit {
             lit: Lit::Bool(value),
             ..
@@ -227,7 +236,7 @@ pub(crate) fn documentation(attributes: &[Attribute]) -> String {
         let Expr::Lit(ExprLit {
             lit: Lit::Str(text),
             ..
-        }) = &meta.value
+        }) = ungrouped(meta.value.clone())
         else {
             continue;
         };
@@ -244,17 +253,21 @@ pub(crate) fn documentation(attributes: &[Attribute]) -> String {
         }
     }
     let blank = |line: &str| line.trim().is_empty();
+    // In characters: a line may start with a space of several bytes.
     let indentation = lines
         .iter()
         .filter(|(line, counts)| *counts && !blank(line))
-        .map(|(line, _)| line.len() - line.trim_start().len())
+        .map(|(line, _)| line.chars().take_while(|c| c.is_whitespace()).count())
         .min()
         .unwrap_or(0);
     let lines: Vec<&str> = lines
         .iter()
         .map(|(line, counts)| match counts {
             _ if blank(line) => "",
-            true => line.get(indentation..).unwrap_or_default(),
+            true => {
+                let start = line.char_indices().nth(indentation);
+                start.map_or("", |(start, _)| &line[start..])
+            }
             false => line.as_str(),
         })
         .collect();
