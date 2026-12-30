@@ -54,7 +54,7 @@ config. La limpieza corre antes de enviar la respuesta.
 
 Del diseño de la v1 ("After v1"), en orden aproximado de valor:
 
-- [ ] Routers con prefijo y tags (`APIRouter`)
+- [ ] Routers con prefijo y tags (`APIRouter`), opciones por ruta y enums: 0.3.0. Diseño a la espera de aprobación: `docs/superpowers/specs/2026-12-30-v0.3.0-routers-design.md`
 - [ ] Seguridad: OAuth2, API keys, JWT
 - [ ] Middleware y CORS
 - [ ] Parámetros `Form` y `File`
