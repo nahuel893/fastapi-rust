@@ -33,7 +33,7 @@ handoffs go straight to `main`.
 
 **Crate name:** the packages are `fastapi-axum` and `fastapi-axum-macros` since 2026-12-29, because another project has `fastapi-rust` on crates.io. The library is still `fastapi_rust`, and the directories, the repository and the page keep their names. The tag v0.2.1 has the old package name, so `site/index.html` changes with the next release. Publishing to crates.io needs the user's account and OK.
 
-**0.3.0, routers, route options and enums:** done on 2026-12-30 on `feat/19-routers` and merged; not released yet, which needs the user's OK. Spec: `docs/superpowers/specs/2026-12-30-v0.3.0-routers-design.md`; explanation: `docs/guide/17-routers.md`. The release notes must say first that the doc comments of declared handlers are now public, in `/openapi.json`.
+**0.3.0, routers, route options and enums:** done on 2026-12-30 on `feat/19-routers`, merged by pull request (#21); not released yet, which needs the user's OK. Spec: `docs/superpowers/specs/2026-12-30-v0.3.0-routers-design.md`; explanation: `docs/guide/17-routers.md`. The release notes must say first that the doc comments of declared handlers are now public, in `/openapi.json`.
 
 **Verified for 0.3.0, 2026-12-30:**
 - fmt, clippy and rustdoc clean; 1135 tests pass; Rust 1.85; `cargo package`; `examples/database`; `lake build` with 254 theorems (C1-C14).
