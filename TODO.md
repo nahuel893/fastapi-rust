@@ -75,3 +75,18 @@ Del diseño de la v1 ("After v1"), en orden aproximado de valor:
 - [ ] Un `static` o `const` en minúsculas llamado `text` o `value`, visible desde un enum, rompe `derive(Schema)`: falta `Span::mixed_site()` en `derive_schema/enums.rs`
 - [ ] `description` no recorta los espacios de los bordes, ni la doc se corta en un salto de página, como hace FastAPI
 - [ ] Los errores de un enum muestran tal cual los caracteres invisibles (U+200B y otros) que el `repr` de Python escapa
+
+## 5. Migrar un proyecto real de FastAPI
+
+Pedido el 2026-12-30. Una copia de un proyecto abierto que usa FastAPI, migrada
+a fastapi-rust: prueba que las respuestas sean iguales y muestra un caso real.
+
+- [ ] Investigar proyectos abiertos: licencia, tests, tamaño, qué usan de FastAPI
+- [ ] Elegir uno con el usuario
+- [ ] Diseño: qué se migra, qué queda afuera y dónde vive la copia (con la licencia y el crédito del original)
+- [ ] Correr el original y grabar sus respuestas: estado, headers y body
+- [ ] Migrarlo
+- [ ] Comparar las dos versiones con los mismos requests y la misma base, y explicar cada diferencia
+- [ ] Anotar lo que le faltó a fastapi-rust: ordena lo que sigue de la sección 3
+- [ ] Medir rendimiento de las dos versiones
+- [ ] Mostrarlo en el README y en la página
