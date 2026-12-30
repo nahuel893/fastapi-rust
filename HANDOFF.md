@@ -43,7 +43,7 @@ handoffs go straight to `main`.
 
 **Disk:** `target/debug` grows past 25 GB and fills this VPS, which shows as a linker "Bus error". `rm -rf target/debug/incremental` frees half of it.
 
-**Next:** migrate Spoolman, a real FastAPI project, in a repository of its own (`TODO.md`, section 5). What it needs orders the rest of section 3.
+**Next:** migrate Spoolman, a real FastAPI project, in a repository of its own, `~/projects/spoolman-rs`, local only for now (`TODO.md`, section 5). The vendors are done. What it needs orders the rest of section 3.
 
 ## Outside git
 

@@ -83,10 +83,17 @@ a fastapi-rust: prueba que las respuestas sean iguales y muestra un caso real.
 
 - [x] Investigar proyectos abiertos (2026-12-30). Finalistas, los dos MIT: [Spoolman](https://github.com/Donkie/Spoolman) (producto real, 13.000 líneas, 420 tests por HTTP) y [RealWorld](https://github.com/DataDog/fastapi-realworld-example-app) (2.200 líneas, 157 requests en los tests oficiales)
 - [x] Elegir uno con el usuario: Spoolman, empezando por `vendor`, en un repo aparte (2026-12-30)
-- [ ] Diseño: qué se migra, qué queda afuera y dónde vive la copia (con la licencia y el crédito del original)
-- [ ] Correr el original y grabar sus respuestas: estado, headers y body
-- [ ] Migrarlo
+- [x] Correr el original: sus 638 casos de integración pasan en este VPS
+- [x] Piloto `vendor` en `~/projects/spoolman-rs`: 24 de 25 casos de Spoolman y 127 de 137 respuestas idénticas (2026-12-30)
+- [ ] Subir `spoolman-rs` a GitHub: falta que el usuario diga si público o privado
+- [ ] Migrar `filament`, `field`, `setting` y `spool`
+- [ ] Migrar tags, búsqueda, backups, seguridad y WebSockets
 - [ ] Comparar las dos versiones con los mismos requests y la misma base, y explicar cada diferencia
-- [ ] Anotar lo que le faltó a fastapi-rust: ordena lo que sigue de la sección 3
+- [ ] Lo que le faltó a fastapi-rust en el piloto:
+  - [ ] esquema para mapas (`dict[str, str]`), con los errores de Pydantic
+  - [ ] descripción, título y ejemplos en parámetros y campos
+  - [ ] restricciones como atributos de `derive(Schema)`
+  - [ ] rutas que capturan `/` (`{location:path}`), para `spool`
+  - [ ] WebSockets
 - [ ] Medir rendimiento de las dos versiones
 - [ ] Mostrarlo en el README y en la página
