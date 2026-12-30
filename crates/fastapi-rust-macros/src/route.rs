@@ -9,14 +9,16 @@
 
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::{ToTokens, quote};
+use syn::ext::IdentExt;
 use syn::parse::{ParseStream, Parser};
 use syn::{ItemFn, LitStr};
 
 use crate::function::{Kind, attributes, parse_function};
+use crate::options::{Options, documentation};
 use crate::path_template::PathTemplate;
 
 /// The HTTP method of a route attribute, which is also the name of the
-/// attribute and of the `FastApi` method it calls.
+/// attribute.
 #[derive(Clone, Copy)]
 pub(crate) enum Method {
     Get,
@@ -27,7 +29,7 @@ pub(crate) enum Method {
 }
 
 impl Method {
-    /// The name of the attribute and of the `FastApi` method.
+    /// The name of the attribute.
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Get => "get",
@@ -35,6 +37,17 @@ impl Method {
             Self::Put => "put",
             Self::Patch => "patch",
             Self::Delete => "delete",
+        }
+    }
+
+    /// The variant of `fastapi_rust::Method`.
+    fn variant(self) -> &'static str {
+        match self {
+            Self::Get => "Get",
+            Self::Post => "Post",
+            Self::Put => "Put",
+            Self::Patch => "Patch",
+            Self::Delete => "Delete",
         }
     }
 
@@ -64,40 +77,56 @@ pub(crate) fn expand(method: Method, args: TokenStream, item: TokenStream) -> To
     }
 }
 
-/// What a route attribute reads: the method, the path and the handler.
+/// What a route attribute reads: the method, the path, the options and the
+/// handler.
 pub(crate) struct Route {
     method: Method,
     path: LitStr,
+    options: Options,
     function: ItemFn,
 }
 
-/// Reads the path from `args` and the handler from `item`.
+/// Reads the path and the options from `args` and the handler from `item`.
 ///
 /// # Errors
 ///
 /// Every reason the route cannot be declared, combined into one error, in
-/// source order: the argument (missing, not one string literal, or not a
-/// valid path template), then the function's qualifiers, generics and
+/// source order: the path (missing, not a string literal, or not a valid path
+/// template), the options, then the function's qualifiers, generics and
 /// receiver.
 pub(crate) fn parse(method: Method, args: TokenStream, item: TokenStream) -> syn::Result<Route> {
-    let path = (|input: ParseStream<'_>| parse_path(method, input)).parse2(args);
+    let arguments = (|input: ParseStream<'_>| parse_arguments(method, input)).parse2(args);
     let function = parse_function(Kind::Route(method), item);
-    match (path, function) {
-        (Ok(path), Ok(function)) => Ok(Route {
+    match (arguments, function) {
+        (Ok((path, options)), Ok(function)) => Ok(Route {
             method,
             path,
+            options,
             function,
         }),
-        (Err(mut path), Err(function)) => {
-            path.combine(function);
-            Err(path)
+        (Err(mut arguments), Err(function)) => {
+            arguments.combine(function);
+            Err(arguments)
         }
         (Err(error), Ok(_)) | (Ok(_), Err(error)) => Err(error),
     }
 }
 
-/// Reads the argument: one string literal holding a valid path template.
-fn parse_path(method: Method, input: ParseStream<'_>) -> syn::Result<LitStr> {
+/// Reads the path and then the options.
+fn parse_arguments(method: Method, input: ParseStream<'_>) -> syn::Result<(LitStr, Options)> {
+    let path = read_path(method, input)?;
+    match (check_path(&path), Options::parse(input)) {
+        (Ok(()), Ok(options)) => Ok((path, options)),
+        (Err(mut path), Err(options)) => {
+            path.combine(options);
+            Err(path)
+        }
+        (Err(error), Ok(_)) | (Ok(()), Err(error)) => Err(error),
+    }
+}
+
+/// Reads the path: a string literal.
+fn read_path(method: Method, input: ParseStream<'_>) -> syn::Result<LitStr> {
     let name = method.name();
     if input.is_empty() {
         // At the attribute: `input.error` would add "unexpected end of input".
@@ -111,12 +140,12 @@ fn parse_path(method: Method, input: ParseStream<'_>) -> syn::Result<LitStr> {
             "the route path must be a string literal, as in `#[{name}(\"/items/{{id}}\")]`"
         )));
     }
-    let path: LitStr = input.parse()?;
-    if !input.is_empty() {
-        return Err(input.error(format!(
-            "`#[{name}]` takes the route path only: remove what follows it"
-        )));
-    }
+    input.parse()
+}
+
+/// Whether `path` is a valid path template, or the empty path of a route that
+/// is the prefix of its router.
+fn check_path(path: &LitStr) -> syn::Result<()> {
     if !path.suffix().is_empty() {
         return Err(syn::Error::new(
             path.span(),
@@ -125,19 +154,21 @@ fn parse_path(method: Method, input: ParseStream<'_>) -> syn::Result<LitStr> {
     }
     // The grammar the app checks when the route is registered, from the same
     // source file, so the two cannot disagree.
+    if path.value().is_empty() {
+        return Ok(());
+    }
     if let Err(error) = PathTemplate::parse(&path.value()) {
         return Err(syn::Error::new(
             path.span(),
             format!("invalid route path: {error}"),
         ));
     }
-    Ok(path)
+    Ok(())
 }
 
 impl Route {
     /// Writes the function back, unchanged, followed by a type named like it
-    /// and the `impl Route` that registers it with the `FastApi` method of
-    /// the attribute.
+    /// and the `impl Route` that registers it with its options.
     ///
     /// The type is an empty braced struct: it lives in the type namespace
     /// only, so it does not clash with the function, which lives in the value
@@ -149,6 +180,7 @@ impl Route {
         let Self {
             method,
             path,
+            options,
             function,
         } = self;
         let ident = &function.sig.ident;
@@ -164,9 +196,11 @@ impl Route {
             method.http(),
             path.value(),
         );
-        let engine_method = Ident::new(method.name(), Span::call_site());
-        // Hygienic, so that it cannot capture a handler named `app`.
-        let app = Ident::new("app", Span::mixed_site());
+        let method = Ident::new(method.variant(), Span::call_site());
+        let options =
+            options.to_tokens(&ident.unraw().to_string(), &documentation(&function.attrs));
+        // Hygienic, so that it cannot capture a handler named `router`.
+        let router = Ident::new("router", Span::mixed_site());
         let mut tokens = function.to_token_stream();
         tokens.extend(quote! {
             #(#cfgs)*
@@ -178,8 +212,14 @@ impl Route {
             #(#cfgs)*
             #allow_deprecated
             impl ::fastapi_rust::Route for #ident {
-                fn register(#app: ::fastapi_rust::FastApi) -> ::fastapi_rust::FastApi {
-                    ::fastapi_rust::FastApi::#engine_method(#app, #path, #ident)
+                fn register(#router: ::fastapi_rust::ApiRouter) -> ::fastapi_rust::ApiRouter {
+                    ::fastapi_rust::ApiRouter::route(
+                        #router,
+                        ::fastapi_rust::Method::#method,
+                        #path,
+                        #options,
+                        #ident,
+                    )
                 }
             }
         });

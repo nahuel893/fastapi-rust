@@ -1,4 +1,4 @@
-# Handoff (2026-12-26)
+# Handoff (2026-12-30)
 
 Start here, then `TODO.md`.
 
@@ -33,7 +33,17 @@ handoffs go straight to `main`.
 
 **Crate name:** the packages are `fastapi-axum` and `fastapi-axum-macros` since 2026-12-29, because another project has `fastapi-rust` on crates.io. The library is still `fastapi_rust`, and the directories, the repository and the page keep their names. The tag v0.2.1 has the old package name, so `site/index.html` changes with the next release. Publishing to crates.io needs the user's account and OK.
 
-**Next:** 0.3.0, routers with a prefix and tags, route options and enums (`TODO.md`, section 3). Design first.
+**0.3.0, routers, route options and enums:** done on 2026-12-30 on `feat/19-routers` and merged; not released yet, which needs the user's OK. Spec: `docs/superpowers/specs/2026-12-30-v0.3.0-routers-design.md`; explanation: `docs/guide/17-routers.md`. The release notes must say first that the doc comments of declared handlers are now public, in `/openapi.json`.
+
+**Verified for 0.3.0, 2026-12-30:**
+- fmt, clippy and rustdoc clean; 1135 tests pass; Rust 1.85; `cargo package`; `examples/database`; `lake build` with 254 theorems (C1-C14).
+- Conformance 496 of 599, as before. Dependencies 34 of 34 and routers 38 of 38 (`benchmarks/conformance/routers.py`).
+- CPU per request against 0.2.1, alternating builds, three routes: no loss beyond the noise of this VPS, around 10%.
+- Review by a fresh Claude subagent: options refused the fragments of a `macro_rules!`, and a doc line with an unusual space was lost. Both fixed with tests. What it found and was left is in `TODO.md`, section 4.
+
+**Disk:** `target/debug` grows past 25 GB and fills this VPS, which shows as a linker "Bus error". `rm -rf target/debug/incremental` frees half of it.
+
+**Next:** release 0.3.0, then security (`TODO.md`, section 3). Design first.
 
 ## Outside git
 

@@ -197,6 +197,13 @@ pub enum PathRejection {
         /// How many parameters the route has.
         found: usize,
     },
+    /// The route does not have a parameter that [`NamedPath`](crate::NamedPath)
+    /// reads. Only possible when the handler is mounted outside `FastApi`,
+    /// which checks the names when the app is built. Answered `500`.
+    UnknownParameter {
+        /// The name that is not in the route.
+        name: String,
+    },
 }
 
 impl fmt::Display for PathRejection {
@@ -207,6 +214,9 @@ impl fmt::Display for PathRejection {
                 f,
                 "wrong number of path parameters: `Path` reads {expected}, the route has {found}"
             ),
+            Self::UnknownParameter { name } => {
+                write!(f, "the route has no path parameter `{name}`")
+            }
         }
     }
 }
@@ -217,7 +227,7 @@ impl IntoResponse for PathRejection {
     fn into_response(self) -> Response {
         match self {
             Self::Invalid(error) => error.into_response(),
-            Self::WrongCount { .. } => internal_failure(
+            Self::WrongCount { .. } | Self::UnknownParameter { .. } => internal_failure(
                 (StatusCode::INTERNAL_SERVER_ERROR, self.to_string()).into_response(),
             ),
         }
@@ -374,17 +384,33 @@ impl<S: Send + Sync, T: PathParams> FromRequestParts<S> for Path<T> {
     }
 }
 
-/// Reads the parameters again when `axum` refused one as not UTF-8.
+/// Reads the parameters again when `axum` refused one as not UTF-8:
+/// [`decoded_segments`], given to `PathParams`, which reports all the bad
+/// ones, in template order.
+fn from_raw_segments<T: PathParams>(parts: &Parts) -> Result<T, PathRejection> {
+    let decoded = decoded_segments(parts)?;
+    T::from_params(decoded.iter().map(|(name, value)| {
+        let segment = match value {
+            Ok(text) => PathSegment::Text(text.as_str()),
+            Err(raw) => PathSegment::NotUnicode(raw),
+        };
+        (*name, segment)
+    }))
+}
+
+/// A path parameter: its name, and its text or, when that is not UTF-8, the
+/// raw segment.
+type DecodedSegment<'p> = (&'p str, Result<String, &'p str>);
+
+/// The path parameters, decoded here because `axum` refused one as not UTF-8.
 ///
 /// `axum` stops at the first such parameter and keeps its name private, so
 /// the `(name, raw segment)` pairs are rebuilt from the matched route pattern
 /// and the request's path: fastapi-rust templates only have whole-segment
-/// parameters, so the segments line up. Every value is then decoded here,
-/// and `PathParams` reports all the bad ones, in template order. When the
-/// pattern is not available, or does not line up, the answer is one
+/// parameters, so the segments line up. When the pattern is not available, or does not line up, the answer is one
 /// `string_unicode` error at `["path"]` with an empty input: less precise,
 /// never wrong.
-fn from_raw_segments<T: PathParams>(parts: &Parts) -> Result<T, PathRejection> {
+pub(crate) fn decoded_segments(parts: &Parts) -> Result<Vec<DecodedSegment<'_>>, PathRejection> {
     let raw_path = parts
         .extensions
         .get::<OriginalUri>()
@@ -399,22 +425,13 @@ fn from_raw_segments<T: PathParams>(parts: &Parts) -> Result<T, PathRejection> {
             "",
         ))));
     };
-    let decoded: Vec<(&str, Result<String, &str>)> = pairs
+    Ok(pairs
         .into_iter()
         .map(|(name, raw)| {
-            (
-                name,
-                String::from_utf8(percent_decode(raw)).map_err(|_| raw),
-            )
+            let text = String::from_utf8(percent_decode(raw));
+            (name, text.map_err(|_| raw))
         })
-        .collect();
-    T::from_params(decoded.iter().map(|(name, value)| {
-        let segment = match value {
-            Ok(text) => PathSegment::Text(text.as_str()),
-            Err(raw) => PathSegment::NotUnicode(raw),
-        };
-        (*name, segment)
-    }))
+        .collect())
 }
 
 /// Pairs each `{name}` segment of a route pattern with the raw segment of

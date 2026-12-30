@@ -189,7 +189,7 @@ ran, cleanups included, and then the parameters of the 8 documented routes. All
 | A cleanup that fails after a success | the client already has the `200` | the client gets the error |
 | Invalid JSON and a dependency | `422` before any dependency runs | the dependencies run first, so a missing token wins |
 | A parameter read twice with different types | one of them is documented | an error of `into_router` |
-| `use_cache=False`, dependencies on the app or the route, a body in a dependency | yes | not yet |
+| `use_cache=False`, a body in a dependency | yes | not yet |
 
 ## Running it
 

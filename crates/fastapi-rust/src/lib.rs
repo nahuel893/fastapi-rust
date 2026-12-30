@@ -49,6 +49,7 @@ mod error;
 mod header;
 mod http_error;
 mod json;
+mod named_path;
 mod openapi;
 mod operation;
 mod param;
@@ -60,6 +61,7 @@ mod redirect;
 mod registry;
 mod response;
 mod route;
+mod router;
 mod schema;
 mod state;
 mod validation;
@@ -74,10 +76,11 @@ pub use cookie::{Cookie, CookieSource};
 pub use definitions::{Definitions, SchemaError};
 pub use dependency::{Dependency, DependencyFn, DependencyResult, Depends};
 pub use endpoint::Endpoint;
-pub use error::{BuildError, RouteError, ServeError};
+pub use error::{BuildError, PrefixError, RouteError, ServeError};
 pub use header::{Header, HeaderSource};
 pub use http_error::{HttpError, StatusError};
 pub use json::{Json, JsonRejection};
+pub use named_path::NamedPath;
 pub use operation::ResponseDoc;
 pub use operation::{
     Operation, OperationError, OperationInput, Parameter, ParameterLocation, RequestBody, RouteInfo,
@@ -95,6 +98,7 @@ pub use schema::{JsonSchema, Schema};
 // brings both the trait and the derive.
 pub use fastapi_rust_macros::Schema;
 pub use route::Route;
+pub use router::{ApiRouter, RouteOptions};
 pub use state::State;
 pub use validation::{ErrorDetail, Loc, LocSegment, ValidationError};
 // The route attributes, `#[get("/...")]` and the others: sugar over the
@@ -108,4 +112,5 @@ pub use fastapi_rust_macros::{delete, get, patch, post, put};
 pub mod __private {
     pub use axum::http::request::Parts;
     pub use axum::response::Response;
+    pub use serde_json::Value;
 }

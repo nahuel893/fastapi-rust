@@ -463,6 +463,7 @@ fn references<'s>(schema: &'s JsonSchema, out: &mut Vec<&'s str>) {
         | JsonSchema::Integer { .. }
         | JsonSchema::Number { .. }
         | JsonSchema::String
+        | JsonSchema::StringEnum { .. }
         | JsonSchema::Any => {}
     }
 }

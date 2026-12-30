@@ -8,4 +8,5 @@ import FastapiRustProofs.ErrorLoc
 import FastapiRustProofs.PathTemplate
 import FastapiRustProofs.Redirect
 import FastapiRustProofs.Registry
+import FastapiRustProofs.Routers
 import FastapiRustProofs.SchemaComponents

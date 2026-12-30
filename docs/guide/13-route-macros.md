@@ -22,12 +22,15 @@ let app = FastApi::new()
 ```
 
 There is one attribute per method the app has: `get`, `post`, `put`, `patch`
-and `delete`. They are pure sugar. The design chose to build the engine
-first, as traits and method calls, and to add the macros last, so that they
-"only generate calls into that engine": `#[get("/items/{id}")]` on
-`read_item` ends in `FastApi::get(app, "/items/{id}", read_item)`, the call
-written by hand. A test (`a_declared_route_publishes_the_document_of_the_hand_written_route`
-in `tests/macros.rs`) builds one app each way and compares the two
+and `delete`. The design chose to build the engine first, as traits and
+method calls, and to add the macros last, so that they "only generate calls
+into that engine": `#[get("/items/{id}")]` on `read_item` ends in a call to
+`ApiRouter::route`, which anyone can write by hand. The route answers exactly
+as `app.get("/items/{id}", read_item)` does. Since 0.3.0 it documents more: a
+summary, an operation id and a description, which `app.get` cannot know
+([step 17](17-routers.md#options-of-a-route)). A test
+(`a_declared_route_publishes_the_document_of_the_hand_written_route` in
+`tests/macros.rs`) builds one app each way and compares the rest of the two
 `/openapi.json` documents, and another compares their answers, `200`s and
 `422`s.
 
@@ -84,13 +87,19 @@ async fn read_item(Path(id): Path<u32>) -> String {
 struct read_item {}
 
 impl ::fastapi_rust::Route for read_item {
-    fn register(app: ::fastapi_rust::FastApi) -> ::fastapi_rust::FastApi {
-        ::fastapi_rust::FastApi::get(app, "/items/{id}", read_item)
+    fn register(router: ::fastapi_rust::ApiRouter) -> ::fastapi_rust::ApiRouter {
+        ::fastapi_rust::ApiRouter::route(
+            router,
+            ::fastapi_rust::Method::Get,
+            "/items/{id}",
+            ::fastapi_rust::RouteOptions::named("read_item"),
+            read_item,
+        )
     }
 }
 ```
 
-and `FastApi::add_route` is one line:
+and `ApiRouter::add_route`, which `FastApi::add_route` calls, is one line:
 
 ```rust
 pub fn add_route<R: Route>(self) -> Self {
@@ -114,13 +123,12 @@ What this buys:
 - **The function stays a function.** It can be called directly in a unit
   test, `read_item(Path(3)).await`, and registered by hand,
   `app.get("/items/{id}", read_item)`.
-- **No second registration path.** `register` calls the method a user calls.
+- **No second registration path.** `register` calls a method a user can call.
   Everything the app checks when a route is registered (a duplicate route, a
   reserved path, a `Path<T>` that does not match the template, schemas that
   clash) is checked the same way and reported by `into_router`.
 - **Zero cost.** The struct has no fields and is never built: `add_route`
-  takes it as a type parameter only. After inlining, `add_route::<read_item>()`
-  is the hand-written call.
+  takes it as a type parameter only.
 - **Forgetting a route warns.** A handler that is declared but never
   registered nor called gets the compiler's usual `function is never used`
   warning.
@@ -131,8 +139,8 @@ handler compiled out takes its route with it. It takes the function's
 `#[deprecated]` attribute too, so `add_route::<old>()` warns exactly as
 `app.get(path, old)` does; the generated `impl Route` carries
 `#[allow(deprecated)]`, so declaring a deprecated handler warns about
-nothing. The parameter `app` of `register` is hygienic
-(`Span::mixed_site()`), so a handler named `app` is still the one
+nothing. The parameter `router` of `register` is hygienic
+(`Span::mixed_site()`), so a handler named `router` is still the one
 registered. A raw identifier keeps its `r#` in the generated documentation,
 so the snippet it shows, `add_route::<r#type>()`, compiles.
 
@@ -151,7 +159,8 @@ points at its cause:
 |---------|-----------|
 | `#[get]` | `` `#[get]` needs the route path, as in `#[get("/items/{id}")]` ``, the attribute |
 | `#[get(PATH)]`, `#[get(42)]` | `the route path must be a string literal, ...`, the argument |
-| `#[get("/a", "/b")]` | `` `#[get]` takes the route path only: remove what follows it ``, the `,` |
+| `#[get("/a", "/b")]` | ``expected an option, as in `tags = ["items"]`: the options are ...``, the second argument |
+| `#[get("/a", nope = 1)]` | ``unknown option `nope`: the options are ...``, the name |
 | `#[get("/items/{id")]` | `` invalid route path: unbalanced or misplaced brace in segment `{id` ``, the literal |
 | `fn` without `async` | `` a route handler must be an `async fn`: write `async fn root(..)` ``, the `fn` |
 | `const`, `unsafe`, `extern "C"` | what to remove, the keyword |
@@ -219,10 +228,9 @@ whole function needs `syn`'s `full` feature, which the derive did not.
 - **A type named like the handler** in the same module clashes with the
   generated one. Handler names are `snake_case` and type names
   `CamelCase`, so this does not happen by accident.
-- **No options.** FastAPI's decorator also takes `status_code`, `tags`,
-  `summary`, `response_model` and more. The engine has none of these as
-  route settings (the status code is the return type's, step 9), so the
-  attribute takes the path only.
+- **Options.** Since 0.3.0 the attribute also takes `tags`, `summary` and
+  others, and publishes the doc comment: see [step 17](17-routers.md). The
+  status code and the model are the return type's (step 9).
 
 ## Known differences from FastAPI
 
@@ -230,7 +238,7 @@ whole function needs `syn`'s `full` feature, which the derive did not.
 |------|---------|--------------|
 | When the route is registered | when the decorator runs, on the `app` it names | when `add_route::<handler>()` is called, on any app |
 | One handler on several apps | decorate it again, or call `app.add_api_route` | `add_route::<handler>()` on each |
-| Decorator options (`status_code=201`, `tags=[...]`) | accepted | none: the path only |
+| Decorator options | many | [the ones of step 17](17-routers.md#options-of-a-route); `status_code` and `response_model` are the return type |
 | An invalid path | an error when the app starts | a compile error |
 
 ## Running it
@@ -239,5 +247,5 @@ whole function needs `syn`'s `full` feature, which the derive did not.
 cargo run -p fastapi-axum --example macros
 curl http://127.0.0.1:8000/items/3
 cargo test -p fastapi-axum --test macros
-cargo test -p fastapi-rust-macros
+cargo test -p fastapi-axum-macros
 ```

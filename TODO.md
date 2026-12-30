@@ -54,7 +54,8 @@ config. La limpieza corre antes de enviar la respuesta.
 
 Del diseño de la v1 ("After v1"), en orden aproximado de valor:
 
-- [ ] Routers con prefijo y tags (`APIRouter`), opciones por ruta y enums: 0.3.0. Diseño a la espera de aprobación: `docs/superpowers/specs/2026-12-30-v0.3.0-routers-design.md`
+- [x] Routers con prefijo y tags (`APIRouter`), opciones por ruta y enums: 0.3.0, aprobado e implementado el 2026-12-30. Diseño: `docs/superpowers/specs/2026-12-30-v0.3.0-routers-design.md`; explicación: `docs/guide/17-routers.md`
+- [ ] Release `v0.3.0` en GitHub, con `site/index.html` al día: falta el OK del usuario
 - [ ] Seguridad: OAuth2, API keys, JWT
 - [ ] Middleware y CORS
 - [ ] Parámetros `Form` y `File`
@@ -71,3 +72,6 @@ Del diseño de la v1 ("After v1"), en orden aproximado de valor:
 - [ ] Publicar en crates.io como `fastapi-axum`: falta la cuenta del usuario (`cargo login`) y su OK
 - [ ] En la próxima release, pasar el `Cargo.toml` de `site/index.html` a `fastapi-axum` (el tag `v0.2.1` todavía tiene el nombre viejo)
 - [x] Un `f32` del body aceptaba `1e39` y lo guardaba como infinito (0.2.1)
+- [ ] Un `static` o `const` en minúsculas llamado `text` o `value`, visible desde un enum, rompe `derive(Schema)`: falta `Span::mixed_site()` en `derive_schema/enums.rs`
+- [ ] `description` no recorta los espacios de los bordes, ni la doc se corta en un salto de página, como hace FastAPI
+- [ ] Los errores de un enum muestran tal cual los caracteres invisibles (U+200B y otros) que el `repr` de Python escapa

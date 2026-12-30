@@ -117,6 +117,23 @@ pub enum JsonSchema {
     /// assert_eq!(String::schema(), JsonSchema::String);
     /// ```
     String,
+    /// Text that is one of `values`; the schema of an enum without data that
+    /// derives `Schema`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fastapi_rust::JsonSchema;
+    ///
+    /// assert_eq!(
+    ///     JsonSchema::string_enum(["red", "green"]).to_value().to_string(),
+    ///     r#"{"type":"string","enum":["red","green"]}"#,
+    /// );
+    /// ```
+    StringEnum {
+        /// The accepted values, in the order they are published.
+        values: Vec<String>,
+    },
     /// A list whose elements all match `items`; the schema of `Vec<T>`.
     ///
     /// # Examples
@@ -225,6 +242,23 @@ pub enum JsonSchema {
 }
 
 impl JsonSchema {
+    /// Text that is one of `values`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fastapi_rust::JsonSchema;
+    ///
+    /// let schema = JsonSchema::string_enum(["red", "green"]);
+    /// assert!(matches!(schema, JsonSchema::StringEnum { values } if values.len() == 2));
+    /// ```
+    #[must_use]
+    pub fn string_enum<T: Into<String>>(values: impl IntoIterator<Item = T>) -> JsonSchema {
+        JsonSchema::StringEnum {
+            values: values.into_iter().map(Into::into).collect(),
+        }
+    }
+
     /// Wraps `inner` so that `null` is also accepted.
     ///
     /// The result is always a single `Nullable` layer: any `Nullable` layers
@@ -312,6 +346,7 @@ impl JsonSchema {
                 Value::Object(object)
             }
             JsonSchema::String => json!({ "type": "string" }),
+            JsonSchema::StringEnum { values } => json!({ "type": "string", "enum": values }),
             JsonSchema::Array { items } => json!({ "type": "array", "items": items.to_value() }),
             JsonSchema::Nullable(inner) => {
                 // `Nullable` can be nested by building the variant directly,

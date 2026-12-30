@@ -35,6 +35,23 @@ use crate::registry::Method;
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RouteError {
+    /// The prefix of an [`ApiRouter`](crate::ApiRouter) cannot go before a
+    /// path. The routes of that router are not looked at.
+    InvalidPrefix {
+        /// The prefix as it was given.
+        prefix: String,
+        /// What is wrong with it.
+        error: PrefixError,
+    },
+    /// The `operation_id` given to a route is also the one of another route.
+    DuplicateOperationId {
+        /// The method of the second route with the id.
+        method: Method,
+        /// Its path.
+        path: String,
+        /// The repeated id.
+        operation_id: String,
+    },
     /// The path is not a valid template.
     InvalidPath {
         /// The method of the route.
@@ -203,6 +220,17 @@ impl BuildError {
 impl fmt::Display for RouteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidPrefix { prefix, error } => {
+                write!(f, "router prefix `{prefix}`: {error}")
+            }
+            Self::DuplicateOperationId {
+                method,
+                path,
+                operation_id,
+            } => write!(
+                f,
+                "{method} `{path}`: another route has the operation id `{operation_id}`"
+            ),
             Self::InvalidPath {
                 method,
                 path,
@@ -260,6 +288,48 @@ impl fmt::Display for RouteError {
         }
     }
 }
+
+/// Why the prefix of an [`ApiRouter`](crate::ApiRouter) was refused.
+///
+/// # Examples
+///
+/// ```
+/// use fastapi_rust::{ApiRouter, FastApi, PrefixError, RouteError};
+///
+/// let error = FastApi::new()
+///     .include_router(ApiRouter::new().prefix("/users/"))
+///     .into_router()
+///     .unwrap_err();
+///
+/// assert_eq!(
+///     error.errors(),
+///     [RouteError::InvalidPrefix {
+///         prefix: "/users/".to_owned(),
+///         error: PrefixError::TrailingSlash,
+///     }]
+/// );
+/// ```
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrefixError {
+    /// It is not a valid path.
+    Path(PathTemplateError),
+    /// It ends with `/`, and the paths after it start with one.
+    TrailingSlash,
+}
+
+impl fmt::Display for PrefixError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Path(error) => error.fmt(f),
+            Self::TrailingSlash => f.write_str(
+                "a prefix must not end with `/`, because the paths after it start with one",
+            ),
+        }
+    }
+}
+
+impl std::error::Error for PrefixError {}
 
 // The message already includes the path or operation error, so it is not
 // repeated as the source.

@@ -250,6 +250,12 @@ fn type_error(base: &JsonSchema, value: &Value) -> Option<ParamError> {
             return Some(param::bool_parsing());
         }
         (JsonSchema::Boolean, _) => ("bool_type", "Input should be a valid boolean"),
+        (JsonSchema::StringEnum { values }, value) => {
+            let known = value
+                .as_str()
+                .is_some_and(|text| values.iter().any(|known| known == text));
+            return (!known).then(|| ParamError::one_of(values));
+        }
         (JsonSchema::String, _) => ("string_type", "Input should be a valid string"),
         (JsonSchema::Array { .. }, _) => ("list_type", "Input should be a valid list"),
         (JsonSchema::Object(_), _) => (
@@ -367,6 +373,7 @@ mod tests {
             Just(u8::schema()),
             Just(f64::schema()),
             Just(String::schema()),
+            Just(JsonSchema::string_enum(["a", "1", "it's"])),
             Just(JsonSchema::Any),
             Just(Tree::schema()),
             // Wider than the type: the range of the type still applies.
@@ -414,6 +421,7 @@ mod tests {
             Just(Value::from(u64::MAX)),
             prop_oneof![Just(0.5), Just(1.0), Just(-0.0), Just(1e30)].prop_map(Value::from),
             "[1a]{0,3}".prop_map(Value::from),
+            Just(Value::from("it's")),
         ];
         leaf.prop_recursive(4, 24, 4, |inner| {
             prop_oneof![
@@ -460,6 +468,9 @@ mod tests {
                 _ => true,
             };
         typed
+            && schema["enum"]
+                .as_array()
+                .is_none_or(|values| values.contains(value))
             && number("minimum", |a, b| a >= b)
             && number("maximum", |a, b| {
                 // `u64::MAX` and `i64::MAX` round up as `f64`.

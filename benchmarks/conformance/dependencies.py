@@ -15,6 +15,7 @@ dependencies before it finds that the body is not JSON.
 """
 
 import asyncio
+import contextlib
 import http.client
 import json
 import pathlib
@@ -153,7 +154,7 @@ REQUESTS = [
 ]
 
 
-def ask_fastapi(method: str, target: str, headers: dict, body: str):
+def ask_fastapi(method: str, target: str, headers: dict, body: str, app=app, log=LOG):
     """Runs one request through the ASGI app, its cleanups included."""
     path, _, query = target.partition("?")
     sent = []
@@ -177,10 +178,10 @@ def ask_fastapi(method: str, target: str, headers: dict, body: str):
         "client": ("test", 1),
         "root_path": "",
     }
-    LOG.clear()
+    log.clear()
     asyncio.run(app(scope, receive, send))
     content = b"".join(message.get("body", b"") for message in sent)
-    return sent[0]["status"], json.loads(content), list(LOG)
+    return sent[0]["status"], json.loads(content or b"null"), list(log)
 
 
 def ask_rust(port: int, method: str, target: str, headers: dict, body: str):
@@ -188,7 +189,7 @@ def ask_rust(port: int, method: str, target: str, headers: dict, body: str):
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
         connection.request(*request)
         response = connection.getresponse()
-        return response.status, json.loads(response.read())
+        return response.status, json.loads(response.read() or b"null")
 
     status, content = send(method, target, body or None, headers)
     return status, content, send("GET", "/log")[1]
@@ -215,8 +216,10 @@ def parameters(document: dict) -> dict:
     }
 
 
-def main() -> int:
-    binary = pathlib.Path(__file__).parents[1] / "target/release/dependencies"
+@contextlib.contextmanager
+def rust_server(name: str):
+    """Runs the app `name` of `benchmarks/src/bin`: its port and document."""
+    binary = pathlib.Path(__file__).parents[1] / "target/release" / name
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
         port = free.getsockname()[1]
@@ -228,22 +231,26 @@ def main() -> int:
                 break
             except ConnectionError:
                 time.sleep(0.05)
-        different = 0
-        for request in REQUESTS:
-            expected, found = ask_fastapi(*request), ask_rust(port, *request)
-            if expected != found:
-                different += 1
-                print(f"{request}\n  FastAPI:      {expected}\n  fastapi-rust: {found}")
-        expected, found = parameters(app.openapi()), parameters(document)
-        for path in expected:
-            if expected[path] != found[path]:
-                different += 1
-                print(f"{path}\n  FastAPI:      {expected[path]}\n  fastapi-rust: {found[path]}")
-        total = len(REQUESTS) + len(expected)
-        print(f"{total - different} of {total} identical")
-        return 1 if different else 0
+        yield port, document
     finally:
         server.kill()
+
+
+def report(pairs) -> int:
+    """Prints the (what, expected, found) that differ, and counts."""
+    pairs = list(pairs)
+    different = [pair for pair in pairs if pair[1] != pair[2]]
+    for what, expected, found in different:
+        print(f"{what}\n  FastAPI:      {expected}\n  fastapi-rust: {found}")
+    print(f"{len(pairs) - len(different)} of {len(pairs)} identical")
+    return 1 if different else 0
+
+
+def main() -> int:
+    with rust_server("dependencies") as (port, document):
+        pairs = [(r, ask_fastapi(*r), ask_rust(port, *r)) for r in REQUESTS]
+    expected, found = parameters(app.openapi()), parameters(document)
+    return report(pairs + [(path, expected[path], found[path]) for path in expected])
 
 
 if __name__ == "__main__":

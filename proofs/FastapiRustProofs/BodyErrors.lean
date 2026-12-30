@@ -23,6 +23,9 @@ right is C4 and C5 (`Constraints.lean`). Which of the errors of a leaf is
 reported, and with which words, is not modelled: a leaf that fails has one
 error here and one or more in Rust, at the same location.
 
+An enum (`JsonSchema::StringEnum`) is the leaf `oneOf values`, and
+`oneOf_nil_iff` says that it accepts exactly the texts it lists.
+
 References are resolved before the walk. A Rust schema may be recursive,
 but the walk only goes as deep as the body, so for one body it is the walk of
 a finite unfolding of the schema.
@@ -30,7 +33,8 @@ a finite unfolding of the schema.
 `conforms` is written from the meaning of the JSON Schema keywords (`type`,
 `properties`, `required`, `items`, `anyOf` with `null`), not from the code.
 
-Theorems: `walk_nil_iff_conforms`, `walk_loc_real` and `capped_nil_iff`, with
+Theorems: `walk_nil_iff_conforms`, `walk_loc_real`, `capped_nil_iff` and
+`oneOf_nil_iff`, with
 property tests of the same names in `crates/fastapi-rust/src/body_errors.rs`.
 -/
 
@@ -249,6 +253,19 @@ theorem capped_nil_iff (schema : Schema) (v : Value) (n : Nat) :
     (walk schema v).take (n + 1) = [] ↔ conforms schema v := by
   rw [← walk_nil_iff_conforms]
   cases walk schema v <;> simp
+
+/-- Rust: `JsonSchema::StringEnum`, as `type_error` reads it. A scalar is its
+JSON text, so each of `values` is one of the texts, in quotes. -/
+def oneOf (values : List String) : Schema :=
+  .leaf fun v => match v with
+    | .scalar text => values.contains text
+    | _ => false
+
+/-- An enum reports no error exactly for one of its values. -/
+theorem oneOf_nil_iff (values : List String) (v : Value) :
+    walk (oneOf values) v = [] ↔ ∃ text ∈ values, v = .scalar text := by
+  rw [walk_nil_iff_conforms]
+  cases v <;> simp [oneOf, conforms]
 
 /-! ## A test vector, shared with `crates/fastapi-rust/tests/body_errors.rs` -/
 

@@ -6,28 +6,25 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::Request;
-use axum::handler::Handler;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::IntoResponse;
-use axum::routing::{self, MethodRouter};
+use axum::routing;
 use tokio::net::{TcpListener, ToSocketAddrs};
 
-use crate::context::{self, AppContext, SharedContext};
+use crate::context::{AppContext, SharedContext};
 use crate::definitions::{self, Definitions};
 use crate::dependency::{Dependency, DependencyFn};
 use crate::docs::{self, DOCS_PATH};
 use crate::endpoint::Endpoint;
 use crate::error::{BuildError, RouteError, ServeError};
 use crate::openapi::{self, OPENAPI_PATH};
-use crate::operation::{Operation, OperationError, RouteInfo};
+use crate::operation::{Operation, RouteInfo};
 use crate::path_template::PathTemplate;
 use crate::redirect::Redirects;
 use crate::registry::{Method, RegistryError, RouteRegistry};
 use crate::route::Route;
+use crate::router::{self, ApiRouter, FlatRoute, Mount};
 use crate::wiring::Wiring;
-
-/// How a handler describes its operation: [`Endpoint::describe`] of its type.
-type Describe = fn(&RouteInfo<'_>, &mut Operation) -> Result<(), OperationError>;
 
 /// A fastapi-rust application: a set of routes that can be served over HTTP.
 ///
@@ -61,39 +58,21 @@ type Describe = fn(&RouteInfo<'_>, &mut Operation) -> Result<(), OperationError>
 #[derive(Debug)]
 #[must_use = "an app does nothing until it is served or turned into a router"]
 pub struct FastApi {
-    /// Holds only the routes the registry accepted, so `axum` never sees a
-    /// route it would panic on.
-    router: Router,
-    registry: RouteRegistry,
-    /// The operation of every accepted route, keyed by path text and method.
-    operations: HashMap<(String, Method), Operation>,
-    errors: Vec<RouteError>,
+    /// The routes, and what the app gives to all of them.
+    root: ApiRouter,
     title: String,
     version: String,
-    /// The named schemas of every accepted route, merged.
-    definitions: Definitions,
-    /// What every accepted route needs from the app, in the order they were
-    /// registered.
-    wirings: Vec<(Method, PathTemplate, Wiring)>,
-    /// The state added so far.
+    /// The state and the overrides.
     context: AppContext,
-    /// The same once the app is a router, for the routes that use it.
-    shared: SharedContext,
 }
 
 impl Default for FastApi {
     fn default() -> Self {
         Self {
-            router: Router::new(),
-            registry: RouteRegistry::new(),
-            operations: HashMap::new(),
-            errors: Vec::new(),
+            root: ApiRouter::new(),
             title: "fastapi-rust".to_owned(),
             version: "0.1.0".to_owned(),
-            definitions: Definitions::new(),
-            wirings: Vec::new(),
             context: AppContext::default(),
-            shared: SharedContext::default(),
         }
     }
 }
@@ -235,12 +214,13 @@ impl FastApi {
     ///
     /// let app = FastApi::new().get("/", root);
     /// ```
-    pub fn get<H, T>(self, path: &str, handler: H) -> Self
+    pub fn get<H, T>(mut self, path: &str, handler: H) -> Self
     where
         H: Endpoint<T>,
         T: 'static,
     {
-        self.route(Method::Get, path, handler)
+        self.root = self.root.get(path, handler);
+        self
     }
 
     /// Registers a handler for `POST` requests to `path`.
@@ -254,12 +234,13 @@ impl FastApi {
     ///
     /// let app = FastApi::new().post("/items", || async { "created" });
     /// ```
-    pub fn post<H, T>(self, path: &str, handler: H) -> Self
+    pub fn post<H, T>(mut self, path: &str, handler: H) -> Self
     where
         H: Endpoint<T>,
         T: 'static,
     {
-        self.route(Method::Post, path, handler)
+        self.root = self.root.post(path, handler);
+        self
     }
 
     /// Registers a handler for `PUT` requests to `path`.
@@ -273,12 +254,13 @@ impl FastApi {
     ///
     /// let app = FastApi::new().put("/items/{id}", || async { "replaced" });
     /// ```
-    pub fn put<H, T>(self, path: &str, handler: H) -> Self
+    pub fn put<H, T>(mut self, path: &str, handler: H) -> Self
     where
         H: Endpoint<T>,
         T: 'static,
     {
-        self.route(Method::Put, path, handler)
+        self.root = self.root.put(path, handler);
+        self
     }
 
     /// Registers a handler for `PATCH` requests to `path`.
@@ -292,12 +274,13 @@ impl FastApi {
     ///
     /// let app = FastApi::new().patch("/items/{id}", || async { "updated" });
     /// ```
-    pub fn patch<H, T>(self, path: &str, handler: H) -> Self
+    pub fn patch<H, T>(mut self, path: &str, handler: H) -> Self
     where
         H: Endpoint<T>,
         T: 'static,
     {
-        self.route(Method::Patch, path, handler)
+        self.root = self.root.patch(path, handler);
+        self
     }
 
     /// Registers a handler for `DELETE` requests to `path`.
@@ -311,22 +294,24 @@ impl FastApi {
     ///
     /// let app = FastApi::new().delete("/items/{id}", || async { "deleted" });
     /// ```
-    pub fn delete<H, T>(self, path: &str, handler: H) -> Self
+    pub fn delete<H, T>(mut self, path: &str, handler: H) -> Self
     where
         H: Endpoint<T>,
         T: 'static,
     {
-        self.route(Method::Delete, path, handler)
+        self.root = self.root.delete(path, handler);
+        self
     }
 
     /// Registers a route declared on its handler with a route attribute:
     /// [`get`](crate::get), [`post`](crate::post), [`put`](crate::put),
     /// [`patch`](crate::patch) or [`delete`](crate::delete).
     ///
-    /// Name the route by its handler's name. It is registered by the same
-    /// call written by hand (`#[get("/items/{id}")]` on `read_item` calls
-    /// `get("/items/{id}", read_item)`), so the same rules apply and the
-    /// same errors are recorded; see [`Route`].
+    /// Name the route by its handler's name. It answers as the call written by
+    /// hand does (`get("/items/{id}", read_item)`), under the same rules and
+    /// with the same errors. It also documents what a closure cannot say: a
+    /// summary and an operation id from the function's name, its doc comment
+    /// as the description, and the options of the attribute; see [`Route`].
     ///
     /// # Examples
     ///
@@ -340,8 +325,50 @@ impl FastApi {
     ///
     /// let app = FastApi::new().add_route::<read_item>();
     /// ```
-    pub fn add_route<R: Route>(self) -> Self {
-        R::register(self)
+    pub fn add_route<R: Route>(mut self) -> Self {
+        self.root = self.root.add_route::<R>();
+        self
+    }
+
+    /// Adds the routes of `router`, with its prefix, its tags and its
+    /// dependencies; see [`ApiRouter`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fastapi_rust::{ApiRouter, FastApi};
+    ///
+    /// let users = ApiRouter::new()
+    ///     .prefix("/users")
+    ///     .get("", || async { "everybody" });
+    ///
+    /// let app = FastApi::new().include_router(users);
+    /// ```
+    pub fn include_router(mut self, router: ApiRouter) -> Self {
+        self.root = self.root.include_router(router);
+        self
+    }
+
+    /// Runs the dependency `D` before the handler of every route of the app,
+    /// before any other; see [`ApiRouter::depends`]. It does not run for
+    /// `/docs`, `/openapi.json` or a request no route answers.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use axum::http::StatusCode;
+    /// use fastapi_rust::{FastApi, HttpError, dependency};
+    ///
+    /// #[dependency]
+    /// async fn signed_in() -> Result<(), HttpError> {
+    ///     Err(HttpError::new(StatusCode::UNAUTHORIZED, "Not authenticated"))
+    /// }
+    ///
+    /// let app = FastApi::new().depends::<signed_in>();
+    /// ```
+    pub fn depends<D: Dependency>(mut self) -> Self {
+        self.root = self.root.depends::<D>();
+        self
     }
 
     /// Converts the app into the `axum` router it is built on, with
@@ -377,20 +404,27 @@ impl FastApi {
     ///     .into_router()?;
     /// # Ok::<(), fastapi_rust::BuildError>(())
     /// ```
-    pub fn into_router(mut self) -> Result<Router, BuildError> {
-        let wiring_errors = self.wiring_errors();
-        self.errors.extend(wiring_errors);
-        if !self.errors.is_empty() {
-            return Err(BuildError::new(self.errors));
+    pub fn into_router(self) -> Result<Router, BuildError> {
+        let mut assembly = Assembly::default();
+        for flat in self.root.flatten() {
+            match flat {
+                Ok(route) => assembly.add(route),
+                Err(error) => assembly.errors.push(error),
+            }
         }
-        // Set once: `self` is consumed here.
-        let _ = self.shared.set(self.context);
+        assembly.check_operation_ids();
+        assembly.check_wirings(&self.context);
+        if !assembly.errors.is_empty() {
+            return Err(BuildError::new(assembly.errors));
+        }
+        // Set once: nothing else has it before the app is a router.
+        let _ = assembly.shared.set(self.context);
         let document = openapi::document(
             &self.title,
             &self.version,
-            &self.registry,
-            &self.operations,
-            &self.definitions.schemas(),
+            &assembly.registry,
+            &assembly.operations,
+            &assembly.published.schemas(),
         );
         let body = Bytes::from(document.to_string());
         let serve_document = move || {
@@ -405,7 +439,10 @@ impl FastApi {
                 )
             }
         };
-        let templates = self.registry.routes().map(|(template, _)| template.clone());
+        let templates = assembly
+            .registry
+            .routes()
+            .map(|(template, _)| template.clone());
         let own = [OPENAPI_PATH, DOCS_PATH].map(PathTemplate::parse);
         let redirects = Arc::new(Redirects::new(
             templates.chain(own.into_iter().flatten()).collect(),
@@ -423,7 +460,7 @@ impl FastApi {
                 )
             }
         };
-        Ok(self
+        Ok(assembly
             .router
             .route(OPENAPI_PATH, routing::get(serve_document))
             .route(DOCS_PATH, routing::get(serve_page))
@@ -469,41 +506,82 @@ impl FastApi {
         axum::serve(listener, router).await?;
         Ok(())
     }
+}
 
-    /// Forwards the route to `axum` if fastapi-rust accepts it, otherwise records
-    /// why not.
-    fn route<H, T>(mut self, method: Method, path: &str, handler: H) -> Self
-    where
-        H: Endpoint<T>,
-        T: 'static,
-    {
-        match self.accept(method, path, H::describe) {
+/// An app being put together: what the routes accepted so far amount to.
+#[derive(Default)]
+struct Assembly {
+    /// Holds only the routes the registry accepted, so `axum` never sees a
+    /// route it would panic on.
+    router: Router,
+    registry: RouteRegistry,
+    /// The operation of every documented route, keyed by path text and method.
+    operations: HashMap<(String, Method), Operation>,
+    errors: Vec<RouteError>,
+    /// The named schemas of every accepted route, merged.
+    definitions: Definitions,
+    /// The same for the documented ones.
+    published: Definitions,
+    /// What every accepted route needs from the app, in the order they were
+    /// added.
+    wirings: Vec<(Method, PathTemplate, Wiring)>,
+    /// The `operationId` of every documented route that has one, and whether
+    /// it was given.
+    ids: Vec<(Method, String, String, bool)>,
+    /// The state and the overrides once the app is a router, for the routes
+    /// that use them.
+    shared: SharedContext,
+}
+
+impl Assembly {
+    /// Forwards the route to `axum` if fastapi-rust accepts it, otherwise
+    /// records why not.
+    fn add(&mut self, route: FlatRoute) {
+        match self.accept(&route) {
             Ok((template, wiring)) => {
-                // A route that needs nothing from the app pays nothing for it.
-                let method_router = if wiring.uses_context() {
-                    let app = Arc::clone(&self.shared);
-                    on(method, move |request: Request| {
-                        context::call(handler, request, app)
-                    })
-                } else {
-                    on(method, move |request: Request| handler.call(request))
-                };
-                self.router = self.router.route(path, method_router);
+                let context = wiring.uses_context().then(|| Arc::clone(&self.shared));
+                let method = route.method;
+                let method_router = (route.mounted)(Mount {
+                    method,
+                    context,
+                    dependencies: route.dependencies.into(),
+                });
+                self.router = std::mem::take(&mut self.router).route(&route.path, method_router);
                 self.wirings.push((method, template, wiring));
             }
             Err(errors) => self.errors.extend(errors),
         }
-        self
+    }
+
+    /// Refuses an `operation_id` that is also the id of another documented
+    /// route. Two derived ids that coincide are let be, as FastAPI does.
+    fn check_operation_ids(&mut self) {
+        let mut seen: HashMap<String, bool> = HashMap::new();
+        for (method, path, operation_id, explicit) in std::mem::take(&mut self.ids) {
+            match seen.get_mut(&operation_id) {
+                Some(given) if *given || explicit => {
+                    self.errors.push(RouteError::DuplicateOperationId {
+                        method,
+                        path,
+                        operation_id,
+                    });
+                }
+                Some(_) => {}
+                None => {
+                    seen.insert(operation_id, explicit);
+                }
+            }
+        }
     }
 
     /// What is wrong with what the accepted routes need, once the overrides
     /// are in place.
-    fn wiring_errors(&mut self) -> Vec<RouteError> {
-        let mut errors = Vec::new();
+    fn check_wirings(&mut self, context: &AppContext) {
+        let errors = &mut self.errors;
         for (method, template, wiring) in std::mem::take(&mut self.wirings) {
             let route = RouteInfo::new(method, &template);
             let path = template.to_string();
-            let needs = wiring.needs(|id| self.context.override_wiring(id, &route));
+            let needs = wiring.needs(|id| context.override_wiring(id, &route));
             if let Some(error) = needs.error {
                 errors.push(RouteError::InvalidHandler {
                     method,
@@ -520,14 +598,13 @@ impl FastApi {
                 });
             }
             let missing = needs.states.into_iter();
-            let missing = missing.filter(|state| !self.context.has_state(state.id));
+            let missing = missing.filter(|state| !context.has_state(state.id));
             errors.extend(missing.map(|state| RouteError::MissingState {
                 method,
                 path: path.clone(),
                 type_name: state.name,
             }));
         }
-        errors
     }
 
     /// Parses `path`, describes the handler's operation and adds the route to
@@ -538,25 +615,19 @@ impl FastApi {
     /// registered, so a rejected route leaves the registry and the merged
     /// schemas unchanged. A route has several errors only when its schemas
     /// have several problems.
-    fn accept(
-        &mut self,
-        method: Method,
-        path: &str,
-        describe: Describe,
-    ) -> Result<(PathTemplate, Wiring), Vec<RouteError>> {
-        self.accept_route(method, path, describe)
-            .map_err(|error| vec![error])?
+    fn accept(&mut self, flat: &FlatRoute) -> Result<(PathTemplate, Wiring), Vec<RouteError>> {
+        self.accept_route(flat).map_err(|error| vec![error])?
     }
 
     /// `accept`, with every error but the schema problems as `Err`; those
     /// are the inner `Result`.
+    #[allow(clippy::type_complexity)]
     fn accept_route(
         &mut self,
-        method: Method,
-        path: &str,
-        describe: Describe,
+        flat: &FlatRoute,
     ) -> Result<Result<(PathTemplate, Wiring), Vec<RouteError>>, RouteError> {
-        let template = PathTemplate::parse(path).map_err(|error| RouteError::InvalidPath {
+        let (method, path) = (flat.method, flat.path.as_str());
+        let template = router::template_of(flat).map_err(|error| RouteError::InvalidPath {
             method,
             path: path.to_owned(),
             error,
@@ -569,7 +640,11 @@ impl FastApi {
         }
         let route = RouteInfo::new(method, &template);
         let mut operation = Operation::default();
-        describe(&route, &mut operation)
+        let inherited = flat.dependencies.iter();
+        inherited
+            .map(|dependency| dependency.describe)
+            .chain([flat.describe])
+            .try_for_each(|describe| describe(&route, &mut operation))
             .and_then(|()| operation.check_responses())
             .map_err(|error| RouteError::InvalidHandler {
                 method,
@@ -614,25 +689,19 @@ impl FastApi {
                     }
                 }
             })?;
-        self.definitions.absorb(operation.take_definitions());
+        let definitions = operation.take_definitions();
         let wiring = operation.take_wiring();
-        self.operations.insert((text, method), operation);
+        if !flat.hidden {
+            self.published.absorb(definitions.clone());
+            operation.document(flat.documentation.clone());
+            if let Some(id) = &flat.documentation.operation_id {
+                self.ids
+                    .push((method, text.clone(), id.clone(), flat.explicit_id));
+            }
+            self.operations.insert((text, method), operation);
+        }
+        self.definitions.absorb(definitions);
         Ok(Ok((accepted, wiring)))
-    }
-}
-
-/// `routing::get` and the others, by `method`.
-fn on<H, T>(method: Method, handler: H) -> MethodRouter
-where
-    H: Handler<T, ()>,
-    T: 'static,
-{
-    match method {
-        Method::Get => routing::get(handler),
-        Method::Post => routing::post(handler),
-        Method::Put => routing::put(handler),
-        Method::Patch => routing::patch(handler),
-        Method::Delete => routing::delete(handler),
     }
 }
 

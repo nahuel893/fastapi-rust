@@ -127,6 +127,19 @@ pub trait Endpoint<T>: Clone + Send + Sync + Sized + 'static {
     /// # }
     /// ```
     fn call(self, request: Request) -> impl Future<Output = Response> + Send;
+
+    /// Answers a request that `rejected`, a `422` for the arguments of the
+    /// dependencies of its router, refuses already: the arguments are read,
+    /// to report theirs too, and the handler does not run.
+    #[doc(hidden)]
+    fn call_rejected(
+        self,
+        request: Request,
+        rejected: Response,
+    ) -> impl Future<Output = Response> + Send {
+        drop(request);
+        std::future::ready(rejected)
+    }
 }
 
 /// The response of what a handler gave.
@@ -197,6 +210,21 @@ macro_rules! impl_endpoint {
                 // Not held by the future while the handler runs.
                 drop(rejections);
                 answer(self($($ty,)* $last).await)
+            }
+
+            // The same reading, in the same order.
+            async fn call_rejected(self, request: Request, rejected: Response) -> Response {
+                let mut rejections = Rejections::default();
+                if let ControlFlow::Break(response) = rejections.reject(rejected) {
+                    return raised(response);
+                }
+                let (mut parts, body) = request.into_parts();
+                $(let $ty = keep!(rejections, first $ty, &mut parts, raised);)*
+                let $last = keep!(rejections, first $last, &mut parts, raised);
+                $(keep!(rejections, drop $ty = $ty::from_request_parts(&mut parts, &()), raised);)*
+                let request = Request::from_parts(parts, body);
+                keep!(rejections, drop $last = $last::from_request(request, &()), raised);
+                raised(rejections.finish().unwrap_or_else(internal_server_error))
             }
         }
     };

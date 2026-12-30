@@ -117,7 +117,7 @@ dependencies = [
 
 [[package]]
 name = "fastapi-axum"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "axum",
  "fastapi-axum-macros",
@@ -133,7 +133,7 @@ dependencies = [
 
 [[package]]
 name = "fastapi-axum-macros"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "fastapi-axum",
  "proc-macro2",

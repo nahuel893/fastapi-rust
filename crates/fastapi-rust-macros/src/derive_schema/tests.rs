@@ -10,7 +10,7 @@ use std::str::FromStr;
 
 use proc_macro2::TokenStream;
 
-use super::{derive_schema, parse};
+use super::{Shape, derive_schema, parse};
 
 fn tokens(source: &str) -> TokenStream {
     TokenStream::from_str(source).unwrap()
@@ -165,22 +165,11 @@ fn deprecation_is_allowed_where_the_struct_or_a_field_mentions_it() {
 // Rejected: what is not a struct with named fields.
 
 #[test]
-fn an_enum_is_rejected_at_its_keyword() {
-    assert_eq!(
-        error("enum Color { Red, Green }"),
-        (
-            "`#[derive(Schema)]` supports structs with named fields only, not enums; write the `impl Schema` by hand".to_owned(),
-            "enum".to_owned()
-        )
-    );
-}
-
-#[test]
 fn a_union_is_rejected_at_its_keyword() {
     assert_eq!(
         error("union Bits { a: u8, b: i8 }"),
         (
-            "`#[derive(Schema)]` supports structs with named fields only, not unions; write the `impl Schema` by hand".to_owned(),
+            "`#[derive(Schema)]` supports structs with named fields and enums without data only, not unions; write the `impl Schema` by hand".to_owned(),
             "union".to_owned()
         )
     );
@@ -191,7 +180,7 @@ fn a_tuple_struct_is_rejected_at_its_fields() {
     assert_eq!(
         error("struct Pair(u8, u8);"),
         (
-            "`#[derive(Schema)]` supports structs with named fields only, not tuple structs; write the `impl Schema` by hand".to_owned(),
+            "`#[derive(Schema)]` supports structs with named fields and enums without data only, not tuple structs; write the `impl Schema` by hand".to_owned(),
             "(u8, u8)".to_owned()
         )
     );
@@ -203,7 +192,7 @@ fn a_unit_struct_is_rejected_at_its_name() {
     assert_eq!(
         error("struct Marker;"),
         (
-            "`#[derive(Schema)]` supports structs with named fields only, not unit structs; write the `impl Schema` by hand".to_owned(),
+            "`#[derive(Schema)]` supports structs with named fields and enums without data only, not unit structs; write the `impl Schema` by hand".to_owned(),
             "Marker".to_owned()
         )
     );
@@ -229,18 +218,18 @@ fn generic_parameters_are_rejected_at_the_parameters() {
 }
 
 #[test]
-fn a_generic_enum_reports_both_problems() {
+fn a_generic_enum_with_data_reports_every_problem() {
     let messages: Vec<String> = errors("enum Either<L, R> { Left(L), Right(R) }")
         .into_iter()
         .map(|(_, text)| text)
         .collect();
 
-    assert_eq!(messages, ["<L, R>", "enum"]);
+    assert_eq!(messages, ["<L, R>", "(L)", "(R)"]);
 }
 
 #[test]
 fn a_rejected_type_expands_to_compile_errors_only() {
-    let expanded = compact(&derive_schema(tokens("enum Color { Red }")));
+    let expanded = compact(&derive_schema(tokens("enum Color { Red(u8) }")));
 
     assert!(expanded.starts_with("::core::compile_error!"), "{expanded}");
     assert!(!expanded.contains("::fastapi_rust"), "{expanded}");
@@ -255,8 +244,10 @@ fn properties(source: &str) -> Vec<String> {
     let Ok(model) = parse(tokens(source)) else {
         return Vec::new();
     };
-    model
-        .properties
+    let Shape::Object(properties) = model.shape else {
+        return Vec::new();
+    };
+    properties
         .iter()
         .map(|property| {
             let kind = if property.default {
@@ -470,4 +461,80 @@ fn every_rejected_attribute_is_reported_in_source_order() {
         texts,
         ["deny_unknown_fields", "tag", "flatten", "alias", "with"]
     );
+}
+
+// Enums without data.
+
+/// The texts of the variants of `source`.
+fn variants(source: &str) -> Vec<String> {
+    match parse(tokens(source)).map(|model| model.shape) {
+        Ok(Shape::Text(variants)) => variants.into_iter().map(|variant| variant.name).collect(),
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn the_variants_are_the_values() {
+    for (source, names) in [
+        (
+            "enum E { Red, DarkGreen = 4, r#Type }",
+            ["Red", "DarkGreen", "Type"],
+        ),
+        (
+            r#"#[serde(rename_all = "snake_case", rename = "Other")]
+            enum E { Red, #[serde(rename = "GREEN")] DarkGreen, HTTPCode }"#,
+            ["red", "GREEN", "h_t_t_p_code"],
+        ),
+        (
+            r#"#[serde(rename_all = "SCREAMING-KEBAB-CASE")] enum E { Red, DarkGreen, V2 }"#,
+            ["RED", "DARK-GREEN", "V2"],
+        ),
+    ] {
+        assert_eq!(variants(source), names, "{source}");
+    }
+}
+
+#[test]
+fn an_enum_that_is_not_only_names_is_rejected_at_the_cause() {
+    let data = "`#[derive(Schema)]` supports enums whose variants hold no data only; write the `impl Schema` by hand";
+    for (source, message, text) in [
+        ("enum E { A, B(u8) }", data, "(u8)"),
+        ("enum E { A, B {} }", data, "{}"),
+        (
+            "enum E {}",
+            "`#[derive(Schema)]` does not support an enum without variants: no value could be sent",
+            "E",
+        ),
+        (
+            r#"enum E { A, #[serde(rename = "A")] B }"#,
+            "two variants have the JSON name `A`",
+            "B",
+        ),
+    ] {
+        assert_eq!(error(source), (message.to_owned(), text.to_owned()));
+    }
+}
+
+#[test]
+fn other_serde_attributes_of_an_enum_are_rejected_at_their_key() {
+    let reason =
+        "the schema lists one text for each variant, and only `rename` and `rename_all` say which";
+    for key in ["untagged", "default", "deny_unknown_fields", "transparent"] {
+        let source = format!("#[serde({key})] enum E {{ A }}");
+        assert_eq!(error(&source), (unsupported(key, reason), key.to_owned()));
+    }
+    for key in ["skip", "other", "alias", "untagged", "skip_deserializing"] {
+        let source = format!("enum E {{ #[serde({key} = \"x\")] A }}");
+        assert_eq!(error(&source), (unsupported(key, reason), key.to_owned()));
+    }
+    assert_eq!(
+        error(r#"enum E { #[serde(rename(serialize = "a"))] A }"#).1,
+        "rename"
+    );
+}
+
+#[test]
+fn deprecation_is_allowed_where_a_variant_mentions_it() {
+    let expanded = compact(&derive_schema(tokens("enum E { #[deprecated] A, B }")));
+    assert_eq!(expanded.matches("#[allow(deprecated)]").count(), 3);
 }
