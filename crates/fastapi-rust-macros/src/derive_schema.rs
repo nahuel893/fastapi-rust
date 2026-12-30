@@ -1,10 +1,12 @@
-//! `#[derive(Schema)]`: from a struct's tokens to its `impl Schema`.
+//! `#[derive(Schema)]`: from the tokens of a struct, or of an enum without
+//! data, to its `impl Schema`.
 //!
 //! The work is split in two plain functions over `proc_macro2` tokens, so
 //! that both can be tested outside a compiler run: [`parse`] reads the type
 //! into a [`Model`], or reports every reason it cannot be derived;
 //! [`Model::to_impl`] writes the impl a user would write by hand with
-//! `ObjectSchema` and `Definitions::define`.
+//! `ObjectSchema` and `Definitions::define`. What is particular to enums is
+//! in [`enums`].
 
 use proc_macro2::TokenStream;
 use quote::{ToTokens, quote, quote_spanned};
@@ -12,6 +14,7 @@ use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 use syn::{Attribute, Data, DeriveInput, Fields, Ident, Type};
 
+use self::enums::Variant;
 use self::serde_attributes::{ContainerAttributes, FieldAttributes};
 
 /// Expands `#[derive(Schema)]` on `input`: the impl, or one
@@ -23,15 +26,21 @@ pub(crate) fn derive_schema(input: TokenStream) -> TokenStream {
     }
 }
 
-/// What the derive reads from a struct.
+/// What the derive reads from a type.
 pub(crate) struct Model {
     ident: Ident,
-    /// The component name: the struct's name, or its serde `rename`.
+    /// The component name: the type's name, or its serde `rename`.
     name: String,
-    pub(super) properties: Vec<Property>,
-    /// True when the struct or a field is `#[deprecated]` or allows
+    shape: Shape,
+    /// True when the type, a field or a variant is `#[deprecated]` or allows
     /// `deprecated`: the generated code then allows it too, as serde's does.
     allow_deprecated: bool,
+}
+
+/// What the values of the type are in JSON.
+enum Shape {
+    Object(Vec<Property>),
+    Text(Vec<Variant>),
 }
 
 /// One field, as the JSON object has it.
@@ -52,14 +61,14 @@ pub(super) struct Property {
     skip_serializing_if: Option<syn::Path>,
 }
 
-/// Reads the struct of `input`.
+/// Reads the type of `input`.
 ///
 /// # Errors
 ///
 /// Every reason the schema cannot be derived, combined into one error, in
-/// source order: generic parameters, the shape of the type (an enum, a
-/// union, a tuple or unit struct), the struct's `serde` attributes, then
-/// each field's.
+/// source order: generic parameters, the shape of the type (a union, a tuple
+/// or unit struct), the `serde` attributes of the type, then each field or
+/// variant.
 pub(crate) fn parse(input: TokenStream) -> syn::Result<Model> {
     let input: DeriveInput = syn::parse2(input)?;
     let mut errors = Vec::new();
@@ -83,19 +92,25 @@ pub(crate) fn parse(input: TokenStream) -> syn::Result<Model> {
                 None
             }
         },
-        Data::Enum(data) => {
-            errors.push(not_a_named_struct(data.enum_token, "enums"));
-            None
-        }
+        Data::Enum(_) => None,
         Data::Union(data) => {
             errors.push(not_a_named_struct(data.union_token, "unions"));
             None
         }
     };
 
-    let container = ContainerAttributes::read(&input.attrs, &mut errors);
-
     let mut allow_deprecated = mentions_deprecated(&input.attrs);
+    let is_enum = matches!(input.data, Data::Enum(_));
+    let container = ContainerAttributes::read(&input.attrs, is_enum, &mut errors);
+    let variants = match &input.data {
+        Data::Enum(data) => {
+            let (variants, deprecated) = enums::read(&input.ident, data, &container, &mut errors);
+            allow_deprecated |= deprecated;
+            Some(variants)
+        }
+        _ => None,
+    };
+
     let mut properties: Vec<Property> = Vec::new();
     for field in fields.iter().flat_map(|fields| &fields.named) {
         allow_deprecated |= mentions_deprecated(&field.attrs);
@@ -137,13 +152,24 @@ pub(crate) fn parse(input: TokenStream) -> syn::Result<Model> {
             .rename
             .unwrap_or_else(|| input.ident.unraw().to_string()),
         ident: input.ident,
-        properties,
+        shape: variants.map_or(Shape::Object(properties), Shape::Text),
         allow_deprecated,
     })
 }
 
 impl Model {
-    /// The `impl Schema`: `schema()` refers to the struct's name, and
+    /// The impls of the type.
+    pub(crate) fn to_impl(&self) -> TokenStream {
+        let allow = self.allow_deprecated.then(|| quote!(#[allow(deprecated)]));
+        match &self.shape {
+            Shape::Object(properties) => self.object(properties, allow.as_ref()),
+            Shape::Text(variants) => {
+                enums::to_impls(&self.ident, &self.name, variants, allow.as_ref())
+            }
+        }
+    }
+
+    /// The `impl Schema` of a struct: `schema()` refers to its name, and
     /// `definitions` defines that name as an object with one property per
     /// field, each asked for with `schema_of`, so that the named schemas of
     /// the fields are registered too.
@@ -160,11 +186,10 @@ impl Model {
     /// types (and of the items of a `Vec`, the value of an `Option` or a
     /// `Box`) are checked where the schema publishes them. Skipped fields
     /// are not read from the request, so they are not checked.
-    pub(crate) fn to_impl(&self) -> TokenStream {
+    fn object(&self, fields: &[Property], allow: Option<&TokenStream>) -> TokenStream {
         let ident = &self.ident;
         let name = &self.name;
-        let allow = self.allow_deprecated.then(|| quote!(#[allow(deprecated)]));
-        let properties = self.properties.iter().map(|property| {
+        let properties = fields.iter().map(|property| {
             let key = &property.name;
             let ty = &property.ty;
             if property.default {
@@ -181,14 +206,14 @@ impl Model {
                 }
             }
         });
-        let checks = self.properties.iter().map(|property| {
+        let checks = fields.iter().map(|property| {
             let key = &property.name;
             let field = &property.field;
             quote! {
                 ::fastapi_rust::Schema::validate(&self.#field, at.key(#key), errors);
             }
         });
-        let assertions = self.properties.iter().filter_map(|property| {
+        let assertions = fields.iter().filter_map(|property| {
             let key = property.skip_serializing_if.as_ref()?;
             let ty = &property.ty;
             Some(quote_spanned! {key.span()=>
@@ -268,11 +293,12 @@ fn not_a_named_struct(cause: impl ToTokens, what: &str) -> syn::Error {
     syn::Error::new_spanned(
         cause,
         format!(
-            "`#[derive(Schema)]` supports structs with named fields only, not {what}; write the `impl Schema` by hand"
+            "`#[derive(Schema)]` supports structs with named fields and enums without data only, not {what}; write the `impl Schema` by hand"
         ),
     )
 }
 
+mod enums;
 mod serde_attributes;
 
 #[cfg(test)]

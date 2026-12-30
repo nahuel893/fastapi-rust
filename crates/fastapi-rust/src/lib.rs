@@ -112,4 +112,5 @@ pub use fastapi_rust_macros::{delete, get, patch, post, put};
 pub mod __private {
     pub use axum::http::request::Parts;
     pub use axum::response::Response;
+    pub use serde_json::Value;
 }

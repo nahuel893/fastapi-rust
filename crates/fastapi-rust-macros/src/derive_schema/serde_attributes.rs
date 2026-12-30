@@ -10,7 +10,7 @@
 use syn::meta::ParseNestedMeta;
 use syn::{Attribute, LitStr};
 
-/// The serde attributes of the struct itself.
+/// The serde attributes of the struct or enum itself.
 #[derive(Default)]
 pub(super) struct ContainerAttributes {
     /// `rename = "..."`: the component name.
@@ -38,7 +38,11 @@ pub(super) struct FieldAttributes {
 impl ContainerAttributes {
     /// Reads the serde attributes among `attributes`, pushing an error for
     /// each one that is rejected.
-    pub(super) fn read(attributes: &[Attribute], errors: &mut Vec<syn::Error>) -> Self {
+    pub(super) fn read(
+        attributes: &[Attribute],
+        is_enum: bool,
+        errors: &mut Vec<syn::Error>,
+    ) -> Self {
         let mut read = Self::default();
         for_each_key(attributes, errors, |meta, errors| {
             let key = key_of(meta);
@@ -58,13 +62,15 @@ impl ContainerAttributes {
                         )),
                     }
                 }
-                "default" => {
+                "default" if !is_enum => {
                     skip_value(meta)?;
                     read.default = true;
                 }
                 "crate" | "expecting" => skip_value(meta)?,
                 _ => {
                     let reason = match key.as_str() {
+                        "rename" | "rename_all" => TWO_NAMES,
+                        _ if is_enum => ENUM,
                         "deny_unknown_fields" => {
                             "serde then refuses keys the struct does not have, and the schema cannot say so"
                         }
@@ -77,7 +83,6 @@ impl ContainerAttributes {
                         "from" | "try_from" | "into" => {
                             "the struct is read or written as another type; write the `impl Schema` by hand, with that type's schema"
                         }
-                        "rename" | "rename_all" => TWO_NAMES,
                         _ => OPAQUE,
                     };
                     reject(meta, &key, reason, errors)?;
@@ -132,6 +137,29 @@ impl FieldAttributes {
         read
     }
 }
+
+/// Reads the serde attributes of a variant: its `rename`, pushing an error
+/// for any other.
+pub(super) fn variant_rename(
+    attributes: &[Attribute],
+    errors: &mut Vec<syn::Error>,
+) -> Option<String> {
+    let mut rename = None;
+    for_each_key(attributes, errors, |meta, errors| {
+        let key = key_of(meta);
+        match key.as_str() {
+            "rename" if one_name(meta) => rename = Some(string(meta)?.value()),
+            "rename" => reject(meta, &key, TWO_NAMES, errors)?,
+            _ => reject(meta, &key, ENUM, errors)?,
+        }
+        Ok(())
+    });
+    rename
+}
+
+/// Why anything but a name is rejected on an enum or its variants.
+const ENUM: &str =
+    "the schema lists one text for each variant, and only `rename` and `rename_all` say which";
 
 /// Why `rename(serialize = .., deserialize = ..)` is rejected.
 const TWO_NAMES: &str =
@@ -207,7 +235,7 @@ fn skip_value(meta: &ParseNestedMeta<'_>) -> syn::Result<()> {
     Ok(())
 }
 
-/// A rule of `rename_all`, applied to a field name as serde applies it.
+/// A rule of `rename_all`, applied to a name as serde applies it.
 #[derive(Clone, Copy)]
 pub(super) enum RenameRule {
     Lower,
@@ -241,6 +269,36 @@ impl RenameRule {
             .iter()
             .find(|(rule, _)| *rule == name)
             .map(|(_, rule)| *rule)
+    }
+
+    /// The text of the variant `variant` under this rule: serde's
+    /// `RenameRule::apply_to_variant`, which expects a `PascalCase` name.
+    pub(super) fn apply_to_variant(self, variant: &str) -> String {
+        let snake = || {
+            let mut snake = String::new();
+            for (index, ch) in variant.char_indices() {
+                if index > 0 && ch.is_uppercase() {
+                    snake.push('_');
+                }
+                snake.push(ch.to_ascii_lowercase());
+            }
+            snake
+        };
+        match self {
+            Self::Pascal => variant.to_owned(),
+            Self::Lower => variant.to_ascii_lowercase(),
+            Self::Upper => variant.to_ascii_uppercase(),
+            Self::Camel => {
+                let mut chars = variant.chars();
+                chars.next().map_or_else(String::new, |first| {
+                    first.to_ascii_lowercase().to_string() + chars.as_str()
+                })
+            }
+            Self::Snake => snake(),
+            Self::ScreamingSnake => snake().to_ascii_uppercase(),
+            Self::Kebab => snake().replace('_', "-"),
+            Self::ScreamingKebab => snake().to_ascii_uppercase().replace('_', "-"),
+        }
     }
 
     /// The JSON key of the field `field` under this rule: serde's

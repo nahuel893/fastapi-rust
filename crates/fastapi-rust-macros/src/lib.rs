@@ -99,16 +99,41 @@ use route::Method;
 /// );
 /// ```
 ///
-/// Anything but a struct with named fields is rejected at compile time,
-/// with an error that points at the cause. An enum:
+/// An enum whose variants hold no data is a string with those values. It
+/// also gets `FromParam`, to be read from the path, the query, headers and
+/// cookies, and `From<Color> for serde_json::Value`, which a default needs.
+/// `rename`, `rename_all` and the `rename` of a variant are read:
+///
+/// ```
+/// use fastapi_rust::{Definitions, FromParam, Schema};
+///
+/// #[derive(Debug, PartialEq, Schema, serde::Serialize, serde::Deserialize)]
+/// #[serde(rename_all = "lowercase")]
+/// enum Color {
+///     Red,
+///     Green,
+/// }
+///
+/// let mut definitions = Definitions::new();
+/// let _ = definitions.schema_of::<Color>();
+/// let components = definitions.finish().unwrap();
+/// assert_eq!(components[0].1.to_value().to_string(), r#"{"type":"string","enum":["red","green"]}"#);
+///
+/// assert_eq!(Color::from_param("red"), Ok(Color::Red));
+/// let error = Color::from_param("blue").unwrap_err();
+/// assert_eq!(error.message(), "Input should be 'red' or 'green'");
+/// ```
+///
+/// Any other type is rejected at compile time, with an error that points at
+/// the cause. An enum with data:
 ///
 /// ```compile_fail
 /// use fastapi_rust::Schema;
 ///
 /// #[derive(Schema)]
-/// enum Color {
-///     Red,
-///     Green,
+/// enum Shape {
+///     Circle(f64),
+///     Point,
 /// }
 /// ```
 ///

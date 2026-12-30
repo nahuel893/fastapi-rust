@@ -59,6 +59,35 @@ impl ParamError {
         }
     }
 
+    /// The error for a value that is none of `values`, the ones an enum has:
+    /// FastAPI's `enum` error, which lists them as Python writes text.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fastapi_rust::ParamError;
+    ///
+    /// let error = ParamError::one_of(["red", "green", "blue"]);
+    ///
+    /// assert_eq!(error.kind(), "enum");
+    /// assert_eq!(error.message(), "Input should be 'red', 'green' or 'blue'");
+    /// assert_eq!(error.context().unwrap()["expected"], "'red', 'green' or 'blue'");
+    /// ```
+    #[must_use]
+    pub fn one_of<T: AsRef<str>>(values: impl IntoIterator<Item = T>) -> Self {
+        let mut values: Vec<String> = values
+            .into_iter()
+            .map(|value| python_text(value.as_ref()))
+            .collect();
+        let last = values.pop().unwrap_or_default();
+        let expected = if values.is_empty() {
+            last
+        } else {
+            format!("{} or {last}", values.join(", "))
+        };
+        Self::new("enum", format!("Input should be {expected}")).with_context("expected", expected)
+    }
+
     /// Adds `key: value` to the context, keeping the keys in the order they
     /// were added.
     ///
@@ -125,6 +154,41 @@ impl ParamError {
     pub fn context(&self) -> Option<&Map<String, Value>> {
         self.context.as_ref()
     }
+}
+
+/// `text` as Python's `repr` writes it: in single quotes, unless it has one
+/// and no double quote.
+fn python_text(text: &str) -> String {
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut written = String::from(quote);
+    for character in text.chars() {
+        let code = u32::from(character);
+        match character {
+            '\n' => written.push_str("\\n"),
+            '\r' => written.push_str("\\r"),
+            '\t' => written.push_str("\\t"),
+            '\\' => written.push_str("\\\\"),
+            _ if character == quote => {
+                written.push('\\');
+                written.push(quote);
+            }
+            ' ' => written.push(' '),
+            _ if character.is_control() || character.is_whitespace() => {
+                written.push_str(&if code < 0x100 {
+                    format!("\\x{code:02x}")
+                } else {
+                    format!("\\u{code:04x}")
+                });
+            }
+            _ => written.push(character),
+        }
+    }
+    written.push(quote);
+    written
 }
 
 impl fmt::Display for ParamError {

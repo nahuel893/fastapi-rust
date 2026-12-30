@@ -1452,6 +1452,7 @@ fn schema_kind(schema: &JsonSchema) -> &'static str {
         JsonSchema::Integer { .. } => "integer",
         JsonSchema::Number { .. } => "number",
         JsonSchema::String => "string",
+        JsonSchema::StringEnum { .. } => "enum",
         JsonSchema::Array { .. } => "array",
         JsonSchema::Object(_) => "object",
         JsonSchema::Ref(_) => "a named schema",
