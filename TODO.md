@@ -81,7 +81,7 @@ Del diseño de la v1 ("After v1"), en orden aproximado de valor:
 Pedido el 2026-12-30. Una copia de un proyecto abierto que usa FastAPI, migrada
 a fastapi-rust: prueba que las respuestas sean iguales y muestra un caso real.
 
-- [ ] Investigar proyectos abiertos: licencia, tests, tamaño, qué usan de FastAPI
+- [x] Investigar proyectos abiertos (2026-12-30). Finalistas, los dos MIT: [Spoolman](https://github.com/Donkie/Spoolman) (producto real, 13.000 líneas, 420 tests por HTTP) y [RealWorld](https://github.com/DataDog/fastapi-realworld-example-app) (2.200 líneas, 157 requests en los tests oficiales)
 - [ ] Elegir uno con el usuario
 - [ ] Diseño: qué se migra, qué queda afuera y dónde vive la copia (con la licencia y el crédito del original)
 - [ ] Correr el original y grabar sus respuestas: estado, headers y body
