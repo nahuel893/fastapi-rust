@@ -89,7 +89,7 @@ a fastapi-rust: prueba que las respuestas sean iguales y muestra un caso real.
 - [ ] Migrar `filament`, `field`, `setting` y `spool`
 - [ ] Migrar tags, búsqueda, backups, seguridad y WebSockets
 - [ ] Comparar las dos versiones con los mismos requests y la misma base, y explicar cada diferencia
-- [ ] Lo que le faltó a fastapi-rust en el piloto:
+- [ ] Lo que le faltó a fastapi-rust en el piloto. Los tres primeros, más `pattern`, validaciones propias, `Sent` y `derive(Params)`, son la 0.4.0: diseño en `docs/superpowers/specs/2027-01-02-v0.4.0-fields-design.md`, falta que el usuario lo apruebe
   - [ ] esquema para mapas (`dict[str, str]`), con los errores de Pydantic
   - [ ] descripción, título y ejemplos en parámetros y campos
   - [ ] restricciones como atributos de `derive(Schema)`
