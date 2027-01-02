@@ -85,7 +85,7 @@ a fastapi-rust: prueba que las respuestas sean iguales y muestra un caso real.
 - [x] Elegir uno con el usuario: Spoolman, empezando por `vendor`, en un repo aparte (2026-12-30)
 - [x] Correr el original: sus 638 casos de integración pasan en este VPS
 - [x] Piloto `vendor` en `~/projects/spoolman-rs`: 24 de 25 casos de Spoolman y 127 de 137 respuestas idénticas (2026-12-30)
-- [ ] Subir `spoolman-rs` a GitHub: falta que el usuario diga si público o privado
+- [x] Subir `spoolman-rs` a GitHub, público: [nahuel893/spoolman-rs](https://github.com/nahuel893/spoolman-rs) (2027-01-02)
 - [ ] Migrar `filament`, `field`, `setting` y `spool`
 - [ ] Migrar tags, búsqueda, backups, seguridad y WebSockets
 - [ ] Comparar las dos versiones con los mismos requests y la misma base, y explicar cada diferencia
